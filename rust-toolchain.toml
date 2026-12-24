@@ -1,0 +1,3 @@
+# Native Apple Silicon toolchain. An Intel one also works on this Mac but runs emulated.
+[toolchain]
+channel = "stable-aarch64-apple-darwin"

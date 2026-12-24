@@ -1,0 +1,19 @@
+[package]
+name = "ekcad"
+version = "0.0.1"
+edition = "2024"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ekcad-view = { path = "../crates/ekcad-view" }
+ekcad-core = { path = "../crates/ekcad-core" }
+glam.workspace = true
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2"
+wgpu = { version = "31", default-features = false, features = ["metal", "wgsl", "std"] }
+raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSWindow", "NSGraphics", "NSLayoutAnchor", "NSLayoutConstraint", "NSLayoutGuide"] }
+objc2-foundation = "0.3"

@@ -1,0 +1,111 @@
+//! The Mac app: one window holding a native 3D view with web panels on top.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod native_view;
+
+use ekcad_view::engine::{Catalog, Command, Now, Outlines, State, Track};
+use ekcad_core::mechanism::Ratio;
+use std::sync::mpsc::{Sender, channel};
+use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use tauri::{Emitter, Manager};
+
+#[derive(Default, Clone)]
+struct Engine {
+    inbox: Arc<OnceLock<Result<Sender<Command>, String>>>,
+    latest: Arc<Mutex<State>>,
+}
+
+/// Commands arrive in batches, in the order the interface made them.
+#[tauri::command]
+fn send(engine: tauri::State<Engine>, commands: Vec<Command>) -> Result<(), String> {
+    match engine.inbox.get() {
+        Some(Ok(inbox)) => {
+            commands.into_iter().try_for_each(|c| inbox.send(c)).map_err(|_| "The 3D engine has stopped. Restart EKCAD.".into())
+        }
+        Some(Err(e)) => Err(e.clone()),
+        None => Err("starting".into()),
+    }
+}
+
+#[tauri::command]
+fn state(engine: tauri::State<Engine>) -> State {
+    engine.latest.lock().unwrap().clone()
+}
+
+/// The outlines of the open sign. They are too large to go with every state.
+#[tauri::command(async)]
+fn outlines(engine: tauri::State<Engine>) -> Outlines {
+    let flat = engine.latest.lock().unwrap().flat.clone();
+    flat.outlines()
+}
+
+/// Where the open mechanism is at this moment.
+#[tauri::command]
+fn pose(engine: tauri::State<Engine>) -> Now {
+    engine.latest.lock().unwrap().bench.now()
+}
+
+/// The ways that marked pivots take.
+#[tauri::command]
+fn tracks(engine: tauri::State<Engine>) -> Vec<Track> {
+    engine.latest.lock().unwrap().bench.tracks().to_vec()
+}
+
+/// Tooth counts for a wanted ratio.
+#[tauri::command(async)]
+fn ratios(target: f64, least: u32, most: u32, stages: usize) -> Vec<Ratio> {
+    ekcad_core::mechanism::ratios(target, least, most, stages)
+}
+
+/// Finding all fonts takes a moment, so the window must not wait for it.
+#[tauri::command(async)]
+fn catalog() -> Catalog {
+    ekcad_view::engine::catalog()
+}
+
+/// Shows the folder with saved parts in the Finder.
+#[tauri::command]
+fn show_parts(app: tauri::AppHandle) -> Result<(), String> {
+    let folder = app.path().app_data_dir().map_err(|e| e.to_string())?.join("Parts");
+    std::process::Command::new("open").arg(folder).status().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Gives the engine time to keep unsaved work before the app goes away.
+fn keep_work(engine: &Engine) {
+    if let Some(Ok(inbox)) = engine.inbox.get() {
+        let (reply, done) = channel();
+        if inbox.send(Command::Quit { reply }).is_ok() {
+            let _ = done.recv_timeout(Duration::from_secs(15));
+        }
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Engine::default())
+        .invoke_handler(tauri::generate_handler![send, state, outlines, pose, tracks, ratios, catalog, show_parts])
+        .setup(|app| {
+            let window = app.get_webview_window("main").expect("the main window is in tauri.conf.json");
+            let engine = app.state::<Engine>().inner().clone();
+            let handle = app.handle().clone();
+            let folder = app.path().app_data_dir()?;
+            window.with_webview(move |webview| {
+                let latest = engine.latest.clone();
+                let started = native_view::attach(webview.inner(), folder, move |s| {
+                    *latest.lock().unwrap() = s.clone();
+                    let _ = handle.emit("state", s);
+                });
+                let _ = engine.inbox.set(started);
+            })?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("EKCAD could not start")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                keep_work(app.state::<Engine>().inner());
+            }
+        });
+}

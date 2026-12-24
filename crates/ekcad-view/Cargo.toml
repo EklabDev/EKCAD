@@ -1,0 +1,17 @@
+[package]
+name = "ekcad-view"
+version = "0.0.1"
+edition = "2024"
+
+[dependencies]
+serde_json = "1"
+ekcad-core = { path = "../ekcad-core" }
+glam.workspace = true
+bytemuck.workspace = true
+wgpu = { version = "31", default-features = false, features = ["metal", "wgsl", "std"] }
+serde = { version = "1", features = ["derive"] }
+pollster = "0.4"
+png = "0.18"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,9 @@
+//! The native 3D view: graphics, camera, and the engine thread that owns the
+//! model. The web interface only sends commands here and shows the state it
+//! gets back, so mesh data never crosses into the web page.
+
+pub mod camera;
+pub mod engine;
+pub mod gpu;
+mod handles;
+mod worker;

@@ -1,0 +1,4 @@
+[env]
+# C++ libraries must match the Apple Silicon toolchain, even if cmake itself is an Intel build.
+CMAKE_OSX_ARCHITECTURES = "arm64"
+MACOSX_DEPLOYMENT_TARGET = "14.0"

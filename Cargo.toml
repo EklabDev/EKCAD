@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+exclude = ["vendor"]
+members = ["crates/ekcad-core", "crates/ekcad-view", "src-tauri"]
+
+# The solid kernel binding, with stretching along one axis added.
+[patch.crates-io]
+cadrum = { path = "vendor/cadrum" }
+
+[workspace.dependencies]
+glam = { version = "0.34", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+rayon = "1"
+
+# Geometry code is unusable without optimization, even while developing.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
