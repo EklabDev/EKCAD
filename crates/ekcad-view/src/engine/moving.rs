@@ -137,6 +137,8 @@ pub enum MechEdit {
     Fasten { a: u32, b: u32 },
     Weld { from: u32, to: u32 },
     Remove { parts: Vec<PartRef> },
+    /// Copies parts, a little to the side.
+    Duplicate { parts: Vec<PartRef> },
     AddDrive { on: DriveOn },
     SetDrive { drive: Drive },
     RemoveDrive { drive: u32 },
@@ -736,6 +738,21 @@ impl Engine {
                     Ok(())
                 });
             }
+            E::Duplicate { parts } => {
+                let ids = |f: fn(&PartRef) -> Option<u32>| parts.iter().filter_map(f).collect::<Vec<u32>>();
+                let joints = ids(|p| if let PartRef::Pin(i) = p { Some(*i) } else { None });
+                let links = ids(|p| if let PartRef::Link(i) = p { Some(*i) } else { None });
+                let gears = ids(|p| if let PartRef::Gear(i) = p { Some(*i) } else { None });
+                self.edit_mechanism(gesture, true, |m| {
+                    let new = m.duplicate(&joints, &links, &gears, DVec2::new(10.0, -10.0));
+                    let made = |l: &&ekcad_core::mechanism::Link| l.joints.iter().any(|j| new.contains(j));
+                    out.extend(m.links.iter().filter(made).map(|l| m.gears.iter().find(|g| g.link == l.id).map_or(PartRef::Link(l.id), |g| PartRef::Gear(g.id))));
+                    if out.is_empty() {
+                        out.extend(new.into_iter().map(PartRef::Pin));
+                    }
+                    Ok(())
+                });
+            }
             E::AddDrive { on } => {
                 picks = false;
                 self.edit_mechanism(gesture, true, |m| m.add_drive(on).map(|_| ()));
@@ -1023,6 +1040,15 @@ impl Engine {
         let (hot, plane) = if arrow || self.is_playing() { (None, vec![]) } else { self.mech_at(at) };
         if let Some(m) = &mut self.moving {
             (m.hot, m.hot_plane, m.hot_arrow) = (hot, plane.first().map(|p| p.0), arrow);
+        }
+    }
+
+    pub(super) fn menu_mechanism(&mut self, at: Vec2) {
+        let (part, planes) = self.mech_at(at);
+        let plane = planes.first().map(|p| p.0);
+        let Some(m) = &self.moving else { return };
+        if part.map_or(m.plane.is_none() || m.plane != plane, |p| !m.picked.contains(&p)) {
+            self.mech_with(MechEdit::Pick { parts: part.into_iter().collect(), plane, extend: false }, 0);
         }
     }
 

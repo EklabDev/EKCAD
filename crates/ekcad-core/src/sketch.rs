@@ -210,6 +210,22 @@ pub struct Sketch {
     /// Whatever is drawn is repeated like this.
     #[serde(default)]
     pub symmetry: Symmetry,
+    /// A photo or drawing to draw over. The file is kept with the step.
+    #[serde(default)]
+    pub picture: Option<Picture>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Picture {
+    /// Its middle.
+    pub at: DVec2,
+    pub width: f64,
+    /// Height divided by width.
+    pub ratio: f64,
+    /// From 0 to 1.
+    pub opacity: f64,
+    /// Which file it is.
+    pub stamp: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -256,6 +272,7 @@ impl Default for Sketch {
             rules: Table::default(),
             follows: Table::default(),
             symmetry: Symmetry::default(),
+            picture: None,
         }
     }
 }
@@ -338,7 +355,7 @@ impl Sketch {
         id
     }
     pub fn is_empty(&self) -> bool {
-        self.curves.0.iter().all(|c| is_built_in(c.0)) && self.points.0.iter().all(|p| is_built_in(p.0))
+        self.picture.is_none() && self.curves.0.iter().all(|c| is_built_in(c.0)) && self.points.0.iter().all(|p| is_built_in(p.0))
     }
 
     /// The start and end of a line, or the ends of an arc.

@@ -24,7 +24,7 @@ fn join(d: &mut Design, kind: Combine, inputs: &[BodyId]) -> BodyId {
     BodyId(d.add(Op::Combine { kind, inputs: inputs.to_vec() }, vec![Out::default()]), 0)
 }
 fn sculpt(d: &mut Design, input: BodyId, triangles: usize) -> BodyId {
-    BodyId(d.add(Op::Sculpt { input, triangles, revision: 0, source: 0 }, vec![Out::default()]), 0)
+    BodyId(d.add(Op::Sculpt { input, triangles, revision: 0, source: 0, paused: false }, vec![Out::default()]), 0)
 }
 /// Volume, after checking that the body is a closed solid.
 fn volume(e: &Evaluated, id: BodyId) -> f64 {
@@ -63,7 +63,9 @@ fn every_shape_has_the_right_volume_and_stands_on_the_plane() {
     }
     for id in &ids {
         let b = r.body(*id).unwrap().part.bounds;
-        assert!(b.min.z.abs() < 1e-3, "{id:?} {b:?}");
+        // A screw hole goes down from the face it is put on.
+        let foot = if Kind::ALL[id.0 as usize - 1] == Kind::ScrewHole { b.min.z + 12.0 } else { b.min.z };
+        assert!(foot.abs() < 1e-3, "{id:?} {b:?}");
         // Sizes are exact for round shapes too. Only a prism's corners may miss an axis.
         if (1..=3).contains(&id.0) {
             assert!((b.size() - 20.0).abs().max_element() < 1e-3, "{id:?} {:?}", b.size());
@@ -321,12 +323,12 @@ fn sculpted() -> (Design, Evaluator, BodyId, BodyId) {
     for (tool, x) in [(Tool::Draw, -10.0), (Tool::Paint, 10.0)] {
         for _ in 0..8 {
             let hit = m.raycast(Vec3::new(x, 0.0, 100.0), Vec3::NEG_Z).unwrap();
-            dab(&mut m, &Brush { tool, radius: 5.0, strength: 0.8, invert: false, color: rgba(1) }, hit.point, Vec3::Z);
+            dab(&mut m, &Brush { tool, radius: 5.0, strength: 0.8, color: rgba(1), ..Default::default() }, hit.point, Vec3::Z);
         }
     }
     let from = source_of(r.body(a).unwrap());
     let step = d.step_mut(s.0).unwrap();
-    step.op = Op::Sculpt { input: a, triangles: 60_000, revision: 1, source: from };
+    step.op = Op::Sculpt { input: a, triangles: 60_000, revision: 1, source: from, paused: false };
     step.layer = Some(Layer(Arc::new(m)));
     (d, e, a, s)
 }
@@ -357,7 +359,7 @@ fn sculpting_follows_the_original() {
     // Exports list the body's colour first, even if the paint comes first in the palette.
     let mut file = std::io::Cursor::new(Vec::new());
     let mesh = r.body(s).unwrap().part.trimesh().unwrap();
-    ekcad_core::export::write_3mf(&[ekcad_core::export::Part { name: "s", mesh: &mesh }], &mut file).unwrap();
+    ekcad_core::export::write_3mf(&[ekcad_core::export::Part { name: "s", mesh: &mesh }], &[], &mut file).unwrap();
     let mut xml = String::new();
     let mut zip = zip::ZipArchive::new(file).unwrap();
     std::io::Read::read_to_string(&mut zip.by_name("3D/3dmodel.model").unwrap(), &mut xml).unwrap();

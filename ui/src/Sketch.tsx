@@ -1,32 +1,34 @@
 import { type CSSProperties, type PointerEvent, useEffect, useRef, useState } from "react";
 import { type Catalog, type Draw, draw, type Label, make, send, type SketchState, type State, type Tool } from "./engine";
-import { Icon, Slider, TextField } from "./fields";
+import { Icon, NumberField, Slider, TextField } from "./fields";
+import { choosePicture } from "./files";
+import { hintKey } from "./settings";
 
-const TOOLS: [tool: Tool, name: string, key?: string][] = [
-  ["select", "Select", "V"],
-  ["line", "Line", "L"],
-  ["rectangle", "Rectangle", "R"],
+const TOOLS: [tool: Tool, name: string][] = [
+  ["select", "Select"],
+  ["line", "Line"],
+  ["rectangle", "Rectangle"],
   ["rectangleAround", "Centered"],
-  ["circle", "Circle", "C"],
-  ["arc", "Arc", "A"],
+  ["circle", "Circle"],
+  ["arc", "Arc"],
   ["polygon", "Polygon"],
   ["slot", "Slot"],
   ["spline", "Curve"],
-  ["freehand", "Freehand", "B"],
-  ["control", "Pull curve", "K"],
+  ["freehand", "Freehand"],
+  ["control", "Pull curve"],
   ["text", "Text"],
   ["point", "Point"],
-  ["dimension", "Dimension", "D"],
+  ["dimension", "Dimension"],
 ];
-const EDITS: [tool: Tool, name: string, key?: string][] = [
-  ["trim", "Trim", "T"],
+const EDITS: [tool: Tool, name: string][] = [
+  ["trim", "Trim"],
   ["extend", "Extend"],
   ["round", "Fillet"],
-  ["offset", "Offset", "O"],
+  ["offset", "Offset"],
   ["addPoint", "Add point"],
 ];
-const REPEATS: [tool: Tool, name: string, key?: string][] = [
-  ["mirror", "Mirror", "M"],
+const REPEATS: [tool: Tool, name: string][] = [
+  ["mirror", "Mirror"],
   ["ring", "Circular pattern"],
   ["rows", "Rectangular pattern"],
 ];
@@ -39,10 +41,7 @@ const ABOUT: Partial<Record<Tool, string>> = {
   ring: "Copies around a point",
   rows: "Copies in rows and columns",
 };
-/** Keys that choose a drawing tool. */
-export const TOOL_KEYS: Record<string, Tool> = Object.fromEntries(
-  [...TOOLS, ...EDITS, ...REPEATS].flatMap(([tool, , key]) => (key ? [[key.toLowerCase(), tool]] : [])),
-);
+export const DRAWING = [...TOOLS, ...EDITS, ...REPEATS];
 const CONSTRAINTS: [key: string, name: string, about: string][] = [
   ["coincident", "Coincident", "Put points on each other, or a point on a curve"],
   ["horizontal", "Horizontal", "Make a line level, or put two points level"],
@@ -84,8 +83,8 @@ export function SketchTools({ sketch, catalog, onImport }: { sketch: SketchState
   const repeating = tool === "mirror" || tool === "ring" || tool === "rows";
   const whole = (key: "count" | "count2" | "sides", least: number, most: number) => (v: string) =>
     Number(v) >= least && set({ [key]: Math.min(most, Math.round(Number(v))) });
-  const button = ([t, name, key]: [Tool, string, string?]) => (
-    <button key={t} className={name.length > 11 ? "tool long" : "tool"} aria-pressed={tool === t} title={(ABOUT[t] ?? name) + (key ? ` (${key})` : "")} onClick={() => draw({ do: "tool", tool: t })}>
+  const button = ([t, name]: [Tool, string]) => (
+    <button key={t} className={name.length > 11 ? "tool long" : "tool"} aria-pressed={tool === t} title={(ABOUT[t] ?? name) + hintKey(`draw.${t}`)} onClick={() => draw({ do: "tool", tool: t })}>
       <Icon name={`draw-${t}`} />
       <span>{name}</span>
     </button>
@@ -110,7 +109,7 @@ export function SketchTools({ sketch, catalog, onImport }: { sketch: SketchState
             className="tool"
             disabled={sketch.construction === null}
             aria-pressed={sketch.construction === true}
-            title="Helper lines that do not become part of the solid (X)"
+            title={`Helper lines that do not become part of the solid${hintKey("draw.construction")}`}
             onClick={() => draw({ do: "construction" })}
           >
             <Icon name="draw-construction" />
@@ -170,6 +169,7 @@ export function SketchTools({ sketch, catalog, onImport }: { sketch: SketchState
           <p className="hint">{tool === "mirror" ? "Now click the line to mirror across." : "Now click the point to go around."}</p>
         )}
       </section>
+      <Backdrop sketch={sketch} />
       <Symmetry symmetry={sketch.symmetry} drawn={sketch.areas > 0 || sketch.left > 0} />
       <section>
         <h2>Constraints</h2>
@@ -183,6 +183,37 @@ export function SketchTools({ sketch, catalog, onImport }: { sketch: SketchState
         <p className="hint">Select points and curves first. The ones that fit light up.</p>
       </section>
     </aside>
+  );
+}
+
+/** A photo or drawing to trace, and how large it really is. */
+function Backdrop({ sketch: { picture, pickedLength } }: { sketch: SketchState }) {
+  if (!picture)
+    return (
+      <section>
+        <h2>Picture to trace</h2>
+        <button className="wide first" onClick={() => void choosePicture()}>Choose a picture</button>
+        <p className="hint">It lies behind the drawing and never becomes part of the solid.</p>
+      </section>
+    );
+  const [width, opacity] = picture;
+  const move = (x: number, y: number) => draw({ do: "setPicture", by: [x * width / 50, y * width / 50] });
+  return (
+    <section>
+      <h2>Picture to trace</h2>
+      <div className="numbers first">
+        <NumberField label="Width" value={width} onChange={(v) => v > 0 && draw({ do: "setPicture", width: v })} />
+        {pickedLength !== null && <NumberField label="The line is really" value={pickedLength} onChange={(v) => v > 0 && draw({ do: "calibrate", length: v })} />}
+      </div>
+      {pickedLength === null && <p className="hint">For the right size, draw a line along something you know the length of, select it, and type that length here.</p>}
+      <Slider label="Strength" unit="%" min={10} max={100} step={5} value={Math.round(opacity * 100)} onChange={(v) => draw({ do: "setPicture", opacity: v / 100 })} />
+      <div className="four">
+        {([["←", -1, 0, "left"], ["→", 1, 0, "right"], ["↑", 0, 1, "up"], ["↓", 0, -1, "down"]] as const).map(([sign, x, y, name]) => (
+          <button key={name} aria-label={`Move the picture ${name}`} title={`Move the picture ${name}`} onClick={() => move(x, y)}>{sign}</button>
+        ))}
+      </div>
+      <button className="wide" onClick={() => draw({ do: "removePicture" })}>Remove picture</button>
+    </section>
   );
 }
 
@@ -294,7 +325,7 @@ export function SketchPanel({ state, sketch, color }: { state: State; sketch: Sk
   );
 }
 
-const FEATURES: Record<string, [name: string, about: string]> = {
+export const FEATURES: Record<string, [name: string, about: string]> = {
   extrude: ["Extrude", "Pull a drawn area up into a solid, or push it into a body to cut"],
   revolve: ["Revolve", "Turn a drawn area around a line"],
   sweep: ["Sweep", "Move a drawn area along a line"],
@@ -306,8 +337,9 @@ const FEATURES: Record<string, [name: string, about: string]> = {
   mirror: ["Mirror", "Copy bodies to the other side of a plane"],
   circular: ["Circular pattern", "Copies around an axis"],
   row: ["Rectangular pattern", "Copies in rows and columns"],
+  path: ["Along a path", "Copies along a line you have drawn"],
 };
-export const EDITABLE = [...Object.keys(FEATURES), "sketch", "sign", "mechanism", "bevel", "worm"];
+export const EDITABLE = [...Object.keys(FEATURES), "sketch", "sign", "mechanism", "track", "bevel", "worm"];
 
 export function FeatureButtons({ kinds, color }: { kinds: string[]; color: number }) {
   return (

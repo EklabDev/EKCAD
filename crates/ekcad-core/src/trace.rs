@@ -13,6 +13,20 @@ const SIZE: f64 = 80.0;
 /// Stands for see-through and left out dots.
 const NONE: u8 = 255;
 
+/// Reads a PNG or JPG that is already in memory, no larger than `most` dots.
+/// Gives the width, the height, and red, green, blue and opacity of every dot.
+pub fn dots(bytes: &[u8], most: u32) -> Result<(usize, usize, Vec<[u8; 4]>), String> {
+    let bad = |e: &dyn std::fmt::Display| format!("The picture could not be read: {e}");
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| bad(&e))?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(1 << 30);
+    reader.limits(limits);
+    let picture = reader.decode().map_err(|e| bad(&e))?;
+    let small = if picture.width().max(picture.height()) > most { picture.resize(most, most, image::imageops::FilterType::Triangle) } else { picture };
+    let dots = small.to_rgba8();
+    Ok((dots.width() as usize, dots.height() as usize, dots.pixels().map(|p| p.0).collect()))
+}
+
 /// Reads a PNG or JPG and finds its areas. `backdrop` drops the colour around the edge.
 pub fn picture(path: &Path, colors: usize, backdrop: bool) -> Result<Import, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();

@@ -1,6 +1,7 @@
 //! The filament palette. Designs store palette numbers, meshes store the colour.
 
 use crate::mesh::Rgba;
+use serde::{Deserialize, Serialize};
 
 pub const PALETTE: [(&str, Rgba); 8] = [
     ("Light grey", [214, 214, 208, 255]),
@@ -28,7 +29,37 @@ pub fn is_painted(c: Rgba) -> bool {
     c[3] == 254
 }
 
+/// The colour without the mark of having been painted.
+pub fn base(c: Rgba) -> Rgba {
+    [c[0], c[1], c[2], 255]
+}
+
 pub fn nearest(c: Rgba) -> u8 {
     let gap = |p: &Rgba| (0..3).map(|k| (p[k] as i32 - c[k] as i32).pow(2)).sum::<i32>();
     (0..PALETTE.len()).min_by_key(|&i| gap(&PALETTE[i].1)).unwrap() as u8
+}
+
+/// A spool, as it stands for one number of the palette. Shapes only know the
+/// number, so another colour shows everywhere at once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Filament {
+    pub name: String,
+    pub color: [u8; 3],
+    /// In the printer now. Only these are offered for painting.
+    pub loaded: bool,
+}
+
+pub fn filaments() -> Vec<Filament> {
+    PALETTE.iter().map(|(n, c)| Filament { name: n.to_string(), color: [c[0], c[1], c[2]], loaded: true }).collect()
+}
+
+/// Exactly one filament for each number of the palette.
+pub fn complete(list: &[Filament]) -> Vec<Filament> {
+    let mut all = filaments();
+    all.iter_mut().zip(list).for_each(|(a, f)| *a = f.clone());
+    if all.iter().all(|f| !f.loaded) {
+        all.iter_mut().for_each(|f| f.loaded = true);
+    }
+    all
 }

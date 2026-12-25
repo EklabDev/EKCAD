@@ -4,10 +4,10 @@
 use crate::camera::Camera;
 use crate::gpu::{Area, Frame, Gpu, Model, Scene, Style};
 use crate::handles::{self, Around, Handle, ORANGE, line, marks, side_point, snap};
-use crate::worker::{self, Done, Importing, Job, Loading, Saving, body_name};
+use crate::worker::{self, Checked, Control, Done, Importing, Job, Loading, STOPPED, Saving, body_name};
 use ekcad_core::pairs::{Pair, PairKind};
-use ekcad_core::brush::{Brush, Grab, Image, Symmetry, Tool, dab_all};
-use ekcad_core::color::{painted, PALETTE, rgba};
+use ekcad_core::brush::{Brush, Falloff, Grab, Image, MaskEdit, Symmetry, Tool, dab_all};
+use ekcad_core::color::{Filament, PALETTE, painted, rgba};
 use ekcad_core::design::{BodyId, Design, Layer, On, Op, Out, StepId};
 use ekcad_core::eval::{Evaluated, plane_on, source_of, world_bounds};
 use ekcad_core::geom::{Combine, Cut, FaceRef, Geom, Part, Placed, Placement};
@@ -23,12 +23,19 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 mod features;
+mod finishing;
+mod looking;
 mod moving;
 mod planes;
 mod signing;
 mod sketching;
+mod tracking;
 pub use features::Make;
+pub use looking::{Facing, Menu};
 pub use moving::{Bench, Hold, MechEdit, MechState, Now, Track};
+pub use crate::worker::Output;
+pub use finishing::{Measured, Section, SectionState};
+use finishing::{Backdrop, Spot, Touch};
 pub use signing::{Outlines, SignEdit};
 pub use sketching::Draw;
 use features::{Aim, FeatureState, Open, SketchRow, kind_of, level, sketch_name};
@@ -36,6 +43,8 @@ use moving::{Mover, Moving};
 use planes::{Clip, PlaneRow};
 use signing::{Flat, SignState, Signing};
 use sketching::{SketchState, Sketching};
+pub use tracking::{TrackEdit, TrackState};
+use tracking::Tracking;
 
 const UNDO_STEPS: usize = 100;
 /// Sculpted versions are large, so undo keeps fewer of them.
@@ -66,6 +75,8 @@ pub enum Mode {
     Plane,
     /// Start a sketch on the face that is clicked.
     Sketch,
+    /// Show sizes, and distances between what is clicked.
+    Measure,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -82,10 +93,20 @@ pub enum What {
 pub enum Command {
     /// Window size and the 3D area inside it, in screen points.
     Area { window: [f32; 2], origin: [f32; 2], size: [f32; 2], scale: f32 },
+    /// Panels lie over this much of the right side of the view, in points.
+    Cover { width: f32 },
     Pointer { phase: Phase, x: f32, y: f32, button: u8, shift: bool, alt: bool, pressure: f32 },
     Zoom { by: f32 },
     ResetView,
     Fit,
+    /// Turns the view until it looks from there.
+    Turn { yaw: f32, pitch: f32 },
+    /// Turns the view by hand, as a drag over this many points would.
+    Orbit { by: [f32; 2] },
+    /// With perspective, or without.
+    Perspective { on: bool },
+    /// A right-click in the view.
+    Menu { at: [f32; 2] },
     Undo,
     Redo,
 
@@ -149,6 +170,8 @@ pub enum Command {
     Sign { action: SignEdit, gesture: u64 },
     /// The same for the mechanism that is open.
     Mechanism { action: MechEdit, gesture: u64 },
+    /// The same for the track that is open.
+    Track { action: TrackEdit, gesture: u64 },
     SetSketch { step: StepId, name: Option<String>, hidden: Option<bool> },
     SetParameter { old: Option<String>, name: String, formula: String },
     RemoveParameter { name: String },
@@ -158,6 +181,37 @@ pub enum Command {
     LeaveSculpt,
     Remesh { triangles: usize },
     Brush { tool: String, radius: f32, strength: f32, color: u8 },
+    /// How the brush fades toward its rim, and whether strokes add triangles
+    /// where there are too few of them.
+    BrushShape { falloff: Falloff, detail: bool },
+    /// Changes what is protected from the brush.
+    Mask { edit: MaskEdit },
+    /// Fewer triangles for the open sculpt, with the same shape.
+    Reduce { triangles: usize },
+    /// Whether a sculpt stays as it is when its original changes.
+    PauseSculpt { step: StepId, on: bool },
+    /// The sculpt from before its original changed, as a body of its own.
+    BringBack { step: StepId },
+    /// One body for every color of the selected one.
+    ByColor { depth: f64 },
+    SetDepth { step: StepId, depth: f64 },
+    /// What the numbers of the palette stand for.
+    Filaments { filaments: Vec<Filament> },
+    /// Lines selected bodies up at their low side, middle or high side: 0, 1 or 2.
+    Align { axis: usize, to: usize },
+    /// Equal gaps between selected bodies.
+    Distribute { axis: usize },
+    /// Cuts the view open. Null closes it.
+    Section { section: Option<Section> },
+    ClearMeasure,
+    /// Shapes from an STL, OBJ, 3MF or STEP file.
+    Bring { path: PathBuf },
+    SetImport { step: StepId, scale: f64 },
+    /// How files are written, and the printer they are for.
+    Output { output: Output },
+    CheckPrint { selected: bool },
+    /// Stops what takes long.
+    Stop,
     /// Repeats the brush. The center is "middle", "origin" or a plane.
     SculptSymmetry { mirror: [bool; 3], turns: u32, axis: usize, center: String },
     SpeedTest,
@@ -261,6 +315,14 @@ pub struct Details {
     pub made_by: Option<String>,
     /// The pair of gears, if nothing else is selected.
     pub pair: Option<PairState>,
+    /// In mm³ and mm².
+    pub volume: Option<f64>,
+    pub area: Option<f64>,
+    pub sculpt: Option<finishing::SculptInfo>,
+    /// How deep the colors of a body taken apart go.
+    pub depth: Option<f64>,
+    /// File name and scale of an import.
+    pub import: Option<(String, f64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -286,8 +348,24 @@ pub struct State {
     /// Where the design is saved.
     pub path: Option<PathBuf>,
     pub unsaved: bool,
+    /// How much of a rebuild is done, from 0 to 1.
+    pub progress: Option<f32>,
+    pub filaments: Vec<Filament>,
+    /// The color last used, also when it was picked from a body.
+    pub paint: u8,
+    /// Whether anything is protected from the brush.
+    pub masked: bool,
+    pub section: Option<SectionState>,
+    pub measured: Option<Measured>,
+    pub check: Option<Vec<Checked>>,
     pub mode: Mode,
     pub grid: f64,
+    pub perspective: bool,
+    /// The last right-click.
+    pub menu: Option<Menu>,
+    /// Where the view looks from.
+    #[serde(skip)]
+    pub look: Facing,
     pub custom_plane: bool,
     /// The plane from the timeline that is being worked on.
     pub plane: Option<StepId>,
@@ -305,6 +383,7 @@ pub struct State {
     #[serde(skip)]
     pub flat: Flat,
     pub mechanism: Option<MechState>,
+    pub track: Option<TrackState>,
     /// Where the mechanism is while it runs.
     #[serde(skip)]
     pub bench: Bench,
@@ -316,7 +395,16 @@ pub struct State {
 
 enum Entry {
     Stroke(UndoStep),
+    /// The whole mesh, for changes that also add or remove triangles.
+    Mesh(Box<SculptMesh>),
     Design(Box<Snapshot>),
+}
+
+impl Entry {
+    /// Only means something while the sculpt is open.
+    fn is_live(&self) -> bool {
+        matches!(self, Self::Stroke(_) | Self::Mesh(_))
+    }
 }
 
 #[derive(Clone)]
@@ -343,6 +431,8 @@ struct Item {
 struct Drawn {
     model: Model,
     edges: Option<Model>,
+    /// Volume and area, once somebody asks.
+    amounts: std::cell::OnceCell<(f64, f64)>,
 }
 
 /// The mesh being sculpted, separate from the design until the user is done.
@@ -382,6 +472,8 @@ enum Drag {
     Thick { plane: u32, foot: DVec3, up: DVec3, shift: f64, start: Vec2, gesture: u64 },
     /// Dragging such a plane above or below others.
     Order { plane: u32, foot: DVec3, up: DVec3, from: f64, start: Vec2, gesture: u64 },
+    /// A piece of track, a point of a path or a support.
+    Track { held: tracking::Held, start: Vec2, moved: bool, gesture: u64 },
 }
 
 /// A change to the selection while it is being dragged, before it is applied.
@@ -395,9 +487,12 @@ enum Pending {
 pub struct Engine {
     gpu: Gpu,
     camera: Camera,
+    turning: Option<looking::Turning>,
+    cover: f32,
     scale: f32,
     inbox: Receiver<Command>,
     worker: Sender<Job>,
+    control: Arc<Control>,
     publish: Box<dyn Fn(&State) + Send>,
     state: State,
     /// What the interface was last told.
@@ -445,6 +540,9 @@ pub struct Engine {
     aim: Option<Aim>,
     signing: Option<Signing>,
     moving: Option<Moving>,
+    tracking: Option<Tracking>,
+    /// The user's own track systems and pieces.
+    track_files: (Vec<String>, Vec<String>),
     mover: Mover,
     /// Counts the motions that were asked for.
     asks: u64,
@@ -461,6 +559,16 @@ pub struct Engine {
     brush: Brush,
     repeat: Repeat,
     paint: u8,
+    /// What a press with the brush does.
+    touch: Touch,
+    /// Strokes add triangles where needed.
+    detail: bool,
+    /// Where this stroke went, in the mesh's coordinates.
+    stroked: Vec<Vec3>,
+    section: Option<Section>,
+    spots: Vec<Spot>,
+    output: Output,
+    backdrop: Option<Rc<Backdrop>>,
     drag: Option<Drag>,
     pointer: Vec2,
     cursor: Option<Hit>,
@@ -481,7 +589,7 @@ pub fn start(
     let area = Area { window, origin: UVec2::ZERO, size: window };
     let gpu = Gpu::new(&instance, surface, area)?;
     let myself = tx.clone();
-    let worker = worker::start(move |done| {
+    let (worker, control) = worker::start(move |done| {
         let _ = myself.send(Command::Done(Hidden(Arc::new(std::sync::Mutex::new(Some(done))))));
     });
     let myself = tx.clone();
@@ -494,21 +602,24 @@ pub fn start(
     std::fs::create_dir_all(folder.join("Parts")).map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
     std::thread::Builder::new()
         .name("engine".into())
-        .spawn(move || Engine::new(gpu, inbox, worker, mover, folder, Box::new(publish)).run())
+        .spawn(move || Engine::new(gpu, inbox, (worker, control), mover, folder, Box::new(publish)).run())
         .map_err(|e| e.to_string())?;
     Ok(tx)
 }
 
 impl Engine {
-    fn new(gpu: Gpu, inbox: Receiver<Command>, worker: Sender<Job>, mover: Mover, folder: PathBuf, publish: Box<dyn Fn(&State) + Send>) -> Self {
+    fn new(gpu: Gpu, inbox: Receiver<Command>, (worker, control): (Sender<Job>, Arc<Control>), mover: Mover, folder: PathBuf, publish: Box<dyn Fn(&State) + Send>) -> Self {
         Self {
             gpu,
             camera: Camera::default(),
+            turning: None,
+            cover: 0.0,
             scale: 1.0,
             inbox,
             worker,
+            control,
             publish,
-            state: State { grid: 1.0, ..Default::default() },
+            state: State { grid: 1.0, perspective: true, filaments: ekcad_core::color::filaments(), ..Default::default() },
             published: None,
             folder,
             design: Design::default(),
@@ -543,6 +654,8 @@ impl Engine {
             aim: None,
             signing: None,
             moving: None,
+            tracking: None,
+            track_files: Default::default(),
             mover,
             asks: 0,
             bench: Bench::default(),
@@ -552,8 +665,15 @@ impl Engine {
             sculpt_next: None,
             triangles: 500_000,
             repeat: Repeat { mirror: [false; 3], turns: 1, axis: 2, center: "middle".into() },
-            brush: Brush { tool: Tool::Draw, radius: 6.0, strength: 0.5, invert: false, color: rgba(1) },
+            brush: Brush::default(),
             paint: 1,
+            touch: Touch::Brush,
+            detail: false,
+            stroked: vec![],
+            section: None,
+            spots: vec![],
+            output: Output::default(),
+            backdrop: None,
             drag: None,
             pointer: Vec2::ZERO,
             cursor: None,
@@ -571,7 +691,7 @@ impl Engine {
         self.frame();
         loop {
             // Take everything waiting, so input never queues up behind drawing.
-            let wait = if self.is_playing() { Duration::from_millis(7) } else { Duration::from_secs(1) };
+            let wait = if self.is_playing() || self.turning.is_some() { Duration::from_millis(7) } else if self.shown_rev != self.rev { Duration::from_millis(150) } else { Duration::from_secs(1) };
             match self.inbox.recv_timeout(wait) {
                 Ok(first) => self.handle(first),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -581,6 +701,7 @@ impl Engine {
                 self.handle(next);
             }
             self.tick();
+            self.keep_turning();
             self.autosave();
             self.publish_state();
             if !self.frame() {
@@ -608,6 +729,7 @@ impl Engine {
                     self.fit_mechanism();
                 }
             }
+            C::Cover { width } => self.cover = width.max(0.0),
             C::Moved { id, motion } => self.moved(id, motion),
             C::Pieces { id, parts, failed } => self.pieces_made(id, parts, failed),
             C::Pointer { phase, x, y, button, shift, alt, pressure } => {
@@ -617,12 +739,23 @@ impl Engine {
                 self.unfollow();
                 self.camera.zoom(by);
             }
-            C::ResetView => self.camera = Camera::default(),
+            C::ResetView => {
+                self.unfollow();
+                self.go_to(Camera::default());
+            }
             C::Fit => {
                 self.signing.iter_mut().for_each(|s| s.follow = true);
                 self.moving.iter_mut().for_each(|s| s.follow = true);
+                self.tracking.iter_mut().for_each(|s| s.follow = true);
                 if self.moving.is_some() { self.fit_mechanism() } else { self.fit() }
             }
+            C::Turn { yaw, pitch } => self.turn_to(yaw, pitch),
+            C::Orbit { by } => {
+                self.unfollow();
+                self.camera.orbit(by.into());
+            }
+            C::Perspective { on } => self.state.perspective = on,
+            C::Menu { at } => self.open_menu(at.into()),
             C::Undo => self.step_back(false),
             C::Redo => self.step_back(true),
             C::Screenshot { path, reply } => {
@@ -658,11 +791,13 @@ impl Engine {
             C::Export { path, open, selected } => {
                 self.state.busy = Some("Exporting".into());
                 let only = if selected { self.selection.clone() } else { vec![] };
-                self.job(Job::Export { path, design: self.current(), only, open });
+                self.job(Job::Export { path, design: self.current(), only, open, output: self.output });
             }
 
             C::Brush { tool, radius, strength, color } => {
+                self.touch = Touch::of(&tool);
                 self.brush = Brush {
+                    falloff: self.brush.falloff,
                     tool: match tool.as_str() {
                         "smooth" => Tool::Smooth,
                         "grab" => Tool::Grab,
@@ -671,6 +806,11 @@ impl Engine {
                         "pinch" => Tool::Pinch,
                         "crease" => Tool::Crease,
                         "paint" => Tool::Paint,
+                        "clay" => Tool::Clay,
+                        "scrape" => Tool::Scrape,
+                        "fill" => Tool::Fill,
+                        "restore" => Tool::Restore,
+                        "mask" => Tool::Mask,
                         _ => Tool::Draw,
                     },
                     radius: radius.clamp(0.2, 100.0),
@@ -680,7 +820,18 @@ impl Engine {
                 };
                 self.paint = color;
             }
-            C::Remesh { triangles } => self.remesh(triangles),
+            C::Remesh { triangles } => self.remesh(triangles, false),
+            C::Reduce { triangles } => self.remesh(triangles, true),
+            C::BrushShape { falloff, detail } => (self.brush.falloff, self.detail) = (falloff, detail),
+            C::Mask { edit } => self.edit_mask(edit),
+            C::Section { section } => self.section = section,
+            C::ClearMeasure => self.spots.clear(),
+            C::Output { output } => {
+                self.output = output;
+                self.state.check = None;
+            }
+            C::CheckPrint { selected } => self.check_print(selected),
+            C::Stop => self.control.stop.store(true, std::sync::atomic::Ordering::Relaxed),
             C::SculptSymmetry { mirror, turns, axis, center } => {
                 self.repeat = Repeat { mirror, turns: turns.clamp(1, 32), axis: axis.min(2), center };
             }
@@ -690,22 +841,36 @@ impl Engine {
             C::PreviewCut { cut } => self.cut = cut,
             C::Grid { step } => self.state.grid = if step.is_finite() { step.clamp(0.0, 100.0) } else { 1.0 },
             C::Draw { action } => self.draw_with(action),
+            // A panel that closes may still send something for a mode that was left.
+            C::Sign { action, .. } if self.signing.is_none() && !matches!(action, SignEdit::Open { .. }) => {}
+            C::Mechanism { action, .. } if self.moving.is_none() && !matches!(action, MechEdit::Open { .. }) => {}
+            C::Track { action, .. } if self.tracking.is_none() && !matches!(action, TrackEdit::Open { .. }) => {}
             C::Sign { action, gesture } => {
                 self.leave_sculpt();
                 self.finish_open();
                 self.close_mechanism();
+                self.close_track();
                 self.sign_with(action, gesture);
             }
             C::Mechanism { action, gesture } => {
                 self.leave_sculpt();
                 self.finish_open();
                 self.close_sign();
+                self.close_track();
                 self.mech_with(action, gesture);
+            }
+            C::Track { action, gesture } => {
+                self.leave_sculpt();
+                self.finish_open();
+                self.close_sign();
+                self.close_mechanism();
+                self.track_with(action, gesture);
             }
             C::Make { action } => {
                 self.leave_sculpt();
                 self.close_sign();
                 self.close_mechanism();
+                self.close_track();
                 self.make(action);
             }
             C::SetParameter { old, name, formula } => self.set_parameters(|d| d.set_parameter(old.as_deref(), &name, &formula)),
@@ -716,6 +881,7 @@ impl Engine {
                 self.finish_open();
                 self.close_sign();
                 self.close_mechanism();
+                self.close_track();
                 self.edit(other);
             }
         }
@@ -727,6 +893,7 @@ impl Engine {
         match command {
             C::Mode { mode } => {
                 self.state.mode = mode;
+                self.spots.clear();
                 self.hot_face = None;
                 self.hot_plane = None;
             }
@@ -944,6 +1111,7 @@ impl Engine {
                 Some(Op::Sketch { .. }) => self.edit_sketch(step),
                 Some(Op::Sign { .. }) => self.open_sign(Some(step)),
                 Some(Op::Mechanism { .. }) => self.open_mechanism(Some(step)),
+                Some(Op::Track { .. }) => self.open_track(Some(step)),
                 Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. }) => {
                     self.open_step(step)
                 }
@@ -963,6 +1131,34 @@ impl Engine {
             }),
 
             C::Sculpt { triangles } => self.start_sculpt(triangles),
+            C::PauseSculpt { step, on } => self.change(|d, _| {
+                if let Some(Op::Sculpt { paused, .. }) = d.step_mut(step).map(|s| &mut s.op) {
+                    *paused = on;
+                }
+            }),
+            C::BringBack { step } => self.bring_back(step),
+            C::ByColor { depth } => self.by_color(depth),
+            C::SetDepth { step, depth: new } => self.change(|d, _| {
+                if let Some(Op::ByColor { depth, .. }) = d.step_mut(step).map(|s| &mut s.op) {
+                    *depth = new;
+                }
+            }),
+            C::Filaments { filaments } => {
+                let new = ekcad_core::color::complete(&filaments);
+                if self.design.steps.is_empty() && self.undo.is_empty() {
+                    // Sent at the start, which is nothing to undo.
+                    self.design.filaments = new;
+                    return;
+                }
+                self.change(|d, _| d.filaments = new);
+            }
+            C::Align { axis, to } => self.align(axis.min(2), to.min(2)),
+            C::Distribute { axis } => self.distribute(axis.min(2)),
+            C::Bring { path } => {
+                self.state.busy = Some("Importing".into());
+                self.job(Job::Bring { path });
+            }
+            C::SetImport { step, scale } => self.set_import(step, scale),
             _ => {}
         }
     }
@@ -1005,8 +1201,11 @@ impl Engine {
         let design = &self.design;
         self.selection.retain(|id| design.active().iter().any(|s| s.id == id.0) && design.out(*id).is_some_and(|o| !o.removed));
         self.hot_face = None;
+        self.state.check = None;
+        self.spots.clear();
         self.check_sign();
         self.check_mechanism();
+        self.check_track();
         self.job(Job::Evaluate { rev: self.rev, design: self.design.clone() });
         // Movements show at once, without waiting for the rebuild.
         if !self.holding {
@@ -1026,6 +1225,9 @@ impl Engine {
         for e in self.undo.iter().rev().take(UNDO_STEPS) {
             if let Entry::Design(s) = e {
                 sculpts.extend(s.design.steps.iter().filter_map(|s| s.layer.as_ref().map(|l| Arc::as_ptr(&l.0))));
+            }
+            if let Entry::Mesh(m) = e {
+                sculpts.insert(&**m as *const SculptMesh);
             }
             if sculpts.len() > UNDO_SCULPTS {
                 break;
@@ -1050,7 +1252,7 @@ impl Engine {
             // Leaving with nothing changed; the design step is undone below.
             Some(Entry::Design(_)) if self.live.is_some() => {
                 self.live = None;
-                self.redo.retain(|e| !matches!(e, Entry::Stroke(_)));
+                self.redo.retain(|e| !e.is_live());
                 self.refresh();
             }
             _ => {}
@@ -1064,6 +1266,7 @@ impl Engine {
                 }
                 Entry::Stroke(s)
             }
+            Entry::Mesh(m) => Entry::Mesh(Box::new(self.replace_live(*m))),
             Entry::Design(s) => {
                 let old = self.snapshot();
                 // Never reuse a step's number, or old results could come back under it.
@@ -1087,11 +1290,19 @@ impl Engine {
         self.aim = None;
         self.signing = None;
         self.moving = None;
+        self.tracking = None;
         self.begin_next = None;
         self.drag = None;
         self.pending = None;
         self.cut = None;
+        // New designs go on with the same printer.
+        let filaments = std::mem::take(&mut self.design.filaments);
         self.design = design;
+        if self.design.steps.is_empty() && self.design.filaments.is_empty() {
+            self.design.filaments = filaments;
+        }
+        self.section = None;
+        self.spots.clear();
         self.selection.clear();
         self.undo.clear();
         self.redo.clear();
@@ -1233,6 +1444,36 @@ impl Engine {
                 }
                 self.follow_bodies();
                 self.mark_sign();
+                self.track_made();
+            }
+            Done::Stopped { rev } => {
+                if rev == self.rev && self.shown_rev != rev {
+                    self.sculpt_next = None;
+                    self.begin_next = None;
+                    self.holding = false;
+                    self.pending = None;
+                    self.state.busy = None;
+                    if self.open.is_some() && self.sketching.is_none() {
+                        self.cancel_open();
+                    } else if self.sketching.is_none() && matches!(self.undo.last(), Some(Entry::Design(_))) {
+                        self.step_back(false);
+                    }
+                    self.state.notice = Some("Stopped. The last change was taken back.".into());
+                }
+            }
+            Done::Checked(result) => {
+                self.state.busy = None;
+                match result {
+                    Ok(list) => self.state.check = Some(list),
+                    Err(e) => self.failed(e),
+                }
+            }
+            Done::Brought { path, result } => {
+                self.state.busy = None;
+                match result {
+                    Ok(b) => self.brought(&path, b),
+                    Err(e) => self.failed(e),
+                }
             }
             Done::Saved { path, what: Saving::Recovery { rev }, result } => {
                 self.recovering = false;
@@ -1325,7 +1566,7 @@ impl Engine {
                 self.state.busy = None;
                 match result {
                     Ok(m) => (self.state.notice, self.state.warning) = (Some(m), None),
-                    Err(e) => self.state.warning = Some(e),
+                    Err(e) => self.failed(e),
                 }
             }
             Done::Remeshed(result) => {
@@ -1333,7 +1574,7 @@ impl Engine {
                 match (result, self.live.take()) {
                     (Ok(mesh), Some(live)) => {
                         let (id, triangles) = (live.id, self.triangles);
-                        self.undo.retain(|e| !matches!(e, Entry::Stroke(_)));
+                        self.undo.retain(|e| !e.is_live());
                         let mut new = self.design.clone();
                         self.commit(&mut new, id, mesh.clone());
                         if let Some(Op::Sculpt { triangles: t, .. }) = new.step_mut(id.0).map(|s| &mut s.op) {
@@ -1344,7 +1585,7 @@ impl Engine {
                     }
                     (Err(e), live) => {
                         self.live = live;
-                        self.state.warning = Some(e);
+                        self.failed(e);
                     }
                     _ => {}
                 }
@@ -1506,7 +1747,8 @@ impl Engine {
         };
         match what {
             What::Shape(kind) => self.change(|d, s| {
-                let out = Out { place, color: Some(color), ..Default::default() };
+                // It is there to cut something away.
+                let out = Out { place, color: Some(color), hole: kind == Kind::ScrewHole, ..Default::default() };
                 *s = vec![BodyId(d.add(Op::Shape { shape: Shape::new(kind) }, vec![out]), 0)];
             }),
             What::Pair(kind) => self.change(|d, s| {
@@ -1561,7 +1803,7 @@ impl Engine {
         let triangles = self.triangles;
         let hole = self.design.out(id).is_some_and(|o| o.hole);
         self.change(|d, s| {
-            let op = Op::Sculpt { input: id, triangles, revision: 0, source: 0 };
+            let op = Op::Sculpt { input: id, triangles, revision: 0, source: 0, paused: false };
             *s = vec![BodyId(d.add(op, vec![Out { hole, ..Default::default() }]), 0)];
         });
         self.sculpt_next = self.selection.first().copied();
@@ -1589,9 +1831,16 @@ impl Engine {
     /// Stores a sculpted mesh in the design.
     fn commit(&self, design: &mut Design, id: BodyId, mesh: Arc<SculptMesh>) {
         let Some(step) = design.step_mut(id.0) else { return };
-        let Op::Sculpt { input, revision, source, .. } = &mut step.op else { return };
+        let Op::Sculpt { input, revision, source, paused, .. } = &mut step.op else { return };
         let Some(input) = self.shown.body(*input) else { return };
-        *source = source_of(input);
+        let now = source_of(input);
+        if !*paused || *source == 0 {
+            // The one from before the original changed can be brought back.
+            if *source != 0 && *source != now {
+                step.before = step.layer.take();
+            }
+            *source = now;
+        }
         *revision += 1;
         step.layer = Some(Layer(mesh));
     }
@@ -1601,8 +1850,8 @@ impl Engine {
         self.finish_stroke();
         let Some(live) = self.live.take() else { return };
         // From here on, undo treats the whole session as one step.
-        self.undo.retain(|e| !matches!(e, Entry::Stroke(_)));
-        self.redo.retain(|e| !matches!(e, Entry::Stroke(_)));
+        self.undo.retain(|e| !e.is_live());
+        self.redo.retain(|e| !e.is_live());
         self.cursor = None;
         if live.changed {
             let mut new = self.design.clone();
@@ -1611,13 +1860,13 @@ impl Engine {
         }
     }
 
-    fn remesh(&mut self, triangles: usize) {
+    fn remesh(&mut self, triangles: usize, reduce: bool) {
         self.finish_stroke();
         let Some(live) = &self.live else { return };
         if self.state.busy.is_none() {
             self.triangles = triangles.clamp(1_000, 5_000_000);
-            self.state.busy = Some("Remeshing".into());
-            self.job(Job::Remesh { mesh: live.mesh.clone(), triangles: self.triangles });
+            self.state.busy = Some(if reduce { "Reducing" } else { "Remeshing" }.into());
+            self.job(Job::Remesh { mesh: live.mesh.clone(), triangles: self.triangles, reduce });
         }
     }
 
@@ -1678,6 +1927,9 @@ impl Engine {
         if let Some(live) = &mut self.live {
             brush.radius /= live.place.scale as f32;
             dab_all(&mut live.mesh, &brush, hit.point, hit.normal, &images);
+            if self.detail && !matches!(brush.tool, Tool::Paint | Tool::Mask) {
+                self.stroked.extend(images.iter().map(|i| i.point(hit.point)));
+            }
         }
     }
 
@@ -1687,8 +1939,10 @@ impl Engine {
             && let Some(step) = live.mesh.end_stroke()
         {
             live.changed = true;
-            self.push_undo(Entry::Stroke(step));
+            let entry = self.add_detail(step);
+            self.push_undo(entry);
         }
+        self.stroked.clear();
     }
 
     // ---- Pointer ----
@@ -1704,14 +1958,14 @@ impl Engine {
     /// The sculpted surface under the pointer, in the mesh's own coordinates.
     fn hit(&self, at: Vec2) -> Option<Hit> {
         let live = self.live.as_ref()?;
-        let (eye, ray) = self.ray(at);
+        let (eye, ray) = self.cut_ray(at)?;
         let back = live.place.inverse();
         live.mesh.raycast(back.point(eye).as_vec3(), (back.rot * ray).as_vec3())
     }
 
     /// The nearest visible body under the pointer: id, place in the scene, normal, face.
     fn pick(&self, at: Vec2) -> Option<(BodyId, DVec3, DVec3, Option<u32>)> {
-        let (eye, ray) = self.ray(at);
+        let (eye, ray) = self.cut_ray(at)?;
         self.items
             .iter()
             .filter(|i| self.is_drawn(i))
@@ -1721,6 +1975,7 @@ impl Engine {
                 let far = d as f64 * i.place.scale;
                 Some((far, (i.id, eye + ray * far, i.place.rot * n.as_dvec3(), face)))
             })
+            .filter(|h| !self.is_cut(h.1.1))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|h| h.1)
     }
@@ -1728,6 +1983,9 @@ impl Engine {
     /// Members of a group are only drawn while they are selected.
     fn is_drawn(&self, i: &Item) -> bool {
         if let Some(step) = self.signing.as_ref().and_then(|s| s.step) {
+            return i.id.0 == step;
+        }
+        if let Some(step) = self.tracking.as_ref().and_then(|t| t.step) {
             return i.id.0 == step;
         }
         // An open mechanism draws its parts itself.
@@ -1740,6 +1998,10 @@ impl Engine {
     fn point(&mut self, phase: Phase, at: Vec2, button: u8, shift: bool, alt: bool, pressure: f32) {
         let moved = at - self.pointer;
         self.pointer = at;
+        if self.live.is_none() && self.state.mode == Mode::Measure && phase == Phase::Down && button == 0 {
+            self.measure(at, shift);
+            return;
+        }
         if self.sketching.is_some() && self.drag.is_none() && self.sketch_point(phase, at, button) {
             return;
         }
@@ -1762,6 +2024,8 @@ impl Engine {
                     self.press_sign(at, shift)
                 } else if self.moving.is_some() {
                     self.press_mechanism(at, shift)
+                } else if self.tracking.is_some() {
+                    self.press_track(at, shift)
                 } else if self.shaping() {
                     self.press_feature(at)
                 } else {
@@ -1778,7 +2042,7 @@ impl Engine {
                 }
                 Some(Drag::Pan) => {
                     self.unfollow();
-                    self.camera.target -= self.camera.slide(moved, self.view_size().y, self.camera.distance);
+                    self.camera.target -= self.camera.slide(moved, self.view_size().y, self.camera.reach());
                     self.drag = Some(Drag::Pan);
                 }
                 Some(Drag::Grab { grab, start, depth }) => {
@@ -1843,6 +2107,13 @@ impl Engine {
                     }
                     self.drag = Some(Drag::Order { plane, foot, up, from, start, gesture });
                 }
+                Some(Drag::Track { held, start, moved, gesture }) => {
+                    let moved = moved || (at - start).length() > 3.0;
+                    if moved {
+                        self.drag_track(&held, at, shift, gesture);
+                    }
+                    self.drag = Some(Drag::Track { held, start, moved, gesture });
+                }
                 None => self.hover(at),
             },
             Phase::Up => {
@@ -1857,11 +2128,17 @@ impl Engine {
                 {
                     self.pick_next_plane(at, plane);
                 }
+                if let Some(Drag::Track { held, moved: true, gesture, .. }) = &self.drag {
+                    let (held, gesture) = (held.clone(), *gesture);
+                    self.drop_piece(&held, gesture);
+                }
                 if matches!(self.drag, Some(Drag::Orbit { click: true })) {
                     if let Some(s) = &mut self.signing {
                         s.clear();
                     } else if self.moving.is_some() {
                         self.mech_with(MechEdit::Pick { parts: vec![], plane: None, extend: false }, 0);
+                    } else if self.tracking.is_some() {
+                        self.clear_track_pick();
                     } else {
                         self.selection.clear();
                     }
@@ -1888,6 +2165,10 @@ impl Engine {
     fn press_sculpt(&mut self, at: Vec2, shift: bool, alt: bool, pressure: f32) -> Option<Drag> {
         let Some(hit) = self.cursor.filter(|_| self.state.busy.is_none()) else { return Some(Drag::Orbit { click: false }) };
         self.brush.invert = alt;
+        if self.touch != Touch::Brush {
+            self.touch_sculpt(hit, shift);
+            return None;
+        }
         let mut brush = self.brush;
         let images = self.images();
         let live = self.live.as_mut()?;
@@ -1895,6 +2176,9 @@ impl Engine {
         live.mesh.begin_stroke();
         if brush.tool == Tool::Grab && !shift {
             let depth = hit.distance * live.place.scale as f32;
+            if self.detail {
+                self.stroked.extend(images.iter().map(|i| i.point(hit.point)));
+            }
             return Some(Drag::Grab { grab: Grab::all(&live.mesh, &brush, hit.point, &images), start: at, depth });
         }
         self.apply(hit, shift, pressure);
@@ -1964,6 +2248,7 @@ impl Engine {
                 self.state.warning = Some("Only solid bodies have faces. Use Paint in Sculpt mode for meshes.".into());
                 None
             }
+            (Mode::Measure, _) => None,
             (Mode::Plane, _) => {
                 self.state.warning = Some("Pick a flat face for the work plane.".into());
                 None
@@ -1984,6 +2269,9 @@ impl Engine {
         }
         if self.moving.is_some() {
             return self.hover_mechanism(at);
+        }
+        if self.tracking.is_some() {
+            return self.hover_track(at);
         }
         if self.open.is_some() {
             return self.hover_feature(at);
@@ -2035,6 +2323,7 @@ impl Engine {
             .map(|i| self.box_in(&self.plane, i))
             .collect();
         self.targets.extend(self.plane_marks());
+        self.targets.extend(self.shape_marks());
     }
 
     fn around(&self) -> Option<Around> {
@@ -2184,6 +2473,7 @@ impl Engine {
     fn unfollow(&mut self) {
         self.signing.iter_mut().for_each(|s| s.follow = false);
         self.moving.iter_mut().for_each(|s| s.follow = false);
+        self.tracking.iter_mut().for_each(|s| s.follow = false);
     }
 
     fn fit(&mut self) {
@@ -2197,7 +2487,8 @@ impl Engine {
         self.camera.fit(b.center(), b.size().length() / 2.0);
         // A narrow view shows less from side to side.
         let size = self.view_size();
-        self.camera.distance = (self.camera.distance * (size.y / size.x.max(1.0)).max(1.0)).min(2000.0);
+        let free = size.x * (1.0 - self.camera.shift.abs());
+        self.camera.distance = (self.camera.distance * (size.y / free.max(1.0)).max(1.0)).min(2000.0);
     }
 
     // ---- State for the interface ----
@@ -2206,6 +2497,12 @@ impl Engine {
         let settled = self.shown_rev == self.rev;
         let new = State {
             sculpting: self.live.is_some(),
+            progress: self.progress(),
+            filaments: ekcad_core::color::complete(&self.design.filaments),
+            paint: self.paint,
+            masked: self.live.as_ref().is_some_and(|l| l.mesh.has_mask()),
+            section: self.section_state(),
+            measured: self.measured(),
             triangles: self.live.as_ref().map_or(0, |l| l.mesh.tris.len()),
             busy: self.state.busy.clone().or_else(|| (!settled).then(|| "Rebuilding".into())),
             can_undo: self.sketching.as_ref().map_or(self.open.is_some() || !self.undo.is_empty(), |s| s.can_undo().0),
@@ -2214,6 +2511,7 @@ impl Engine {
             sign: self.sign_state(),
             flat: self.flat(),
             mechanism: self.mech_state(),
+            track: self.track_state(),
             bench: self.bench.clone(),
             feature: self.feature_state(),
             sketches: self.sketch_rows(),
@@ -2268,6 +2566,7 @@ impl Engine {
         let rows = self.design.steps.iter().enumerate().map(|(i, s)| StepRow {
             id: s.id,
             kind: match &s.op {
+                Op::Shape { shape } if shape.kind == Kind::ScrewHole => "screwHole".into(),
                 Op::Shape { shape } => shape.kind.name().to_lowercase(),
                 Op::Combine { kind: Combine::Group, .. } => "group".into(),
                 Op::Combine { kind: Combine::Subtract, .. } => "subtract".into(),
@@ -2294,6 +2593,7 @@ impl Engine {
                 }
                 // Its bodies have names of their own.
                 Op::Mechanism { .. } => "Mechanism".into(),
+                Op::Track { .. } => "Track".into(),
                 Op::Pair { pair } => match pair.kind {
                     PairKind::Bevel => "Bevel gears",
                     PairKind::Worm => "Worm and wheel",
@@ -2342,9 +2642,19 @@ impl Engine {
             }
             Op::Combine { kind, .. } => d.combine = Some(*kind),
             Op::Split { cut, .. } => d.cut = Some(cut.clone()),
-            Op::Sculpt { triangles, .. } => d.triangles = *triangles,
+            Op::Sculpt { triangles, .. } => {
+                d.triangles = *triangles;
+                d.sculpt = self.sculpt_info(id);
+            }
+            Op::ByColor { depth, .. } => d.depth = Some(*depth),
+            Op::Import { name, scale, .. } => d.import = Some((name.clone(), *scale)),
+            Op::Kept { .. } => {}
             Op::Stretch { .. } | Op::Pair { .. } => {}
             op => d.made_by = Some(kind_of(op).into()),
+        }
+        if let Some(i) = self.item(id) {
+            let (v, a) = *i.drawn.amounts.get_or_init(|| (i.part.volume(), i.part.area()));
+            (d.volume, d.area) = (Some(v * i.place.scale.powi(3)), Some(a * i.place.scale.powi(2)));
         }
         if d.shape.is_none()
             && let Some(i) = self.item(id)
@@ -2366,7 +2676,7 @@ impl Engine {
             let Some(step) = self.design.active().iter().find(|s| s.id == b.id.0 && s.alive()) else { continue };
             // A sculpt sits wherever the body it was made from sits.
             let base = match step.op {
-                Op::Sculpt { input, .. } => self.placement(input),
+                Op::Sculpt { input, .. } | Op::ByColor { input, .. } => self.placement(input),
                 Op::Copies { join: false, .. } => b.base,
                 _ => step.op.passes().map_or(b.base, |input| self.placement(input)),
             };
@@ -2401,7 +2711,7 @@ impl Engine {
     fn placement(&self, id: BodyId) -> Placement {
         let own = self.design.out(id).map(|o| o.place).unwrap_or_default();
         match self.design.step(id.0).map(|s| &s.op) {
-            Some(Op::Sculpt { input, .. }) => own.then(&self.placement(*input)),
+            Some(Op::Sculpt { input, .. } | Op::ByColor { input, .. }) => own.then(&self.placement(*input)),
             Some(Op::Copies { join: false, .. }) => own.then(&self.shown.body(id).map(|b| b.base).unwrap_or_default()),
             Some(op) => match op.passes() {
                 Some(input) => own.then(&self.placement(input)),
@@ -2413,12 +2723,13 @@ impl Engine {
 
     fn upload(&self, part: &Part) -> Drawn {
         if let Geom::Sculpt(m) = &part.geom {
-            return Drawn { model: self.gpu.model(&m.gpu_vertices(0..m.positions.len()), m.tris.as_flattened()), edges: None };
+            return Drawn { model: self.gpu.model(&m.gpu_vertices(0..m.positions.len()), m.tris.as_flattened()), edges: None, amounts: Default::default() };
         }
         let (lines, index) = handles::edges(part);
         Drawn {
             model: self.gpu.model(&part.vertices, part.tris.as_flattened()),
             edges: (!index.is_empty()).then(|| self.gpu.model(&lines, &index)),
+            amounts: Default::default(),
         }
     }
 
@@ -2449,12 +2760,20 @@ impl Engine {
             eye: eye.extend(1.0),
             right: right.normalize().extend(0.0),
             up: up.normalize().extend(0.0),
+            cut: self.section_plane().map_or(Vec4::ZERO, |(n, w)| n.as_vec3().extend(w as f32)),
+            keys: std::array::from_fn(|i| tone(rgba(i as u8))),
+            filaments: std::array::from_fn(|i| {
+                let [r, g, b] = self.design.filaments.get(i).map_or([rgba(i as u8)[0], rgba(i as u8)[1], rgba(i as u8)[2]], |f| f.color);
+                tone([r, g, b, 255])
+            }),
         };
+        self.load_backdrop();
+        let backdrop = self.backdrop.clone();
         let models = self.moving.as_ref().map(|m| m.models.clone()).unwrap_or_default();
         let pieces = self.moving.as_ref().map(|m| m.pieces.clone()).unwrap_or_default();
         let mut f = Frame::default();
         if self.sketching.is_none() {
-            handles::bed(&mut f.lines);
+            handles::bed(&mut f.lines, self.output.bed);
         }
         if self.plane != Placement::default() && self.sketching.is_none() {
             // Lift it a hair, so it does not flicker against the face it sits on.
@@ -2465,22 +2784,29 @@ impl Engine {
             let model = self.preview(i).as_affine3();
             let mut style = Style { model: glam::Mat4::from(model), ..Default::default() };
             if let Some(live) = self.live.as_ref().filter(|l| l.id == i.id) {
+                style.look.w = 1.0;
                 f.solids.push((&live.drawn, style));
                 continue;
             }
-            if self.selection.contains(&i.id) && self.live.is_none() && self.signing.is_none() && self.moving.is_none() {
+            if self.selection.contains(&i.id) && self.live.is_none() && self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() {
                 handles::box_lines(&mut f.top_lines, &i.part.bounds, &self.preview(i), [255, 170, 90, 150]);
+            }
+            if matches!(i.part.geom, Geom::Sculpt(_)) {
+                style.look.w = 1.0;
             }
             if let Some(e) = &i.drawn.edges {
                 f.edges.push((e, style));
             }
             if i.hole || i.used || self.sketching.is_some() {
-                style.look = Vec4::new(0.45, if i.hole { 1.0 } else { 0.0 }, 0.0, 0.0);
+                style.look = Vec4::new(0.45, if i.hole { 1.0 } else { 0.0 }, 1.0, style.look.w);
                 if i.hole {
                     style.tint = Vec4::new(0.62, 0.65, 0.72, 0.85);
                 }
                 f.clear.push((&i.drawn.model, style));
             } else {
+                if let Some(t) = self.track_tint(i.id) {
+                    style.tint = t;
+                }
                 f.solids.push((&i.drawn.model, style));
             }
         }
@@ -2489,9 +2815,11 @@ impl Engine {
         }
         self.draw_planes(&mut f);
         self.draw_features(&mut f);
+        self.draw_backdrop(backdrop.as_deref(), &mut f);
         self.draw_sketch(&mut f);
         self.draw_sign(&mut f);
         self.draw_mechanism(&models, &pieces, &mut f);
+        self.draw_track(&mut f);
         if let Some(cut) = &self.cut {
             self.draw_cut(cut, &mut f);
         }
@@ -2508,10 +2836,12 @@ impl Engine {
             }
         }
         self.draw_symmetry(&mut f);
+        self.draw_finishing(&mut f);
         // While dragging, handles would only be in the way.
         if self.live.is_none()
             && self.signing.is_none()
             && self.moving.is_none()
+            && self.tracking.is_none()
             && self.open.is_none()
             && self.state.mode == Mode::Select
             && self.pending.is_none()
@@ -2550,7 +2880,7 @@ impl Engine {
         let kept = live.mesh.clone();
         // Always the same brush, so results can be compared.
         let chosen =
-            std::mem::replace(&mut self.brush, Brush { tool: Tool::Draw, radius: 6.0, strength: 0.5, invert: false, color: rgba(1) });
+            std::mem::replace(&mut self.brush, Brush::default());
         let repeat = std::mem::replace(&mut self.repeat, Repeat { mirror: [false; 3], turns: 1, axis: 2, center: "middle".into() });
         let size = self.view_size();
         let center = self.item(self.selection[0]).map_or(Vec3::ZERO, |i| i.bounds.center());
@@ -2586,6 +2916,10 @@ impl Engine {
             work[FRAMES * 99 / 100],
         ));
     }
+}
+
+fn tone(c: Rgba) -> Vec4 {
+    Vec4::new(c[0] as f32, c[1] as f32, c[2] as f32, 255.0) / 255.0
 }
 
 /// How the bodies a later step made are placed, seen from a body it used.

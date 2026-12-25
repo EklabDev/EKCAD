@@ -377,6 +377,6 @@ fn print_files() {
             moved.push((m.piece_name(b.piece), mesh));
         }
         let list: Vec<Part> = moved.iter().map(|(name, mesh)| Part { name, mesh }).collect();
-        write_3mf(&list, std::fs::File::create(format!("{dir}/{name}.3mf")).unwrap()).unwrap();
+        write_3mf(&list, &[], std::fs::File::create(format!("{dir}/{name}.3mf")).unwrap()).unwrap();
     }
 }

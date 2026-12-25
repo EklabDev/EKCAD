@@ -159,6 +159,6 @@ fn print_files() {
             b.positions.iter_mut().for_each(|v| *v = at.point(v.as_dvec3()).as_vec3());
         }
         let list: Vec<Part> = bodies.iter().enumerate().map(|(i, mesh)| Part { name: p.name(i), mesh }).collect();
-        write_3mf(&list, std::fs::File::create(format!("{dir}/{file}.3mf")).unwrap()).unwrap();
+        write_3mf(&list, &[], std::fs::File::create(format!("{dir}/{file}.3mf")).unwrap()).unwrap();
     }
 }

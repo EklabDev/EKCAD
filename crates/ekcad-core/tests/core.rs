@@ -76,7 +76,7 @@ fn close(a: f64, b: f64, share: f64) {
     assert!((a - b).abs() <= b.abs() * share, "{a} is not within {}% of {b}", share * 100.0);
 }
 
-const DRAW: Brush = Brush { tool: Tool::Draw, radius: 8.0, strength: 0.8, invert: false, color: RED };
+const DRAW: Brush = Brush { tool: Tool::Draw, radius: 8.0, strength: 0.8, invert: false, color: RED, falloff: ekcad_core::brush::Falloff::Smooth };
 
 fn sculpt_top(m: &mut SculptMesh, x: f32) {
     for _ in 0..8 {
@@ -251,7 +251,7 @@ fn exports_hold_solids_and_meshes_together() {
     assert_eq!(u32::from_le_bytes(stl[80..84].try_into().unwrap()) as usize, count);
 
     let mut file = Cursor::new(Vec::new());
-    write_3mf(&parts, &mut file).unwrap();
+    write_3mf(&parts, &[], &mut file).unwrap();
     let mut zip = zip::ZipArchive::new(file).unwrap();
     let mut xml = String::new();
     zip.by_name("3D/3dmodel.model").unwrap().read_to_string(&mut xml).unwrap();

@@ -1,6 +1,13 @@
 # EKCAD
 
-A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan. Stages 0 (prototype), 1 (Build mode, basic sculpting, color and export), 2 (Sketch mode and features), 3 (Sign mode, with SVG, DXF and picture import) and 4 (Mechanism mode: linkages and gears that move, and the parts to print them) are built. Build mode also has bevel gears and worm gears.
+A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan, results and known limits. Version 1.0 has every Must and Should item:
+
+- **Build:** drag and drop shapes, holes, threads, bevel and worm gears, patterns, measuring, section view
+- **Sketch:** constraints, sizes and formulas, tracing a picture, and the features that make solids
+- **Sculpt:** brushes, protected areas, painting, even remesh and fewer triangles
+- **Mechanism, Track, Sign:** plugins that can be switched off in the app
+
+It imports STL, 3MF, OBJ, STEP, SVG, DXF and pictures, and exports STL, 3MF, GLB and STEP.
 
 ## Build and test
 
@@ -18,7 +25,7 @@ cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 
 | Folder | What it holds |
 |---|---|
-| `crates/ekcad-core` | Geometry: solids, signs, mechanisms and their motion, sculpting, remeshing, import and export. No graphics |
+| `crates/ekcad-core` | Geometry: solids, signs, mechanisms and their motion, track, sculpting, remeshing, import and export. No graphics |
 | `crates/ekcad-view` | The native 3D view and the engine thread that owns the design |
 | `src-tauri` | The Mac app shell |
 | `vendor/cadrum` | cadrum 0.9.3, with uneven stretching added (`transform_stretch`) |
@@ -26,6 +33,10 @@ cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 
 Raise `RECIPE` in `crates/ekcad-core/src/eval.rs` whenever the same step starts to give a different shape. Otherwise existing files keep showing their old saved result.
 
-The app keeps your library parts and the recovery copy in `~/Library/Application Support/com.eklab.ekcad`.
+The app keeps your library parts, track systems, track pieces and the recovery copy in `~/Library/Application Support/com.eklab.ekcad`.
+
+## Adding a plugin
+
+Add an entry to `PLUGINS` in `ui/src/plugins.tsx` with its tools, columns, right-click menu and keys. What it makes is a step kind in `crates/ekcad-core`, and what it does while open is a module in `crates/ekcad-view/src/engine`.
 
 Mesh data never enters the web page. The page sends small commands and shows the state it gets back.

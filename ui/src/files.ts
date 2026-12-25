@@ -1,0 +1,23 @@
+import { open } from "@tauri-apps/plugin-dialog";
+import { draw, send, sign } from "./engine";
+
+export const DRAWINGS = ["svg", "svgz", "dxf"];
+export const PICTURES = ["png", "jpg", "jpeg"];
+
+/** Asks for a drawing or picture and adds it to what is open. */
+export async function importInto(what: "sketch" | "sign") {
+  const extensions = what === "sign" ? [...DRAWINGS, ...PICTURES] : DRAWINGS;
+  const path = await open({ filters: [{ name: "Drawings", extensions }] });
+  if (path) what === "sign" ? sign({ do: "import", path }) : draw({ do: "import", path });
+}
+
+/** Puts a photo behind the open sketch. */
+export async function choosePicture() {
+  const path = await open({ filters: [{ name: "Pictures", extensions: PICTURES }] });
+  if (path) draw({ do: "picture", path });
+}
+
+export async function importShapes() {
+  const path = await open({ filters: [{ name: "3D shapes", extensions: ["stl", "obj", "3mf", "step", "stp"] }] });
+  if (path) send({ type: "bring", path });
+}

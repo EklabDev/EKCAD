@@ -310,7 +310,7 @@ impl Engine {
         if self.signing.is_none() {
             return Err("Sign mode was closed before the drawing was read.".into());
         }
-        let source = Source::Import(imported(import, picture));
+        let source = Source::Import(imported(import, picture, &self.design.filaments));
         match art {
             Some(id) => self.edit_sign(0, |s| {
                 // Colours and heights of single segments belonged to the old outlines.
@@ -599,6 +599,13 @@ impl Engine {
         }
         // The large flat parts are also what one grabs to turn the view.
         Some(Drag::Orbit { click: false })
+    }
+
+    pub(super) fn menu_sign(&mut self, at: Vec2) {
+        let spot = self.sign_at(at);
+        if spot.is_none_or(|s| self.signing.as_ref().is_some_and(|t| !t.picked.contains(&s))) {
+            self.sign_with(SignEdit::Pick { spots: spot.into_iter().collect(), extend: false }, 0);
+        }
     }
 
     pub(super) fn pick_sign(&mut self, at: Vec2) {

@@ -90,6 +90,7 @@ pub(super) fn kind_of(op: &Op) -> &'static str {
         Op::Sketch { .. } => "sketch",
         Op::Sign { .. } => "sign",
         Op::Mechanism { .. } => "mechanism",
+        Op::Track { .. } => "track",
         Op::Pair { pair } => match pair.kind {
             PairKind::Bevel => "bevel",
             PairKind::Worm => "worm",
@@ -106,6 +107,10 @@ pub(super) fn kind_of(op: &Op) -> &'static str {
         Op::Copies { how: Copies::Mirror { .. }, .. } => "mirror",
         Op::Copies { how: Copies::Circle { .. }, .. } => "circular",
         Op::Copies { how: Copies::Row { .. }, .. } => "row",
+        Op::Copies { how: Copies::Path { .. }, .. } => "path",
+        Op::Import { .. } => "import",
+        Op::ByColor { .. } => "colors",
+        Op::Kept { .. } => "sculpt",
         _ => "",
     }
 }
@@ -127,6 +132,7 @@ fn incomplete(op: &Op) -> bool {
             Op::Feature { form: Form::Revolve { axis, .. }, .. } => axis.is_none(),
             Op::Feature { form: Form::Sweep { curves, .. }, .. } => curves.is_empty(),
             Op::Feature { form: Form::Loft { profiles, .. }, .. } => profiles.len() < 2,
+            Op::Copies { how: Copies::Path { curves, .. }, .. } => curves.is_empty(),
             _ => false,
         }
 }
@@ -317,6 +323,7 @@ impl Engine {
                 (Op::Feature { form: Form::Extrude { through, .. }, .. }, "through") => *through = on,
                 (Op::Feature { form: Form::Loft { smooth, .. }, .. }, "smooth") => *smooth = on,
                 (Op::Copies { join, .. }, "join") => *join = on,
+                (Op::Copies { how: Copies::Path { turn, .. }, .. }, "turn") => *turn = on,
                 _ => {}
             }),
             Make::Choose { field, value } => self.choose(&field, &value),
@@ -389,7 +396,7 @@ impl Engine {
             .collect();
         let solid = |id: &BodyId| self.shown.body(*id).is_some_and(|b| b.part.is_solid());
         let open: Vec<BodyId> = self.targets_for(0).into_iter().filter(solid).collect();
-        if ["plane", "mirror", "circular", "row"].contains(&kind) {
+        if ["plane", "mirror", "circular", "row", "path"].contains(&kind) {
             return self.begin_layout(kind);
         }
         let zero = || "0".to_string();
@@ -479,7 +486,7 @@ impl Engine {
         let Some(d) = self.shown.sketches.get(&sketch).cloned() else { return };
         self.shape(|op| match op {
             Op::Feature { form: Form::Revolve { axis, .. }, .. } => *axis = Some(curve),
-            Op::Feature { form: Form::Sweep { path, curves, .. }, .. } => {
+            Op::Feature { form: Form::Sweep { path, curves, .. }, .. } | Op::Copies { how: Copies::Path { sketch: path, curves, .. }, .. } => {
                 if *path == Some(sketch) && curves.contains(&curve) {
                     (*path, *curves) = (None, vec![]);
                 } else {
@@ -528,7 +535,7 @@ impl Engine {
         best.map(|b| b.2)
     }
 
-    fn curve_at(&self, at: Vec2, wanted: impl Fn(StepId, Id, bool) -> bool) -> Option<Aim> {
+    pub(super) fn curve_at(&self, at: Vec2, wanted: impl Fn(StepId, Id, bool) -> bool) -> Option<Aim> {
         let mut best: Option<(f64, Aim)> = None;
         for (id, d) in self.drawings() {
             let Some((_, p)) = self.on_drawing(d, at) else { continue };
@@ -547,7 +554,10 @@ impl Engine {
     /// Bodies whose edges and faces can be picked: the one that is being worked
     /// on, or any solid while nothing has been picked yet.
     fn workable(&self) -> Vec<&Item> {
-        let Some(op) = self.open_op() else { return vec![] };
+        let Some(op) = self.open_op() else {
+            let any = self.state.mode == Mode::Measure;
+            return self.items.iter().filter(|i| any && i.part.is_solid() && self.is_drawn(i)).collect();
+        };
         let input = op.passes();
         let step = self.open.as_ref().map_or(0, |o| o.step);
         if matches!(op, Op::Plane { .. } | Op::Copies { .. }) {
@@ -864,6 +874,12 @@ impl Engine {
                         choices.push(("on", "Around the middle of", value, options));
                         "Click a round edge to go around its middle, a straight edge to turn around it, or a face or plane."
                     }
+                    Copies::Path { curves, count, turn, .. } => {
+                        fields.push(field("count", "Number", "", count));
+                        toggles.push(("turn", "Turn along the path", *turn));
+                        picked = if curves.is_empty() { "No path".into() } else { format!("A path of {}", plural(curves.len(), "piece")) };
+                        "Click a line of a sketch to spread the copies along it."
+                    }
                     Copies::Row { count, gap, count2, gap2, .. } => {
                         fields.push(field("count", "Across", "", count));
                         fields.push(field("gap", "Spacing", "mm", gap));
@@ -922,6 +938,7 @@ impl Engine {
             let special: Vec<Id> = match form {
                 Some(Form::Revolve { axis, profiles, .. }) if profiles.iter().any(|p| p.sketch == id) => axis.iter().copied().collect(),
                 Some(Form::Sweep { path, curves, .. }) if *path == Some(id) => curves.clone(),
+                None if let Some(Op::Copies { how: Copies::Path { sketch, curves, .. }, .. }) = op && *sketch == Some(id) => curves.clone(),
                 _ => vec![],
             };
             let axes = matches!(form, Some(Form::Revolve { profiles, .. }) if profiles.iter().any(|p| p.sketch == id));

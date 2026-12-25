@@ -26,15 +26,32 @@ pub struct TriMesh {
     pub rest: Vec<Vec3>,
     pub colors: Vec<Rgba>,
     pub tris: Vec<[u32; 3]>,
+    /// How far each vertex is protected from sculpting: 0 free, 255 fixed.
+    /// Empty when nothing is.
+    pub mask: Vec<u8>,
 }
 
 impl TriMesh {
     pub fn new(positions: Vec<Vec3>, tris: Vec<[u32; 3]>, color: Rgba) -> Self {
-        Self { rest: positions.clone(), colors: vec![color; positions.len()], positions, tris }
+        Self { rest: positions.clone(), colors: vec![color; positions.len()], positions, tris, mask: vec![] }
     }
 
     pub fn bounds(&self) -> Aabb {
         Aabb::of(self.positions.iter().copied())
+    }
+
+    pub fn masked(&self, v: usize) -> u8 {
+        self.mask.get(v).copied().unwrap_or(0)
+    }
+
+    pub fn area(&self) -> f64 {
+        self.tris
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|i| self.positions[i as usize].as_dvec3());
+                (b - a).cross(c - a).length() / 2.0
+            })
+            .sum()
     }
 
     /// Joins vertices at the same position. Also returns each triangle's colour,
@@ -146,6 +163,7 @@ pub struct Hit {
     pub point: Vec3,
     pub normal: Vec3,
     pub distance: f32,
+    pub tri: u32,
 }
 
 /// The saved contents of one patch, for undo.
@@ -153,6 +171,7 @@ struct SavedPatch {
     patch: usize,
     positions: Vec<Vec3>,
     colors: Vec<Rgba>,
+    mask: Vec<u8>,
 }
 pub struct UndoStep(Vec<SavedPatch>);
 
@@ -161,6 +180,8 @@ pub struct SculptMesh {
     pub normals: Vec<Vec3>,
     pub colors: Vec<Rgba>,
     pub rest: Vec<Vec3>,
+    /// 0 where the brush works fully, 255 where the surface is protected.
+    pub mask: Vec<u8>,
     pub tris: Vec<[u32; 3]>,
     pub patches: Vec<Patch>,
     patch_of: Vec<u32>,
@@ -181,6 +202,7 @@ impl Clone for SculptMesh {
             normals: self.normals.clone(),
             colors: self.colors.clone(),
             rest: self.rest.clone(),
+            mask: self.mask.clone(),
             tris: self.tris.clone(),
             patches: self.patches.clone(),
             patch_of: self.patch_of.clone(),
@@ -196,7 +218,7 @@ impl Clone for SculptMesh {
 
 impl SculptMesh {
     pub fn new(mesh: TriMesh) -> Self {
-        let TriMesh { positions, rest, colors, mut tris } = mesh;
+        let TriMesh { positions, rest, colors, mut tris, mask } = mesh;
         let centers: Vec<Vec3> =
             tris.par_iter().map(|t| t.iter().map(|&i| positions[i as usize]).sum::<Vec3>() / 3.0).collect();
         let mut order: Vec<u32> = (0..tris.len() as u32).collect();
@@ -230,6 +252,7 @@ impl SculptMesh {
         let pick = |src: &[Vec3]| old_id.par_iter().map(|&i| src[i as usize]).collect::<Vec<_>>();
         let (positions, rest) = (pick(&positions), pick(&rest));
         let colors = old_id.par_iter().map(|&i| colors[i as usize]).collect();
+        let mask = if mask.is_empty() { vec![0; n] } else { old_id.iter().map(|&i| mask[i as usize]).collect() };
 
         let mut patch_of = vec![0; n];
         for (p, patch) in patches.iter().enumerate() {
@@ -258,6 +281,7 @@ impl SculptMesh {
             positions,
             colors,
             rest,
+            mask,
             tris,
             patches,
             patch_of,
@@ -276,7 +300,17 @@ impl SculptMesh {
             rest: self.rest.clone(),
             colors: self.colors.clone(),
             tris: self.tris.clone(),
+            mask: if self.has_mask() { self.mask.clone() } else { vec![] },
         }
+    }
+
+    pub fn has_mask(&self) -> bool {
+        self.mask.iter().any(|m| *m > 0)
+    }
+
+    /// How freely a vertex moves, from 0 to 1.
+    pub fn free(&self, v: usize) -> f32 {
+        1.0 - self.mask[v] as f32 / 255.0
     }
 
     pub fn bounds(&self) -> Aabb {
@@ -321,7 +355,8 @@ impl SculptMesh {
             if best.is_some_and(|h| h.distance < d) {
                 break;
             }
-            for t in &self.tris[self.patches[p].tris.clone()] {
+            for tri in self.patches[p].tris.clone() {
+                let t = &self.tris[tri];
                 let [a, b, c] = t.map(|i| self.positions[i as usize]);
                 if let Some((distance, u, v)) = ray_triangle(origin, dir, a, b, c)
                     && best.is_none_or(|h| distance < h.distance)
@@ -331,6 +366,7 @@ impl SculptMesh {
                         point: origin + dir * distance,
                         normal: (na * (1.0 - u - v) + nb * u + nc * v).normalize_or(Vec3::Z),
                         distance,
+                        tri: tri as u32,
                     });
                 }
             }
@@ -361,7 +397,8 @@ impl SculptMesh {
                 stroke[p] = Some(SavedPatch {
                     patch: p,
                     positions: self.positions[r.clone()].to_vec(),
-                    colors: self.colors[r].to_vec(),
+                    colors: self.colors[r.clone()].to_vec(),
+                    mask: self.mask[r].to_vec(),
                 });
             }
         }
@@ -374,6 +411,7 @@ impl SculptMesh {
             let r = self.patches[s.patch].verts.clone();
             self.positions[r.clone()].swap_with_slice(&mut s.positions);
             self.colors[r.clone()].swap_with_slice(&mut s.colors);
+            self.mask[r.clone()].swap_with_slice(&mut s.mask);
             moved.push(r.map(|v| v as u32).collect::<Vec<_>>());
         }
         self.after_move(&step.0.iter().map(|s| s.patch).collect::<Vec<_>>(), &moved);
@@ -415,6 +453,61 @@ impl SculptMesh {
                 self.colors[v as usize] = c;
             }
         }
+    }
+
+    /// Works like `edit_colors`, for the mask.
+    pub fn edit_mask(&mut self, patches: &[usize], edit: impl Fn(&Self, Range<usize>) -> Vec<(u32, u8)> + Sync) {
+        let edits: Vec<_> = patches
+            .par_iter()
+            .map(|&p| (p, edit(self, self.patches[p].verts.clone())))
+            .filter(|(_, e)| !e.is_empty())
+            .collect();
+        self.save_for_undo(&edits.iter().map(|e| e.0).collect::<Vec<_>>());
+        for (p, list) in edits {
+            self.dirty[p] = true;
+            for (v, m) in list {
+                self.mask[v as usize] = m;
+            }
+        }
+    }
+
+    /// Sets the mask of every vertex at once.
+    pub fn set_mask(&mut self, new: impl Fn(&Self, usize) -> u8 + Sync) {
+        let all: Vec<usize> = (0..self.patches.len()).collect();
+        self.edit_mask(&all, |m, verts| verts.map(|v| (v as u32, new(m, v))).filter(|(v, k)| m.mask[*v as usize] != *k).collect());
+    }
+
+    /// Vertices joined to `v`, each of them twice on a closed surface.
+    pub fn around(&self, v: usize) -> impl Iterator<Item = usize> + '_ {
+        self.tris_around(v).iter().flat_map(|&t| self.tris[t as usize]).map(|i| i as usize).filter(move |i| *i != v)
+    }
+
+    /// The vertices of the area around a triangle, up to where `stop` says that
+    /// the step from one triangle to the next leaves it.
+    pub fn area(&self, from: u32, stop: impl Fn(u32, u32) -> bool) -> Vec<bool> {
+        let mut seen = vec![false; self.tris.len()];
+        let mut verts = vec![false; self.positions.len()];
+        let mut open = vec![from];
+        seen[from as usize] = true;
+        while let Some(t) = open.pop() {
+            let ids = self.tris[t as usize];
+            ids.iter().for_each(|&i| verts[i as usize] = true);
+            for k in 0..3 {
+                let (a, b) = (ids[k], ids[(k + 1) % 3]);
+                for &n in self.tris_around(a as usize) {
+                    if !seen[n as usize] && self.tris[n as usize].contains(&b) && !stop(t, n) {
+                        seen[n as usize] = true;
+                        open.push(n);
+                    }
+                }
+            }
+        }
+        verts
+    }
+
+    pub fn tri_normal(&self, t: u32) -> Vec3 {
+        let [a, b, c] = self.tris[t as usize].map(|i| self.positions[i as usize]);
+        (b - a).cross(c - a).normalize_or(Vec3::Z)
     }
 
     /// Refreshes bounds and normals around moved vertices only.
@@ -478,7 +571,11 @@ impl SculptMesh {
 
     pub fn gpu_vertices(&self, verts: Range<usize>) -> Vec<GpuVertex> {
         verts
-            .map(|v| GpuVertex { position: self.positions[v], normal: self.normals[v], color: self.colors[v] })
+            .map(|v| {
+                let [r, g, b, _] = self.colors[v];
+                // A sculpt is never see-through, so the last value is free for the mask.
+                GpuVertex { position: self.positions[v], normal: self.normals[v], color: [r, g, b, 255 - self.mask[v]] }
+            })
             .collect()
     }
 }

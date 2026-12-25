@@ -1,0 +1,300 @@
+import type { ReactNode } from "react";
+import { BenchView, type MechTool } from "./BenchView";
+import type { Column } from "./Columns";
+import { type Catalog, gestureFor, mech, newGesture, type OwnTrack, rail, sign as edit, type State, type TrackKind } from "./engine";
+import { importInto } from "./files";
+import { FlatView } from "./FlatView";
+import type { Item } from "./Menu";
+import { MechPanel, mechPicked, MechTools } from "./Mechanism";
+import { shared } from "./settings";
+import { SignPanel, signPicked, SignTools, wholeArt } from "./Sign";
+import { TrackOverlay, TrackPanel, trackPicked, trackPoint, TrackTools } from "./Track";
+
+export type Ctx = { state: State; catalog: Catalog; onMenu: (x: number, y: number) => void };
+
+/**
+ * A mode that can be switched off. The app itself knows nothing about any of
+ * them: a new one is an entry in the list below.
+ */
+export type Plugin = {
+  key: string;
+  name: string;
+  about: string;
+  /** The kinds of timeline steps that belong to it. */
+  steps: string[];
+  isOpen: (state: State) => boolean;
+  /** Opens a step of its own, or starts a new one. */
+  open: (step: number | null) => void;
+  close: () => void;
+  /** The column on the left. */
+  tools: (c: Ctx) => ReactNode;
+  /** The columns on the right, from the deepest selection to what counts for everything. */
+  columns: (c: Ctx) => Column[];
+  /** Beside the 3D view, which then takes the other half. */
+  beside?: (c: Ctx) => ReactNode;
+  /** What stands in the place of the selection while there is none. */
+  hint?: string;
+  /** Over the 3D view. */
+  over?: (c: Ctx) => ReactNode;
+  /** What a right-click offers, after it has picked what was there. */
+  menu: (state: State) => { title?: string; items: Item[] };
+  /** A key while it is open. Command and the letter come as "cmd+c". */
+  keys: (key: string, e: KeyboardEvent, state: State) => void;
+};
+
+const some = (key: string, p: { title: string; panel: ReactNode } | null): Column[] => (p ? [{ key, ...p }] : []);
+const count = (n: number, one: string, many: string) => (n === 1 ? one : `${n} ${many}`);
+
+// ---- Mechanism ----
+
+const bench = { tool: shared<MechTool>("edit"), teeth: shared(20) };
+
+function Bench({ state, catalog, onMenu }: Ctx) {
+  return <BenchView m={state.mechanism!} tool={bench.tool.use()} setTool={bench.tool.set} teeth={bench.teeth.use()} colors={catalog.colors} grid={state.grid} onMenu={onMenu} />;
+}
+function BenchTools({ state }: Ctx) {
+  return <MechTools m={state.mechanism!} tool={bench.tool.use()} setTool={bench.tool.set} teeth={bench.teeth.use()} setTeeth={bench.teeth.set} />;
+}
+
+const mechanism: Plugin = {
+  key: "mechanism",
+  name: "Mechanism",
+  about: "Linkages and gears that move",
+  steps: ["mechanism"],
+  isOpen: (s) => s.mechanism !== null,
+  open: (step) => {
+    bench.tool.set("edit");
+    mech({ do: "open", step });
+  },
+  close: () => mech({ do: "close" }),
+  tools: (c) => <BenchTools {...c} />,
+  columns: ({ state, catalog }) => [
+    ...some("picked", mechPicked(state.mechanism!, catalog)),
+    { key: "whole", title: "Whole mechanism", panel: <MechPanel m={state.mechanism!} catalog={catalog} /> },
+  ],
+  beside: (c) => <Bench {...c} />,
+  hint: "Click a pivot, a bar or a gear. Hold Shift for more.",
+  menu: (state) => {
+    const m = state.mechanism!;
+    const { picked: parts } = m;
+    if (parts.length === 0)
+      return {
+        items: [
+          { label: m.playing ? "Stop" : "Play", keys: "Space", run: () => mech({ do: "play", on: !m.playing }) },
+          null,
+          { label: "Done", run: () => mech({ do: "close" }) },
+        ],
+      };
+    const pivot = parts.length === 1 && "pin" in parts[0] ? m.mechanism.joints.find((j) => "pin" in parts[0] && j.id === parts[0].pin) : undefined;
+    return {
+      title: count(parts.length, pivot ? `Pivot ${pivot.name}` : "Part", "parts"),
+      items: [
+        { label: "Duplicate", keys: "⌘D", run: () => mech({ do: "duplicate", parts }) },
+        { label: "Delete", keys: "⌫", run: () => mech({ do: "remove", parts }) },
+        null,
+        ...(pivot
+          ? [
+              { label: pivot.fixed ? "Let it move" : "Fix it to the base", run: () => mech({ do: "setJoint", joint: { ...pivot, fixed: !pivot.fixed } }) },
+              { label: pivot.trace ? "Hide its path" : "Show its path", run: () => mech({ do: "setJoint", joint: { ...pivot, trace: !pivot.trace } }) },
+            ]
+          : []),
+      ],
+    };
+  },
+  keys: (key, e, state) => {
+    const m = state.mechanism!;
+    const tools: Record<string, MechTool> = { v: "edit", m: "move", b: "bar", p: "pivot", g: "gear" };
+    if (key === "cmd+d" && m.picked.length > 0) {
+      e.preventDefault();
+      mech({ do: "duplicate", parts: m.picked });
+    } else if (key === " ") {
+      // On a button, Space presses that button.
+      if (e.target instanceof HTMLButtonElement) return;
+      e.preventDefault();
+      mech({ do: "play", on: !m.playing });
+    } else if (tools[key]) bench.tool.set(tools[key]);
+    else if (key === "escape") {
+      if (bench.tool.get() !== "edit") bench.tool.set("edit");
+      else if (m.picked.length > 0 || m.plane !== null) mech({ do: "pick", parts: [], plane: null, extend: false });
+      else mech({ do: "close" });
+    } else if ((key === "backspace" || key === "delete") && m.picked.length > 0) mech({ do: "remove", parts: m.picked });
+    else if ((key === "arrowleft" || key === "arrowright") && !(e.target instanceof HTMLInputElement) && !m.playing) {
+      e.preventDefault();
+      mech({ do: "seek", time: m.time + (key === "arrowleft" ? -1 : 1) * (m.end / (e.shiftKey ? 24 : 120)) });
+    }
+  },
+};
+
+// ---- Track ----
+
+const trackClip = shared<{ kind: TrackKind; own: OwnTrack }[]>([]);
+function copyTrack(state: State) {
+  const { track, picked } = state.track!;
+  // A piece that fills a gap only fits there.
+  const kept = track.pieces.filter((p) => picked.includes(p.id) && p.kind.type !== "link").map(({ kind, own }) => ({ kind, own }));
+  if (kept.length > 0) trackClip.set(kept);
+}
+function pasteTrack() {
+  const gesture = newGesture();
+  trackClip.get().forEach((p) => rail({ do: "add", ...p }, gesture));
+}
+function removeTrack(state: State) {
+  const t = state.track!;
+  if (t.post) rail({ do: "movePost", ...t.post, off: true });
+  else if (t.point !== null) rail({ do: "removePoint", piece: t.picked[0], index: t.point });
+  else if (t.picked.length > 0) rail({ do: "remove", pieces: t.picked });
+}
+
+const track: Plugin = {
+  key: "track",
+  name: "Track",
+  about: "Coasters, toy trains, roads, model trains and marble runs",
+  steps: ["track"],
+  isOpen: (s) => s.track !== null,
+  open: (step) => rail({ do: "open", step }),
+  close: () => rail({ do: "close" }),
+  tools: ({ state }) => <TrackTools t={state.track!} />,
+  columns: ({ state, catalog }) => [
+    ...some("point", trackPoint(state.track!)),
+    ...some("picked", trackPicked(state.track!, catalog)),
+    { key: "whole", title: "Whole track", panel: <TrackPanel t={state.track!} sketches={state.sketches} catalog={catalog} /> },
+  ],
+  over: ({ state }) => <TrackOverlay t={state.track!} />,
+  menu: (state) => {
+    const t = state.track!;
+    const piece = t.picked.length === 1 ? t.track.pieces.find((p) => p.id === t.picked[0]) : undefined;
+    const paste = { label: trackClip.get().length > 1 ? `Paste ${trackClip.get().length} pieces` : "Paste", keys: "⌘V", off: trackClip.get().length === 0, run: pasteTrack };
+    if (t.post) return { title: "Support", items: [{ label: "Remove support", keys: "⌫", run: () => removeTrack(state) }] };
+    if (t.picked.length === 0)
+      return {
+        items: [
+          paste,
+          { label: "Select all pieces", keys: "⌘A", off: t.track.pieces.length === 0, run: () => rail({ do: "pick", pieces: t.track.pieces.map((p) => p.id), extend: false }) },
+          null,
+          { label: "Fill the gap", off: t.gap === null, run: () => rail({ do: "closeGap", bent: true }) },
+          { label: t.track.flat ? "Put together" : "Lay out for printing", off: t.track.pieces.length === 0, run: () => rail({ do: "flat", on: !t.track.flat }) },
+          null,
+          { label: "Done", run: () => rail({ do: "close" }) },
+        ],
+      };
+    const { point } = t;
+    return {
+      title: point !== null ? `Point ${point + 1}` : count(t.picked.length, "Piece", "pieces"),
+      items: [
+        { label: "Copy", keys: "⌘C", run: () => copyTrack(state) },
+        paste,
+        { label: point !== null ? "Delete point" : "Delete", keys: "⌫", run: () => removeTrack(state) },
+        null,
+        ...(piece
+          ? [
+              ...(point !== null && piece.kind.type === "path" ? [{ label: "Add a point after it", run: () => rail({ do: "addPoint", piece: piece.id, index: point }) }] : []),
+              ...(point !== null && piece.kind.type === "ways" ? [{ label: "Way to a new end", run: () => rail({ do: "branch", piece: piece.id, from: point }) }] : []),
+              { label: "Turn it round", run: () => rail({ do: "turn", piece: piece.id }) },
+              { label: "Detach", off: piece.on === null, run: () => rail({ do: "detach", piece: piece.id }) },
+              ...(["form", "junction", "crossing"].includes(piece.kind.type) ? [{ label: "Change it by hand", run: () => rail({ do: "byHand", piece: piece.id }) }] : []),
+            ]
+          : []),
+      ],
+    };
+  },
+  keys: (key, e, state) => {
+    const t = state.track!;
+    const run = (f: () => void) => (e.preventDefault(), f());
+    if (key === "cmd+c") run(() => copyTrack(state));
+    else if (key === "cmd+x") run(() => (copyTrack(state), t.picked.length > 0 && rail({ do: "remove", pieces: t.picked })));
+    else if (key === "cmd+v") run(pasteTrack);
+    else if (key === "cmd+a") run(() => rail({ do: "pick", pieces: t.track.pieces.map((p) => p.id), extend: false }));
+    else if (key === "escape") t.picked.length > 0 || t.post || t.point !== null ? rail({ do: "pick", pieces: [], extend: false }) : rail({ do: "close" });
+    else if (key === "backspace" || key === "delete") removeTrack(state);
+  },
+};
+
+// ---- Sign ----
+
+const sign: Plugin = {
+  key: "sign",
+  name: "Sign",
+  about: "Signs, name plates and badges with a height and color for each segment",
+  steps: ["sign"],
+  isOpen: (s) => s.sign !== null,
+  open: (step) => edit({ do: "open", step }),
+  close: () => edit({ do: "close" }),
+  tools: ({ state, catalog }) => <SignTools state={state} sign={state.sign!} catalog={catalog} onImport={() => void importInto("sign")} />,
+  columns: ({ state, catalog }) => [
+    ...some("picked", signPicked(state.sign!, catalog)),
+    { key: "whole", title: "Whole sign", panel: <SignPanel sign={state.sign!} catalog={catalog} /> },
+  ],
+  beside: ({ state, catalog, onMenu }) => <FlatView sign={state.sign!} colors={catalog.colors} grid={state.grid} onMenu={onMenu} />,
+  hint: "Click a segment. Hold Shift for more, drag a box around several, or double-click for the whole artwork.",
+  menu: (state) => {
+    const s = state.sign!;
+    const last = s.picked[s.picked.length - 1];
+    if (!last)
+      return {
+        items: [
+          { label: "Select all", keys: "⌘A", off: s.segments.length === 0, run: () => edit({ do: "pickAll" }) },
+          { label: "Add text", run: () => edit({ do: "addText" }) },
+          null,
+          { label: "Done", run: () => edit({ do: "close" }) },
+        ],
+      };
+    const art = last[0];
+    const color = s.segments.find((x) => x.spot.every((v, i) => v === last[i]))?.color;
+    return {
+      title: count(s.picked.length, art > 0 ? "Segment" : "Plate", "segments"),
+      items: [
+        { label: "Duplicate artwork", keys: "⌘D", off: art === 0, run: () => edit({ do: "copyArt", art }) },
+        { label: "Delete artwork", keys: "⌫", off: art === 0, run: () => edit({ do: "removeArt", art }) },
+        null,
+        { label: "Select whole artwork", off: art === 0, run: () => edit({ do: "pickArt", art }) },
+        { label: "Select same color", off: color === undefined, run: () => edit({ do: "pickColor", color: color! }) },
+        { label: "Select same height", run: () => edit({ do: "pickHeight" }) },
+        null,
+        { label: "Cut through", off: art === 0, run: () => edit({ do: "height", height: "through" }) },
+      ],
+    };
+  },
+  keys: (key, e, state) => {
+    const s = state.sign!;
+    const art = wholeArt(s);
+    const by = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, 1], arrowdown: [0, -1] }[key];
+    if (key === "cmd+a") {
+      e.preventDefault();
+      edit({ do: "pickAll" });
+    } else if (key === "cmd+d" && art) {
+      e.preventDefault();
+      edit({ do: "copyArt", art: art.id });
+    } else if (key === "escape") s.picked.length > 0 ? edit({ do: "pick", spots: [], extend: false }) : edit({ do: "close" });
+    else if ((key === "backspace" || key === "delete") && art) edit({ do: "removeArt", art: art.id });
+    else if (by && art) {
+      e.preventDefault();
+      const step = e.shiftKey ? 5 : 0.5;
+      edit({ do: "setArt", art: art.id, at: [art.at[0] + by[0] * step, art.at[1] + by[1] * step] }, gestureFor(`nudge ${art.id}`));
+    }
+  },
+};
+
+/** In the order of their buttons. Build, Sketch and Sculpt belong to the app. */
+export const PLUGINS: Plugin[] = [mechanism, track, sign];
+
+export const openPlugin = (state: State) => PLUGINS.find((p) => p.isOpen(state));
+
+// ---- Switching them off ----
+
+const KEPT = "ekcad.plugins.off";
+const off = shared<string[]>(
+  (() => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(KEPT) ?? "[]");
+      return Array.isArray(kept) ? kept.filter((k) => PLUGINS.some((p) => p.key === k)) : [];
+    } catch {
+      return [];
+    }
+  })(),
+);
+export const usePluginsOff = off.use;
+export function switchPlugin(key: string, on: boolean) {
+  const next = off.get().filter((k) => k !== key).concat(on ? [] : [key]);
+  off.set(next);
+  localStorage.setItem(KEPT, JSON.stringify(next));
+}

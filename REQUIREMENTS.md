@@ -1,6 +1,6 @@
 # EKCAD requirements
 
-Status: draft 4, 2026-12-23, with three rounds of notes applied. Approved. Stages 0 to 4 are built; results are in sections 10 to 17.
+Status: draft 5, 2026-12-24, with four rounds of notes applied. Approved. Stages 0 to 5 are built; results are in sections 10 to 19.
 
 EKCAD is an installable desktop app for designing 3D-printable things. It combines Tinkercad's drag-and-drop ease, Fusion 360's sketch-to-solid workflow, and dedicated modes for mechanisms (gears and linkages), track, signs and sculpting. It is for toy and game models.
 
@@ -27,6 +27,7 @@ Priorities: **Must** = needed for version 1.0. **Should** = wanted in 1.0, can s
 | D12 | Sculpting speed | Follow Blender's approach as closely as possible: native Rust sculpting and graphics sharing memory |
 | D13 | Mesh to solid | Out of scope |
 | D14 | Track | A generic track designer for any toy or model. Matching real products is left to the designer |
+| D15 | Plugins | Build, Sketch and Sculpt are the core. Mechanism, Track and Sign are plugins that can be switched off, and later modes join them |
 | D11 | Broken timeline step | Warn, and carry on from the last result that worked, as Fusion 360 does |
 
 Assumptions still open to correction:
@@ -118,6 +119,11 @@ Solid and mesh bodies live side by side in the same design. You can align, color
 | HT-5 | Undo and redo across every mode, including sculpting | Must |
 | HT-6 | Split a body with a plane, with optional alignment pegs | Must |
 | HT-7 | Command search (press a key, type a tool name) and customizable shortcuts | Should |
+| HT-8 | View cube: click a side, edge or corner to look from there, drag to turn; home, fit, zoom, and a view without perspective | Must |
+| HT-9 | One snap grid control, always in view | Must |
+| HT-10 | Right-click menu on the empty view and on objects: copy, cut, paste, duplicate, delete and what else fits | Must |
+| HT-11 | Properties in columns: one for the whole design, more for what is selected, each opened and closed on its own | Must |
+| HT-12 | Switch plugins on and off. A design keeps what a switched-off plugin made | Must |
 
 ### 3.4 Sculpt mode
 
@@ -246,6 +252,11 @@ A generic track designer for any toy or model: roller coasters, toy trains, toy 
 | TR-25 | Parts list: how many of each piece the layout needs | Should |
 | TR-10 | Matching car or train generated from the track gauge, as a static part | Should |
 | TR-12 | Warn where curves, slopes or track spacing are too tight for the vehicle (a geometry check, no motion) | Should |
+| TR-26 | Edit a track system and save it as your own, so that all its pieces stay compatible | Must |
+| TR-27 | Every lane of a wide piece has a connector of its own at both ends, and each can be continued | Must |
+| TR-28 | Handles on the selected piece in the 3D view for length, direction, height and lean | Must |
+| TR-29 | Build a ride piece by piece: direction, slope and lean, with a preview of the next piece | Must |
+| TR-30 | More junctions, including three ways, fans, crossovers and turntables, and junctions made by hand with any number of ends | Must |
 | TR-14 | Terrain base | Later |
 
 ### 3.10 Sign mode
@@ -447,7 +458,7 @@ Checked on 2026-12-24 on the M2 Max.
 Moved to later:
 
 - SVG and DXF import (SK-11): stage 3, together with Sign.
-- Tracing a reference image (SK-12), and threads and screw holes (SK-13): both Should, not scheduled yet.
+- Tracing a reference image (SK-12), and threads and screw holes (SK-13): built in stage 7.
 
 Known limits:
 
@@ -574,3 +585,85 @@ Known limits:
 - Bevel teeth are straight, not spiral.
 - There is no housing. Shafts and their holders are up to the design.
 - The thread of a worm overhangs, so the worm needs support.
+
+## 18. Stage 5 results (Track)
+
+Checked on 2026-12-24 on the M2 Max. Nothing has been printed yet, so "prints and fits" is only shown on the computer.
+
+| Question | Result |
+|---|---|
+| What is built? | All Must and Should items of section 3.9. TR-14 (terrain) stays for later |
+| Do the parts fit? | On the computer, yes. All seven systems were built with every built-in connector, at 0.6, 1 and 1.7 times their size: all parts closed, none overlapping. Pulled apart, the pegs, tabs and clips catch |
+| Does the car run? | A car was moved along straights, curves, junctions, stations, crossings and slopes of every system without rubbing, given 0.25 mm of play. A platform right after a model train junction does block the branch, and the app says so |
+| Does a circuit close? | Yes. A toy train layout with a junction was closed in the app by filling the gap with ordinary pieces. A bent piece fills any other gap |
+| Do they slice? | Yes, with Bambu Studio for the A1, in one color. Five sample train parts (straight, curve, junction, switch, car) take about 14 h without support. The small closed coaster (17 parts, 4 plates) takes about 25 h with support |
+| Do tests pass? | 129 automated tests |
+
+How it works:
+
+- A track is one step in the timeline. Pieces keep to their neighbours, so changing one moves the rest.
+- Ends stand level along the track, so any two fit. Slopes start and end softly.
+- Leaning is worked out for each joint. Short curves lean less than the number you set, because a stiff car cannot follow a quick twist.
+- Equal pieces are made once and counted together in the parts list.
+- Your own systems and pieces are files in the app's folder, next to the part library.
+
+Known limits:
+
+- Coaster track is raised and thin, so it needs support from the slicer.
+- "Lay out flat" puts all parts in one row. Bambu Studio has to spread them over plates (Arrange).
+- One track can have up to 250 parts.
+- The wheels of the car do not turn.
+- Double coaster track has one spine per lane, held together by the sleepers.
+- Connector clearance is 0.25 mm by default. Print two short pieces first to find what suits your printer.
+
+## 19. Track editing, columns, menus, view cube and plugins
+
+Checked on 2026-12-24 on the M2 Max. Nothing has been printed yet.
+
+| Question | Result |
+|---|---|
+| What is built? | HT-8 to HT-12 and TR-26 to TR-30 |
+| Do the new pieces slice? | Yes, with Bambu Studio for the A1, in one color and without warnings: a turntable (7 h), a fan with two switches (10.5 h), a three-way junction (7.7 h), and a two-lane straight and curve (17.5 h) |
+| Do tests pass? | 158 automated tests |
+
+How it works:
+
+- A junction is a list of ways between ends. The ready-made ones are starting points: "Change it by hand" turns any of them into ends you can drag, add and remove.
+- A column for the selection slides over the view, so the picture does not jump. In Mechanism and Sign it has a place of its own.
+- A plugin is one entry in `ui/src/plugins.tsx`: its tools, columns, menu and keys. Plugins are part of the app. There are no plugins to download.
+- Opening a step made by a switched-off plugin switches that plugin on again.
+- The timeline has no menu while Sketch, Sculpt or a plugin is open, just as its buttons are off then.
+
+Not built:
+
+- Automatic points, stop rails with a lever, bendable rails and tunnel rails.
+- Bridge piers as separate pieces. Raised track gets supports instead.
+
+## 20. Stages 6 and 7 results: version 1.0
+
+Checked on 2026-12-24 and 25 on the M2 Max. Nothing has been printed yet.
+
+| Question | Result |
+|---|---|
+| What is built? | Every Must and Should item. The seven Later items are not (SC-14, CL-7, ME-13, LK-9, LK-10, SG-17, TR-14) |
+| Can you sculpt and paint a part, then print it? | A sculpted box in three colors exports as one closed body with exactly those colors, and slices for the A1 in one color. Bambu Studio's command line ignores painted colors, so a slice in several colors is **not yet checked** |
+| Is sculpting fast enough? | One touch of an 8 mm brush takes 0.7 ms with 1 million triangles and 0.9 ms with 2 million (core only, without drawing). An even remesh to 1 million takes about 0.1 s |
+| How long does "Fewer triangles" take? | 0.64 s from 200,000 to 40,000 |
+| Do tests pass? | 192 automated tests |
+
+How it works:
+
+- Protected areas are saved with the design.
+- "Restore" brushes a sculpt back toward the shape it started from.
+- Changing a filament's color changes it everywhere in the design, because bodies store the filament's number.
+- Threads and imported shapes are meshes, so they cannot be filleted or exported as STEP.
+- Inches change how sizes are shown and typed. Formulas and sketch sizes stay in millimeters unless you write `in`.
+- Shortcuts, units, the printer and the export choices belong to the app, not to the design.
+
+Known limits:
+
+- Undo after leaving Sculpt takes back the whole session. Inside Sculpt it goes stroke by stroke.
+- "Add detail under the brush" adds the triangles when the stroke ends.
+- Stop works between steps. One long calculation cannot be cut short.
+- Colors in imported files become the nearest filament.
+- Not tried by hand: pen pressure, and the import dialogs in the app window.

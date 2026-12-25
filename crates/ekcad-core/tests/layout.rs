@@ -96,7 +96,7 @@ fn stretching_works_on_turned_round_and_meshed_bodies() {
     let group = step(&mut d, Op::Combine { kind: Combine::Group, inputs: vec![a, b] });
     let by = DVec3::new(0.5, 1.5, 3.0);
     let bent = step(&mut d, Op::Stretch { input: group, by, shift: DVec3::ZERO });
-    let mesh = step(&mut d, Op::Sculpt { input: bent, triangles: 20000, revision: 0, source: 0 });
+    let mesh = step(&mut d, Op::Sculpt { input: bent, triangles: 20000, revision: 0, source: 0, paused: false });
     let again = step(&mut d, Op::Stretch { input: mesh, by, shift: DVec3::ONE });
     let r = e.run(&d);
     good(&r);
@@ -199,7 +199,7 @@ fn mirrors_and_patterns() {
 
     // A skewed sculpt, seen in a mirror, is still the right way out.
     d.out_mut(block).unwrap().place.rot = DQuat::from_rotation_z(0.5);
-    let mesh = step(&mut d, Op::Sculpt { input: block, triangles: 5000, revision: 0, source: 0 });
+    let mesh = step(&mut d, Op::Sculpt { input: block, triangles: 5000, revision: 0, source: 0, paused: false });
     let pair = step(&mut d, Op::Copies { input: mesh, how, join: false });
     let r = e.run(&d);
     good(&r);

@@ -1,10 +1,10 @@
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Art, type Mount, newGesture, type Outlines, outlines, type Point, type Pose, sign as edit, type SignState, type Spot } from "./engine";
+import { type Color, type Art, type Mount, newGesture, type Outlines, outlines, type Point, type Pose, sign as edit, type SignState, type Spot } from "./engine";
 import { wholeArt } from "./Sign";
 
 type Place = Pick<Pose, "at" | "turn" | "scale">;
 type Drag =
-  | { kind: "pan"; from: Point; view: View }
+  | { kind: "pan"; from: Point; view: View; spot?: Spot; right: boolean; moved: boolean }
   | { kind: "box"; from: Point; to: Point; extend: boolean }
   | { kind: "art"; art: Art; from: Point; gesture: number; moved: boolean }
   | { kind: "scale" | "turn"; art: Art; from: Point; gesture: number }
@@ -17,7 +17,8 @@ const near = (v: number, step: number) => Number((Math.round(v / step) * step).t
 const matrix = (p: Place) => new DOMMatrix().translate(p.at[0], -p.at[1]).rotate(-p.turn).scale(p.scale);
 
 /** The sign seen from above. Clicking picks segments, dragging moves artwork. */
-export function FlatView({ sign, colors }: { sign: SignState; colors: [string, string][] }) {
+export function FlatView({ sign, colors, grid, onMenu }: { sign: SignState; colors: Color[]; grid: number; onMenu: (x: number, y: number) => void }) {
+  const step = grid || 0.01;
   const svg = useRef<SVGSVGElement>(null);
   const [size, setSize] = useState<Point>([400, 400]);
   const [view, setView] = useState<View>({ x: 0, y: 0, mm: 0.25 });
@@ -78,7 +79,7 @@ export function FlatView({ sign, colors }: { sign: SignState; colors: [string, s
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     svg.current!.setPointerCapture(e.pointerId);
     const from = at(e);
-    if (e.button !== 0) return setDrag({ kind: "pan", from: [e.clientX, e.clientY], view });
+    if (e.button !== 0 || e.ctrlKey) return setDrag({ kind: "pan", from: [e.clientX, e.clientY], view, spot: what?.spot, right: e.button !== 1, moved: false });
     const gesture = newGesture();
     if (what?.mount) return setDrag({ kind: "mount", mount: what.mount, from, gesture });
     if (what?.grip && art) return setDrag({ kind: what.grip, art, from, gesture });
@@ -94,6 +95,8 @@ export function FlatView({ sign, colors }: { sign: SignState; colors: [string, s
     if (!drag) return;
     if (drag.kind === "pan") {
       const { from, view: v } = drag;
+      if (!drag.moved && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 4) return;
+      if (!drag.moved) setDrag({ ...drag, moved: true });
       follow.current = false;
       return setView({ mm: v.mm, x: v.x - (e.clientX - from[0]) * v.mm, y: v.y - (e.clientY - from[1]) * v.mm });
     }
@@ -101,7 +104,7 @@ export function FlatView({ sign, colors }: { sign: SignState; colors: [string, s
     if (drag.kind === "box") return setDrag({ ...drag, to: p });
     const by: Point = [p[0] - drag.from[0], drag.from[1] - p[1]];
     if (drag.kind === "mount") {
-      const to: Point = [near(drag.mount.at[0] + by[0], 0.5), near(drag.mount.at[1] + by[1], 0.5)];
+      const to: Point = [near(drag.mount.at[0] + by[0], step), near(drag.mount.at[1] + by[1], step)];
       return edit({ do: "setMount", mount: { ...drag.mount, at: to } }, drag.gesture);
     }
     const a = drag.art;
@@ -115,7 +118,7 @@ export function FlatView({ sign, colors }: { sign: SignState; colors: [string, s
         const others = [0, ...sign.sign.art.filter((o) => o.id !== a.id).map((o) => o.at[k])];
         const close = others.find((o) => Math.abs(o - free) < 6 * view.mm);
         if (close !== undefined) lined[k] = close;
-        return close ?? near(free, 0.1);
+        return close ?? near(free, step);
       }) as Point;
       setGuides(lined);
       return edit({ do: "setArt", art: a.id, at: to }, drag.gesture);
@@ -131,7 +134,12 @@ export function FlatView({ sign, colors }: { sign: SignState; colors: [string, s
     edit({ do: "setArt", art: a.id, turn: near(a.turn + turned, e.shiftKey ? 1 : 5) }, drag.gesture);
   }
 
-  function release() {
+  function release(e: PointerEvent) {
+    if (drag?.kind === "pan" && drag.right && !drag.moved && e.type === "pointerup") {
+      const { spot } = drag;
+      if (!spot || !picked.has(key(spot))) edit({ do: "pick", spots: spot ? [spot] : [], extend: false });
+      onMenu(e.clientX, e.clientY);
+    }
     if (drag?.kind === "box") {
       const [x0, x1] = [drag.from[0], drag.to[0]].sort((a, b) => a - b);
       const [y0, y1] = [drag.from[1], drag.to[1]].sort((a, b) => a - b);

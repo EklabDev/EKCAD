@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 export type BodyId = [step: number, body: number];
 export type Combine = "group" | "subtract" | "intersect";
 export type Cut = { axis: number; offset: number; pegs: boolean; pegSize: number; clearance: number };
-export type Mode = "select" | "face" | "plane" | "sketch";
+export type Mode = "select" | "face" | "plane" | "sketch" | "measure";
 export type Join = "new" | "add" | "cut" | "intersect";
 export type Tool =
   | "select" | "line" | "rectangle" | "rectangleAround" | "circle" | "arc" | "polygon" | "slot" | "spline" | "text" | "point"
@@ -27,7 +27,10 @@ export type Draw =
   | { do: "enter" | "escape" | "delete" | "construction" | "look" | "copy" | "cut" | "paste" }
   | { do: "symmetry"; x: boolean; y: boolean; turns: number }
   | { do: "symmetryLine" | "symmetryCenter" | "symmetrize" }
-  | { do: "import"; path: string };
+  | { do: "import" | "picture"; path: string }
+  | { do: "setPicture"; width?: number; opacity?: number; by?: [number, number] }
+  | { do: "calibrate"; length: number }
+  | { do: "removePicture" };
 /** What can be done while a feature is open. Finish and cancel also end a sketch. */
 export type Make =
   | { do: "begin"; kind: string; color: number }
@@ -224,7 +227,7 @@ export type MechEdit =
   | { do: "mesh"; a: number; b: number; on: boolean }
   | { do: "fasten"; a: number; b: number }
   | { do: "weld"; from: number; to: number }
-  | { do: "remove"; parts: PartRef[] }
+  | { do: "remove" | "duplicate"; parts: PartRef[] }
   | { do: "addDrive"; on: DriveOn }
   | { do: "setDrive"; drive: Drive }
   | { do: "removeDrive"; drive: number }
@@ -239,7 +242,152 @@ export type MechEdit =
   | { do: "speed"; speed: number }
   | { do: "seek"; time: number };
 
+// ---- Track ----
+
+export type Section = "tube" | "box" | "wooden" | "flat" | "grooved" | "road" | "marble" | "own";
+export type Connector = "none" | "peg" | "puzzle" | "clip" | "pin" | "own";
+/** Everything that can be set for the whole track, or for one piece. */
+export type TrackFields = {
+  section: Section;
+  gauge: number;
+  width: number;
+  height: number;
+  rail: number;
+  lanes: number;
+  spacing: number;
+  connector: Connector;
+  play: number;
+  /** Sizes of the connector and the grooves. 0 leaves them to the size of the track. */
+  tabLong: number;
+  tabWide: number;
+  tabNeck: number;
+  tabThick: number;
+  groove: number;
+  radius: number;
+  angle: number;
+  autoBank: boolean;
+  bank: number;
+  ties: number;
+  tieWidth: number;
+  ballast: boolean;
+  colors: [bed: number, rails: number, ties: number];
+};
+export type EndKind = "tab" | "socket" | "none";
+/** A piece can also set the lean and the kind of each of its ends. */
+export type OwnTrack = Partial<TrackFields & { tilt: (number | null)[]; ends: (EndKind | null)[] }>;
+export type Len = { units: number } | { mm: number };
+/** One end of one piece. */
+export type TrackEnd = [piece: number, end: number];
+export type PathPoint = { at: Point3; tilt: number | null };
+export type TrackForm = "threeWay" | "siding" | "fan" | "crossover" | "scissors" | "crossCurves" | "triangle" | "delta" | "turningLoop" | "shift";
+/** A way through a junction. */
+export type Course = { stops: { at: [number, number]; yaw: number }[]; buffer: boolean };
+export type TrackKind =
+  | { type: "straight"; length: Len; rise: number }
+  | { type: "curve"; left: boolean; rise: number }
+  | { type: "ride"; go: "straight" | "left" | "right"; length: Len; slope: [number, number] }
+  | { type: "form"; form: TrackForm; left: boolean; length: Len; gap: number; count: number; stops: boolean; switch: boolean }
+  | { type: "ways"; name: string; ways: Course[]; switch: boolean }
+  | { type: "turntable"; length: Len; ways: number[]; facing: number }
+  | { type: "helix"; left: boolean; turns: number; rise: number }
+  | { type: "junction"; fork: "left" | "right" | "y"; length: Len; switch: boolean }
+  | { type: "crossing"; length: Len; angle: number }
+  | { type: "bridge"; length: Len; height: number }
+  | { type: "station"; length: Len; sides: "left" | "right" | "both"; platform: number }
+  | { type: "buffer"; length: Len }
+  | { type: "loop"; radius: number; shift: number }
+  | { type: "corkscrew"; length: Len; radius: number; left: boolean }
+  | { type: "path"; points: PathPoint[]; closed: boolean }
+  | { type: "link"; to: TrackEnd }
+  | { type: "own"; shape: string };
+export type TrackPiece = { id: number; kind: TrackKind; on: { to: TrackEnd; mine: number } | null; at: Point3; yaw: number; own: OwnTrack };
+export type TrackPort = { pos: Point3; yaw: number; pitch?: number };
+export type Supports = { on: boolean; every: number; size: number; plate: number; color: number };
+export type Post = { piece: number; index: number; shift: number; off: boolean };
+export type Vehicle = { on: boolean; length: number; width: number; height: number; base: number; color: number };
+export type TrackSlot = { piece: [number, number] } | { switch: number } | { blade: [number, number] } | { disc: number } | { support: [number, number] } | { plate: number } | "pins" | "vehicle";
+export type TrackDesign = {
+  system: string;
+  fields: TrackFields;
+  unit: number;
+  pieces: TrackPiece[];
+  supports: Supports;
+  moved: Post[];
+  vehicle: Vehicle;
+  bed: number;
+  numbers: boolean;
+  flat: boolean;
+  profile: number | null;
+  tab: number | null;
+  shapes: { name: string; ports: TrackPort[] }[];
+};
+export type TrackState = {
+  step: number | null;
+  track: TrackDesign;
+  pieces: { id: number; name: string; length: number; ports: number; ends: number; attached: boolean; fields: TrackFields }[];
+  picked: number[];
+  /** Where the next piece goes. */
+  end: TrackEnd | null;
+  point: number | null;
+  post: Post | null;
+  open: TrackEnd[];
+  length: number;
+  gap: number | null;
+  facts: { notes: { piece: number | null; text: string }[]; rows: { name: string; count: number; size: Point3; slots: TrackSlot[] }[] };
+  problem: string | null;
+  working: boolean;
+  systems: string[];
+  library: string[];
+  bodies: [id: BodyId, name: string][];
+  others: [step: number, name: string][];
+  /** How the track goes up and leans where the next piece starts. */
+  slope: number;
+  lean: number;
+  /** What keeps the planned piece from being built. */
+  blocked: string | null;
+  /** Junctions of a size that suits the track. */
+  usual: TrackKind[];
+  drawing: { section: [loops: Loops, color: number][]; tab: Loops; hole: Loops };
+  /** The value beside the handle in use. */
+  tag: { text: string; x: number; y: number } | null;
+};
+export type Loops = [number, number][][];
+export type TrackEdit =
+  | { do: "open"; step: number | null }
+  | { do: "close" | "fitVehicle" | "resetPosts" }
+  | { do: "testPair" }
+  | { do: "add"; kind: TrackKind; own?: OwnTrack }
+  | { do: "plan"; kind: TrackKind | null; own?: OwnTrack }
+  | { do: "yard"; count: number }
+  | { do: "byHand"; piece: number }
+  | { do: "link"; piece: number; from: number; to: number }
+  | { do: "branch"; piece: number; from: number }
+  | { do: "remove"; pieces: number[] }
+  | { do: "setKind"; piece: number; kind: TrackKind }
+  | { do: "own"; pieces: number[]; field: keyof OwnTrack | null; value: unknown }
+  | { do: "fields"; fields: TrackFields }
+  | { do: "system"; system: string | null; name: string | null }
+  | { do: "saveSystem"; name: string; replace?: boolean }
+  | { do: "renameSystem"; name: string; to: string }
+  | { do: "dropSystem" | "saveShape" | "loadShape" | "dropShape"; name: string }
+  | { do: "unit"; unit: number }
+  | { do: "supports"; supports: Supports }
+  | { do: "vehicle"; vehicle: Vehicle }
+  | { do: "options"; bed: number; numbers: boolean }
+  | { do: "flat"; on: boolean }
+  | { do: "sketches"; profile: number | null; tab: number | null }
+  | { do: "place"; piece: number; at: Point3; yaw: number }
+  | { do: "detach" | "turn"; piece: number }
+  | { do: "closeGap"; bent: boolean }
+  | { do: "setPoint"; piece: number; index: number; at: Point3; tilt: number | null }
+  | { do: "addPoint" | "removePoint"; piece: number; index: number }
+  | ({ do: "movePost" } & Post)
+  | { do: "makeShape"; name: string; body: BodyId }
+  | { do: "setShape"; name: string; ports: TrackPort[] }
+  | { do: "pick"; pieces: number[]; end?: TrackEnd | null; point?: number | null; extend: boolean };
+
 export type Command =
+  | { type: "track"; action: TrackEdit; gesture: number }
   | { type: "mechanism"; action: MechEdit; gesture: number }
   | { type: "sign"; action: SignEdit; gesture: number }
   | { type: "area"; window: number[]; origin: number[]; size: number[]; scale: number }
@@ -258,6 +406,11 @@ export type Command =
   | { type: "export"; path: string; open: boolean; selected: boolean }
   | { type: "mode"; mode: Mode }
   | { type: "grid"; step: number }
+  | { type: "turn"; yaw: number; pitch: number }
+  | { type: "cover"; width: number }
+  | { type: "orbit"; by: [number, number] }
+  | { type: "perspective"; on: boolean }
+  | { type: "menu"; at: [number, number] }
   | { type: "ghost"; at: [number, number] | null }
   | { type: "add"; what: What; at: [number, number] | null; color: number }
   | { type: "select"; ids: BodyId[]; extend: boolean }
@@ -288,16 +441,37 @@ export type Command =
   | { type: "setSketch"; step: number; name: string | null; hidden: boolean | null }
   | { type: "setParameter"; old: string | null; name: string; formula: string }
   | { type: "removeParameter"; name: string }
-  | { type: "sculpt" | "remesh"; triangles: number }
+  | { type: "sculpt" | "remesh" | "reduce"; triangles: number }
+  | { type: "brushShape"; falloff: Falloff; detail: boolean }
+  | { type: "mask"; edit: MaskEdit }
+  | { type: "pauseSculpt"; step: number; on: boolean }
+  | { type: "bringBack"; step: number }
+  | { type: "byColor"; depth: number }
+  | { type: "setDepth"; step: number; depth: number }
+  | { type: "filaments"; filaments: Filament[] }
+  | { type: "align"; axis: number; to: number }
+  | { type: "distribute"; axis: number }
+  | { type: "section"; section: { axis: number; at: number | null; flip: boolean } | null }
+  | { type: "bring"; path: string }
+  | { type: "setImport"; step: number; scale: number }
+  | { type: "output"; output: Output }
+  | { type: "checkPrint"; selected: boolean }
   | { type: "brush"; tool: string; radius: number; strength: number; color: number }
   | { type: "sculptSymmetry"; mirror: [boolean, boolean, boolean]; turns: number; axis: number; center: string }
   | {
       type:
         | "copy" | "cut" | "paste"
         | "undo" | "redo" | "resetView" | "fit" | "new" | "resetPlane" | "selectAll" | "delete" | "duplicate"
-        | "ungroup" | "drop" | "leaveSculpt" | "speedTest" | "dismissWarning";
+        | "ungroup" | "drop" | "leaveSculpt" | "speedTest" | "dismissWarning" | "clearMeasure" | "stop";
     };
 
+export type Falloff = "smooth" | "sharp" | "round" | "linear" | "flat";
+export type MaskEdit = "clear" | "invert" | "soften" | "grow" | "shrink" | "otherColors" | "bottom";
+/** A spool. Its place in the list is what designs remember. */
+export type Filament = { name: string; color: [number, number, number]; loaded: boolean };
+export type Output = { quality: "draft" | "normal" | "fine"; triangles: number | null; bed: [number, number, number]; thin: number };
+export type Checked = { id: BodyId; name: string; triangles: number; size: [number, number, number]; closed: boolean; fits: boolean; thin: number };
+export type Amount = { mm: number } | { degrees: number };
 export type Row = {
   id: BodyId;
   name: string;
@@ -332,6 +506,11 @@ export type Details = {
   triangles: number;
   madeBy: string | null;
   pair: PairState | null;
+  volume: number | null;
+  area: number | null;
+  sculpt: { step: number; paused: boolean; behind: boolean; earlier: boolean; lost: number } | null;
+  depth: number | null;
+  import: [name: string, scale: number] | null;
 };
 export type Label = { id: number; kind: "size" | "rule" | "hint"; text: string; x: number; y: number; picked: boolean; driven: boolean };
 export type SketchState = {
@@ -351,6 +530,8 @@ export type SketchState = {
   labels: Label[];
   hint: string;
   value: string | null;
+  picture: [width: number, opacity: number] | null;
+  pickedLength: number | null;
 };
 export type FeatureState = {
   step: number;
@@ -378,8 +559,18 @@ export type State = {
   canRedo: boolean;
   path: string | null;
   unsaved: boolean;
+  progress: number | null;
+  filaments: Filament[];
+  paint: number;
+  masked: boolean;
+  section: { axis: number; at: number; flip: boolean; range: [number, number] } | null;
+  measured: { rows: [label: string, amount: Amount][]; spots: number } | null;
+  check: Checked[] | null;
   mode: Mode;
   grid: number;
+  perspective: boolean;
+  /** The last right-click in the 3D view. */
+  menu: { at: [number, number]; count: number } | null;
   customPlane: boolean;
   plane: number | null;
   planes: { id: number; name: string; hidden: boolean }[];
@@ -394,10 +585,13 @@ export type State = {
   feature: FeatureState | null;
   sign: SignState | null;
   mechanism: MechState | null;
+  track: TrackState | null;
   sketches: { id: number; name: string; hidden: boolean }[];
   parameters: [name: string, formula: string, value: string][];
 };
-export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: [name: string, css: string][] };
+export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[] };
+/** A color that is not in the printer is only offered where it is used already. */
+export type Color = [name: string, css: string, loaded?: boolean];
 
 export const draw = (action: Draw) => send({ type: "draw", action });
 export const make = (action: Make) => send({ type: "make", action });
@@ -407,6 +601,9 @@ export const sign = (action: SignEdit, gesture = 0) => send({ type: "sign", acti
 export const outlines = () => invoke<Outlines>("outlines");
 /** The same for the mechanism that is open. */
 export const mech = (action: MechEdit, gesture = 0) => send({ type: "mechanism", action, gesture });
+/** The same for the track that is open. */
+export const rail = (action: TrackEdit, gesture = 0) => send({ type: "track", action, gesture });
+export const look = () => invoke<[yaw: number, pitch: number]>("look");
 export const pose = () => invoke<Now>("pose");
 export const tracks = () => invoke<Track[]>("tracks");
 export const ratios = (target: number, least: number, most: number, stages: number) => invoke<Ratio[]>("ratios", { target, least, most, stages });

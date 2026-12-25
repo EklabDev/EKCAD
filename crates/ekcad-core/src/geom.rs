@@ -101,6 +101,8 @@ pub struct Part {
     pub faces: Vec<Face>,
     pub edges: Vec<Rim>,
     pub bounds: Aabb,
+    /// Places that need a look, such as where sculpting got lost.
+    pub marks: Vec<Vec3>,
 }
 
 /// A part placed in the world, as an input to an operation.
@@ -114,12 +116,33 @@ pub struct Placed {
 fn to_kernel(c: u8) -> Color {
     Color { r: c as f32 / 255.0, g: 0.0, b: 0.0 }
 }
-fn from_kernel(c: Option<&Color>) -> u8 {
+pub(crate) fn from_kernel(c: Option<&Color>) -> u8 {
     c.map_or(0, |c| (c.r * 255.0).round() as u8)
 }
 
 const DRAW: Tessellation = Tessellation { deflection_linear: 0.02, deflection_angular: 0.1, relative_linear: false };
 const PRINT: Tessellation = Tessellation { deflection_linear: 0.01, deflection_angular: 0.05, relative_linear: false };
+
+/// How closely triangles follow round shapes in an exported file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Quality {
+    Draft,
+    #[default]
+    Normal,
+    Fine,
+}
+
+impl Quality {
+    fn steps(self) -> Tessellation {
+        let (deflection_linear, deflection_angular) = match self {
+            Self::Draft => (0.1, 0.25),
+            Self::Normal => return PRINT,
+            Self::Fine => (0.003, 0.025),
+        };
+        Tessellation { deflection_linear, deflection_angular, relative_linear: false }
+    }
+}
 
 impl Part {
     pub fn solid(mut solids: Vec<Solid>, color: Option<u8>, faces: &[(FaceRef, u8)]) -> Result<Self, String> {
@@ -169,6 +192,28 @@ impl Part {
             s.colormap_mut().extend(bare.into_iter().map(|id| (id, to_kernel(color))));
         }
         Self::solid(solids, None, &[])
+    }
+
+    pub fn area(&self) -> f64 {
+        match &self.geom {
+            Geom::Solid(s) => s.lock().unwrap().iter().map(|s| s.area()).sum(),
+            Geom::Mesh(m) => m.area(),
+            Geom::Sculpt(m) => m.to_trimesh().area(),
+        }
+    }
+
+    /// Every colour on the surface, the one with the largest area first.
+    pub fn colors(&self) -> Result<Vec<u8>, String> {
+        let m = self.trimesh()?;
+        let mut area = [0f64; 256];
+        for t in &m.tris {
+            let [a, b, c] = t.map(|i| m.positions[i as usize]);
+            let [x, y, z] = t.map(|i| m.colors[i as usize]);
+            area[color::nearest(if y == z { y } else { x }) as usize] += (b - a).cross(c - a).length() as f64;
+        }
+        let mut out: Vec<u8> = (0..=255).filter(|&c| area[c as usize] > 0.0).collect();
+        out.sort_by(|&a, &b| area[b as usize].total_cmp(&area[a as usize]));
+        Ok(out)
     }
 
     /// The colour most of the surface has.
@@ -257,7 +302,7 @@ impl Part {
                 seam: sides.get(&e.id()).is_none_or(|n| *n < 2),
             }));
         }
-        Ok(Self { geom: Geom::Solid(Mutex::new(solids)), vertices, tris, tri_face, faces, edges, bounds })
+        Ok(Self { geom: Geom::Solid(Mutex::new(solids)), vertices, tris, tri_face, faces, edges, bounds, marks: vec![] })
     }
 
     pub fn mesh(mut mesh: TriMesh, color: Option<u8>) -> Result<Self, String> {
@@ -276,12 +321,12 @@ impl Part {
         }
         let tris = (0..mesh.tris.len() as u32).map(|t| [t * 3, t * 3 + 1, t * 3 + 2]).collect();
         let bounds = mesh.bounds();
-        Ok(Self { geom: Geom::Mesh(mesh), vertices, tris, tri_face: vec![], faces: vec![], edges: vec![], bounds })
+        Ok(Self { geom: Geom::Mesh(mesh), vertices, tris, tri_face: vec![], faces: vec![], edges: vec![], bounds, marks: vec![] })
     }
 
     pub fn sculpt(mesh: Arc<SculptMesh>) -> Self {
         let bounds = mesh.bounds();
-        Self { geom: Geom::Sculpt(mesh), vertices: vec![], tris: vec![], tri_face: vec![], faces: vec![], edges: vec![], bounds }
+        Self { geom: Geom::Sculpt(mesh), vertices: vec![], tris: vec![], tri_face: vec![], faces: vec![], edges: vec![], bounds, marks: vec![] }
     }
 
     /// The same shape once more, so that it can be painted on its own.
@@ -299,6 +344,7 @@ impl Part {
             faces: self.faces.clone(),
             edges: self.edges.clone(),
             bounds: self.bounds,
+            marks: self.marks.clone(),
         }
     }
 
@@ -362,12 +408,16 @@ impl Part {
 
     /// Closed triangles at print quality. Vertices are split where colours meet.
     pub fn trimesh(&self) -> Result<TriMesh, String> {
+        self.trimesh_at(Quality::Normal)
+    }
+
+    pub fn trimesh_at(&self, quality: Quality) -> Result<TriMesh, String> {
         let solids = match &self.geom {
             Geom::Mesh(m) => return Ok(m.clone()),
             Geom::Sculpt(m) => return Ok(m.to_trimesh()),
             Geom::Solid(s) => s.lock().unwrap(),
         };
-        let mesh = Solid::mesh(&*solids, PRINT).map_err(|e| format!("Meshing failed: {e}"))?;
+        let mesh = Solid::mesh(&*solids, quality.steps()).map_err(|e| format!("Meshing failed: {e}"))?;
         let colors: HashMap<u64, u8> = solids.iter().flat_map(|s| s.colormap()).map(|(id, c)| (*id, from_kernel(Some(c)))).collect();
         let mut spot = HashMap::new();
         let mut ids = HashMap::new();
@@ -582,7 +632,7 @@ fn sum(set: &[Vec<Solid>]) -> Option<Boolean<'_, Solid>> {
     set.iter().flatten().map(Boolean::from).reduce(|a, b| a + b)
 }
 
-fn world_solids(p: &Placed) -> Vec<Solid> {
+pub(crate) fn world_solids(p: &Placed) -> Vec<Solid> {
     let Geom::Solid(solids) = &p.part.geom else { return vec![] };
     let (axis, angle) = p.place.rot.to_axis_angle();
     solids
@@ -601,7 +651,11 @@ fn world_solids(p: &Placed) -> Vec<Solid> {
 
 /// Triangles in world coordinates.
 pub fn world_trimesh(p: &Placed) -> Result<TriMesh, String> {
-    let mut m = p.part.trimesh()?;
+    world_trimesh_at(p, Quality::Normal)
+}
+
+pub fn world_trimesh_at(p: &Placed, quality: Quality) -> Result<TriMesh, String> {
+    let mut m = p.part.trimesh_at(quality)?;
     let t = p.place.matrix();
     m.positions.iter_mut().for_each(|v| *v = t.transform_point3(v.as_dvec3()).as_vec3());
     m.rest = m.positions.clone();

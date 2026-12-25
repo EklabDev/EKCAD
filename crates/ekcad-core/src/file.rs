@@ -1,7 +1,7 @@
 //! Design files: a zip with the design, sculpted layers, and finished shapes so
 //! that a file opens without rebuilding everything.
 
-use crate::design::{Design, Layer, StepId};
+use crate::design::{Design, FileBytes, Layer, Op, StepId};
 use crate::eval::Made;
 use crate::geom::{Geom, Part, Placement};
 use crate::mesh::{SculptMesh, TriMesh};
@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -84,10 +84,15 @@ pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Resul
         zip.start_file("design.json", options)?;
         serde_json::to_writer_pretty(&mut zip, &header)?;
         for s in &design.steps {
-            if let Some(layer) = &s.layer {
-                zip.start_file(format!("sculpt/{}.mesh", s.id), options)?;
+            if let Some(f) = &s.file {
+                zip.start_file(format!("import/{}", s.id), options)?;
+                zip.write_all(&f.0)?;
+            }
+            for (layer, more) in [(&s.layer, ""), (&s.before, "-before")] {
+                let Some(layer) = layer else { continue };
+                zip.start_file(format!("sculpt/{}{more}.mesh", s.id), options)?;
                 let m = &layer.0;
-                write_mesh(&mut zip, &m.positions, &m.rest, &m.colors, &m.tris)?;
+                write_mesh(&mut zip, &m.positions, &m.rest, &m.colors, &m.tris, &m.mask)?;
             }
         }
         for (step, made) in &results {
@@ -99,7 +104,7 @@ pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Resul
                         Solid::write_brep(&*s.lock().unwrap(), &mut bytes).map_err(std::io::Error::other)?;
                         zip.write_all(&bytes)?;
                     }
-                    Geom::Mesh(m) => write_mesh(&mut zip, &m.positions, &m.rest, &m.colors, &m.tris)?,
+                    Geom::Mesh(m) => write_mesh(&mut zip, &m.positions, &m.rest, &m.colors, &m.tris, &m.mask)?,
                     Geom::Sculpt(_) => {}
                 }
             }
@@ -128,11 +133,17 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
     let header: Header = serde_json::from_slice(&json).map_err(|e| bad(&e))?;
     let mut design = header.design;
     for s in &mut design.steps {
-        if let crate::design::Op::Sculpt { .. } = s.op
-            && let Ok(bytes) = read(&format!("sculpt/{}.mesh", s.id))
-        {
-            let mesh = read_mesh(&bytes).ok_or_else(|| bad(&"its sculpting is damaged."))?;
-            s.layer = Some(Layer(Arc::new(SculptMesh::new(mesh))));
+        if matches!(&s.op, Op::Import { .. }) || matches!(&s.op, Op::Sketch { sketch, .. } if sketch.picture.is_some()) {
+            s.file = Some(FileBytes(Arc::new(read(&format!("import/{}", s.id))?)));
+        }
+        if let Op::Sculpt { .. } | Op::Kept { .. } = s.op {
+            let mut layer = |more: &str| -> Result<Option<Layer>, String> {
+                let Ok(bytes) = read(&format!("sculpt/{}{more}.mesh", s.id)) else { return Ok(None) };
+                let mesh = read_mesh(&bytes).ok_or_else(|| bad(&"its sculpting is damaged."))?;
+                Ok(Some(Layer(Arc::new(SculptMesh::new(mesh)))))
+            };
+            s.layer = layer("")?;
+            s.before = layer("-before")?;
         }
     }
     let mut last = HashMap::new();
@@ -152,19 +163,21 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
             })
             .collect();
         if let Some(parts) = parts {
-            last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None });
+            last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None, track: None });
         }
     }
     Ok((design, last))
 }
 
-fn write_mesh(out: &mut impl Write, positions: &[Vec3], rest: &[Vec3], colors: &[[u8; 4]], tris: &[[u32; 3]]) -> std::io::Result<()> {
+fn write_mesh(out: &mut impl Write, positions: &[Vec3], rest: &[Vec3], colors: &[[u8; 4]], tris: &[[u32; 3]], mask: &[u8]) -> std::io::Result<()> {
     out.write_all(&(positions.len() as u64).to_le_bytes())?;
     out.write_all(&(tris.len() as u64).to_le_bytes())?;
     out.write_all(bytemuck::cast_slice(positions))?;
     out.write_all(bytemuck::cast_slice(rest))?;
     out.write_all(bytemuck::cast_slice(colors))?;
-    out.write_all(bytemuck::cast_slice(tris))
+    out.write_all(bytemuck::cast_slice(tris))?;
+    // Files from before there were masks end here.
+    if mask.iter().any(|m| *m > 0) { out.write_all(mask) } else { Ok(()) }
 }
 
 fn read_mesh(mut bytes: &[u8]) -> Option<TriMesh> {
@@ -180,6 +193,7 @@ fn read_mesh(mut bytes: &[u8]) -> Option<TriMesh> {
         rest: take(&mut bytes, v)?,
         colors: take(&mut bytes, v)?,
         tris: take(&mut bytes, t)?,
+        mask: if bytes.is_empty() { vec![] } else { take(&mut bytes, v)? },
     };
     mesh.tris.iter().flatten().all(|&i| (i as usize) < v).then_some(mesh)
 }

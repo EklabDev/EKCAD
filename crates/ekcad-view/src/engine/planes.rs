@@ -44,6 +44,7 @@ pub(super) fn copies_name(op: &Op) -> &'static str {
     match op {
         Op::Copies { how: Copies::Mirror { .. }, .. } => "Mirror",
         Op::Copies { how: Copies::Circle { .. }, .. } => "Circular pattern",
+        Op::Copies { how: Copies::Path { .. }, .. } => "Pattern along a path",
         _ => "Rectangular pattern",
     }
 }
@@ -53,7 +54,7 @@ pub(super) fn set_copies(how: &mut Copies, field: &str, value: String) {
         (Copies::Mirror { offset, .. }, "offset") => offset,
         (Copies::Circle { x, .. }, "x") => x,
         (Copies::Circle { y, .. }, "y") => y,
-        (Copies::Circle { count, .. } | Copies::Row { count, .. }, "count") => count,
+        (Copies::Circle { count, .. } | Copies::Row { count, .. } | Copies::Path { count, .. }, "count") => count,
         (Copies::Circle { angle, .. }, "angle") => angle,
         (Copies::Row { gap, .. }, "gap") => gap,
         (Copies::Row { count2, .. }, "count2") => count2,
@@ -224,6 +225,7 @@ impl Engine {
                 "circular" => {
                     Copies::Circle { on: bed(), x: text("0"), y: text("0"), edge: None, count: text("6"), angle: text("360") }
                 }
+                "path" => Copies::Path { on: bed(), sketch: None, curves: vec![], count: text("5"), turn: true },
                 _ => {
                     let gap = |v: f32| number((v as f64 + 5.0).ceil());
                     Copies::Row { on: bed(), count: text("3"), gap: gap(b.size().x), count2: text("1"), gap2: gap(b.size().y) }
@@ -293,6 +295,9 @@ impl Engine {
     }
 
     pub(super) fn aim_layout(&self, op: &Op, at: Vec2) -> Option<Aim> {
+        if let Op::Copies { how: Copies::Path { .. }, .. } = op {
+            return self.curve_at(at, |_, c, _| !ekcad_core::sketch::is_built_in(c));
+        }
         let edge = match op {
             Op::Plane { .. } => self.edge_at(at).filter(|a| self.line_of(*a).is_some_and(|l| l.1)),
             Op::Copies { how: Copies::Circle { .. }, .. } => self.edge_at(at).filter(|a| self.line_of(*a).is_some()),

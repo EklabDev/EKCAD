@@ -122,6 +122,10 @@ pub struct SketchState {
     chosen: bool,
     can_paste: bool,
     symmetry: Mirrors,
+    /// Width and opacity of the picture to draw over.
+    picture: Option<(f64, f64)>,
+    /// The length of the one picked line, to give the picture its size by.
+    picked_length: Option<f64>,
 }
 
 /// The symmetry of the open sketch.
@@ -896,6 +900,14 @@ impl Sketching {
         self.picked = self.sketch.curves.iter().map(|c| c.0).filter(|id| !is_built_in(*id) && inside(*id)).collect();
     }
 
+    /// The ends of the only picked line.
+    fn picked_line(&self) -> Option<(DVec2, DVec2)> {
+        let [id] = self.picked[..] else { return None };
+        self.sketch.curves.get(id).filter(|c| c.form.is_line())?;
+        let (a, b) = self.sketch.ends(id)?;
+        Some((self.sketch.at(a), self.sketch.at(b)))
+    }
+
     pub(super) fn can_undo(&self) -> (bool, bool) {
         (!self.undo.is_empty() || !self.spots.is_empty(), !self.redo.is_empty())
     }
@@ -1260,6 +1272,17 @@ impl Engine {
         }
     }
 
+    pub(super) fn set_picture(&mut self, new: ekcad_core::sketch::Picture) -> Result<(), String> {
+        let names = self.names();
+        let s = self.sketching.as_mut().ok_or("Open a sketch first.")?;
+        s.edit(&names, |k| {
+            k.picture = Some(new);
+            Ok(())
+        })?;
+        self.store_sketch();
+        Ok(())
+    }
+
     /// Commands that only make sense while drawing.
     /// Adds a drawing that was read from a file, and picks it.
     pub(super) fn drawing_read(&mut self, import: &ekcad_core::import::Import) -> Result<(), String> {
@@ -1465,6 +1488,38 @@ impl Engine {
                 self.look_at_sketch();
                 return;
             }
+            Draw::Picture { path } => {
+                let result = self.put_picture(&path);
+                self.state.warning = result.err();
+                return;
+            }
+            Draw::SetPicture { width, opacity, by } => s.edit(&names, |k| {
+                if let Some(p) = &mut k.picture {
+                    p.width = width.filter(|w| *w > 0.0 && w.is_finite()).unwrap_or(p.width).min(10_000.0);
+                    p.opacity = opacity.unwrap_or(p.opacity).clamp(0.05, 1.0);
+                    p.at += by.map_or(DVec2::ZERO, DVec2::from);
+                }
+                Ok(())
+            }),
+            Draw::Calibrate { length } => {
+                let line = s.picked_line();
+                s.edit(&names, |k| {
+                    let (a, b) = line.ok_or("Draw a line over something in the picture, then pick it.")?;
+                    let p = k.picture.as_mut().ok_or("There is no picture.")?;
+                    let by = length / a.distance(b);
+                    if !(by > 0.0 && by.is_finite() && (0.1..=10_000.0).contains(&(p.width * by))) {
+                        return Err("Enter a length above 0 mm.".into());
+                    }
+                    // What is under the start of the line stays there.
+                    p.at = a + (p.at - a) * by;
+                    p.width *= by;
+                    Ok(())
+                })
+            }
+            Draw::RemovePicture => s.edit(&names, |k| {
+                k.picture = None;
+                Ok(())
+            }),
             Draw::Import { path } => {
                 self.state.busy = Some("Importing".into());
                 self.job(Job::Import { path, picture: None, why: Importing::Sketch });
@@ -1502,6 +1557,26 @@ impl Engine {
     }
 
     /// Pointer events that belong to the drawing. False leaves them to the view.
+    /// A right-click ends what is being drawn and picks what is there.
+    pub(super) fn pick_drawn(&mut self, at: Vec2) {
+        let Some(plane) = self.sketching.as_ref().map(|s| s.plane) else { return };
+        let place = self.on_plane(&plane, at);
+        let size = self.view_size();
+        let Some(s) = &mut self.sketching else { return };
+        s.at = place.unwrap_or(s.at);
+        let mm = self.camera.mm_per_point(plane.point(DVec3::new(s.at.x, s.at.y, 0.0)).as_vec3(), size) as f64;
+        if s.tool != Pen::Select {
+            s.stop();
+            (s.tool, s.editing, s.paste) = (Pen::Select, None, None);
+            s.stroke.clear();
+        }
+        match s.under(mm) {
+            Some(id) if s.picked.contains(&id) => {}
+            Some(id) => s.picked = vec![id],
+            None => s.picked.clear(),
+        }
+    }
+
     pub(super) fn sketch_point(&mut self, phase: Phase, at: Vec2, button: u8) -> bool {
         let names = self.names();
         let (grid, size) = (self.state.grid, self.view_size());
@@ -1708,6 +1783,8 @@ impl Engine {
             value: s.value(),
             chosen: s.chosen,
             can_paste: self.sketch_clip.is_some(),
+            picture: s.sketch.picture.map(|p| (p.width, p.opacity)),
+            picked_length: s.picked_line().map(|(a, b)| a.distance(b)),
             symmetry: {
                 let y = &sketch.symmetry;
                 Mirrors {
@@ -1880,4 +1957,10 @@ pub enum Draw {
     Look,
     /// Adds an SVG or DXF drawing.
     Import { path: std::path::PathBuf },
+    /// Puts a photo or drawing behind the sketch.
+    Picture { path: std::path::PathBuf },
+    SetPicture { width: Option<f64>, opacity: Option<f64>, by: Option<[f64; 2]> },
+    /// The picked line is this long in reality: resizes the picture.
+    Calibrate { length: f64 },
+    RemovePicture,
 }

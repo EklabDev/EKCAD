@@ -17,6 +17,10 @@ pub struct Scene {
     pub eye: Vec4,
     pub right: Vec4,
     pub up: Vec4,
+    /// Direction and distance of the plane that cuts the view open. Zero for none.
+    pub cut: Vec4,
+    pub keys: [Vec4; 8],
+    pub filaments: [Vec4; 8],
 }
 
 /// Per-body drawing settings.
@@ -26,13 +30,14 @@ pub struct Style {
     pub model: Mat4,
     /// Mixed into the colour by its fourth value.
     pub tint: Vec4,
-    /// Opacity, stripes (0 or 1), unused, unused.
+    /// Opacity, then 0 or 1 each: stripes, colours stand for filaments, and
+    /// opacity of the vertices means how much they are protected.
     pub look: Vec4,
 }
 
 impl Default for Style {
     fn default() -> Self {
-        Self { model: Mat4::IDENTITY, tint: Vec4::ZERO, look: Vec4::X }
+        Self { model: Mat4::IDENTITY, tint: Vec4::ZERO, look: Vec4::new(1.0, 0.0, 1.0, 0.0) }
     }
 }
 
@@ -44,6 +49,8 @@ pub struct Frame<'a> {
     pub edges: Vec<(&'a Model, Style)>,
     pub clear: Vec<(&'a Model, Style)>,
     pub lines: Vec<GpuVertex>,
+    /// Pictures to draw over.
+    pub pictures: Vec<(&'a Model, Style)>,
     /// See-through triangles, in world coordinates.
     pub sheets: Vec<GpuVertex>,
     /// Drawings, in front of the scene. Later ones cover earlier ones.
@@ -77,6 +84,8 @@ pub struct Gpu {
     solid: RenderPipeline,
     lines: RenderPipeline,
     sheets: RenderPipeline,
+    solid_cut: RenderPipeline,
+    lines_cut: RenderPipeline,
     color: Texture,
     depth: Texture,
     /// Used in place of a window for tests and screenshots.
@@ -182,8 +191,10 @@ impl Gpu {
         let solid = pipeline("lit", PrimitiveTopology::TriangleList, true);
         let lines = pipeline("plain", PrimitiveTopology::LineList, false);
         let sheets = pipeline("plain", PrimitiveTopology::TriangleList, false);
+        let solid_cut = pipeline("lit_cut", PrimitiveTopology::TriangleList, true);
+        let lines_cut = pipeline("plain_cut", PrimitiveTopology::LineList, false);
         let [color, depth, offscreen] = targets(&device, format, area.window);
-        let gpu = Self { device, queue, surface, format, scene, group, solid, lines, sheets, color, depth, offscreen, area };
+        let gpu = Self { device, queue, surface, format, scene, group, solid, lines, sheets, solid_cut, lines_cut, color, depth, offscreen, area };
         gpu.configure();
         Ok(gpu)
     }
@@ -255,9 +266,10 @@ impl Gpu {
         let buffer = |contents: &[u8]| {
             self.device.create_buffer_init(&BufferInitDescriptor { label: None, contents, usage: BufferUsages::VERTEX })
         };
-        let groups = [&items.solids, &items.edges, &items.clear];
+        let groups = [&items.solids, &items.edges, &items.pictures, &items.clear];
+        let cut = scene.cut.truncate() != glam::Vec3::ZERO;
         // The first instance is the identity, for things already in world coordinates.
-        let mut instances = vec![Style::default()];
+        let mut instances = vec![Style { look: Vec4::X, ..Default::default() }];
         instances.extend(groups.iter().flat_map(|g| g.iter().map(|i| i.1)));
         let instances = buffer(bytemuck::cast_slice(&instances));
         let loose = [&items.lines, &items.sheets, &items.top, &items.top_lines, &items.marks].map(|v| (buffer(bytemuck::cast_slice(v)), v.len() as u32));
@@ -292,7 +304,13 @@ impl Gpu {
             pass.set_vertex_buffer(1, instances.slice(..));
             let mut at = 1;
             for (n, group) in groups.into_iter().enumerate() {
-                pass.set_pipeline(if n == 1 { &self.lines } else { &self.solid });
+                pass.set_pipeline(match (n, cut) {
+                    (1, false) => &self.lines,
+                    (1, true) => &self.lines_cut,
+                    (2, _) => &self.sheets,
+                    (_, false) => &self.solid,
+                    (_, true) => &self.solid_cut,
+                });
                 for (m, _) in group {
                     if m.count > 0 {
                         pass.set_vertex_buffer(0, m.vertices.slice(..));

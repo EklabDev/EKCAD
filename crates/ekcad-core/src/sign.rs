@@ -523,7 +523,11 @@ fn circle(at: DVec2, r: f64) -> Loops {
 
 /// Turns what was read from a file into artwork. Colours that differ in the
 /// file stay different here as long as there are enough filament colours.
-pub fn imported(import: Import, picture: Option<Picture>) -> Imported {
+pub fn imported(import: Import, picture: Option<Picture>, filaments: &[color::Filament]) -> Imported {
+    let all = color::complete(filaments);
+    let any = all.iter().any(|f| f.loaded);
+    // Only what is in the printer, unless nothing is.
+    let usable: Vec<u8> = (0..all.len() as u8).filter(|p| !any || all[*p as usize].loaded).collect();
     let mut sizes: Vec<([u8; 3], f64)> = Vec::new();
     for i in &import.items {
         let big: f64 = i.loops.iter().map(|l| area(l)).sum();
@@ -538,10 +542,10 @@ pub fn imported(import: Import, picture: Option<Picture>) -> Imported {
     for (c, _) in sizes {
         // Nearly the same colour gets the same filament.
         let same = chosen.iter().find(|o| gap(o.0, c) < 1600).map(|o| o.1);
-        let free = (0..color::PALETTE.len() as u8)
-            .filter(|p| chosen.iter().all(|o| o.1 != *p))
-            .min_by_key(|p| { let q = color::rgba(*p); gap([q[0], q[1], q[2]], c) });
-        chosen.push((c, same.or(free).unwrap_or(color::nearest([c[0], c[1], c[2], 255]))));
+        let near = |p: &u8| gap(all[*p as usize].color, c);
+        let free = usable.iter().copied().filter(|p| chosen.iter().all(|o| o.1 != *p)).min_by_key(near);
+        let nearest = usable.iter().copied().min_by_key(near).unwrap_or(0);
+        chosen.push((c, same.or(free).unwrap_or(nearest)));
     }
     let find = |c: [u8; 3]| chosen.iter().find(|o| o.0 == c).map_or(0, |o| o.1);
     let areas = import.items.into_iter().map(|i| Paint { color: find(i.color), loops: i.loops }).collect();

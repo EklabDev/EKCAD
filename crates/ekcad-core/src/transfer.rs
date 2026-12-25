@@ -11,18 +11,21 @@ use crate::remesh::closest_on_triangle;
 use glam::Vec3;
 use rayon::prelude::*;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TransferReport {
     /// Vertices whose sculpting or paint was carried over.
     pub kept: usize,
     /// Vertices where the old sculpting no longer had a matching surface.
     pub lost: usize,
+    /// Up to a few hundred places on the new shape where it was lost.
+    pub spots: Vec<Vec3>,
 }
 
 struct Found {
     distance: f32,
     offset: Vec3,
     color: [u8; 4],
+    mask: f32,
     normal: Vec3,
 }
 
@@ -33,7 +36,7 @@ pub fn transfer(mut fresh: TriMesh, old: &SculptMesh, voxel: f32) -> (TriMesh, T
     let tree = Nearest::new(&old.rest);
     let look = |p: Vec3| -> Found {
         let v = tree.find(p).unwrap();
-        let mut best = Found { distance: f32::INFINITY, offset: Vec3::ZERO, color: [0; 4], normal: Vec3::Z };
+        let mut best = Found { distance: f32::INFINITY, offset: Vec3::ZERO, color: [0; 4], mask: 0.0, normal: Vec3::Z };
         for &t in old.tris_around(v) {
             let ids = old.tris[t as usize].map(|i| i as usize);
             let tri = ids.map(|i| old.rest[i]);
@@ -45,6 +48,7 @@ pub fn transfer(mut fresh: TriMesh, old: &SculptMesh, voxel: f32) -> (TriMesh, T
                     distance,
                     offset: (0..3).map(|k| (old.positions[ids[k]] - old.rest[ids[k]]) * w[k]).sum(),
                     color: old.colors[ids[k]],
+                    mask: (0..3).map(|k| old.mask[ids[k]] as f32 * w[k]).sum(),
                     normal: (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero(),
                 };
             }
@@ -71,7 +75,7 @@ pub fn transfer(mut fresh: TriMesh, old: &SculptMesh, voxel: f32) -> (TriMesh, T
     }
 
     let tolerance = (voxel * 3.0).max(old_box.size().length() * 0.02);
-    let results: Vec<(Vec3, [u8; 4], bool, bool)> = fresh
+    let results: Vec<(Vec3, [u8; 4], bool, bool, u8)> = fresh
         .positions
         .par_iter()
         .zip(&fresh.colors)
@@ -85,12 +89,17 @@ pub fn transfer(mut fresh: TriMesh, old: &SculptMesh, voxel: f32) -> (TriMesh, T
             let painted = is_painted(f.color);
             let worked = f.offset.length() > voxel * 0.25 || painted;
             let color = if painted && w > 0.5 { f.color } else { base };
-            (p + f.offset * w, color, worked && w > 0.5, worked && w <= 0.5)
+            (p + f.offset * w, color, worked && w > 0.5, worked && w <= 0.5, (f.mask * w).round() as u8)
         })
         .collect();
 
     let mut report = TransferReport::default();
-    for (i, (p, c, kept, lost)) in results.into_iter().enumerate() {
+    let lost: Vec<Vec3> = results.iter().zip(&fresh.positions).filter(|(r, _)| r.3).map(|(_, p)| *p).collect();
+    report.spots = lost.iter().step_by((lost.len() / 400).max(1)).copied().collect();
+    if old.has_mask() {
+        fresh.mask = results.iter().map(|r| r.4).collect();
+    }
+    for (i, (p, c, kept, lost, _)) in results.into_iter().enumerate() {
         fresh.positions[i] = p;
         fresh.colors[i] = c;
         report.kept += kept as usize;

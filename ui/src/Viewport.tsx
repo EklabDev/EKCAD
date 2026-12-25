@@ -5,6 +5,9 @@ import { type Command, send } from "./engine";
 export function Viewport() {
   const ref = useRef<HTMLDivElement>(null);
   const pressed = useRef(false);
+  // Where the right button went down. A click opens a menu, a drag turns the view.
+  const right = useRef<[number, number] | null>(null);
+  const button = useRef(0);
 
   useEffect(() => {
     const el = ref.current!;
@@ -38,21 +41,30 @@ export function Viewport() {
     const r = ref.current!.getBoundingClientRect();
     if (phase === "down") {
       pressed.current = true;
+      // Control-click is the right button of a Mac with only one.
+      button.current = e.button === 0 && e.ctrlKey ? 2 : e.button;
+      right.current = button.current === 2 && !e.shiftKey ? [e.clientX, e.clientY] : null;
       // Finish editing a size before touching the model.
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       ref.current!.setPointerCapture(e.pointerId);
     }
     if (phase === "up") pressed.current = false;
+    const from = right.current;
+    if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 4) right.current = null;
+    // Nothing turns until it is clear that this is a drag.
+    if (right.current && phase === "move") return;
     send({
       type: "pointer",
       phase: phase === "move" && !pressed.current ? "hover" : phase,
       x: e.clientX - r.left,
       y: e.clientY - r.top,
-      button: e.button === -1 ? 0 : e.button,
+      button: phase === "down" || phase === "up" ? button.current : 0,
       shift: e.shiftKey,
       alt: e.altKey,
       pressure: e.pointerType === "pen" ? e.pressure : 0.5,
     });
+    if (phase === "up" && right.current && e.type === "pointerup") send({ type: "menu", at: [e.clientX - r.left, e.clientY - r.top] });
+    if (phase === "up") right.current = null;
   };
 
   return (

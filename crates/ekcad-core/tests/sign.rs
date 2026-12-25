@@ -269,7 +269,7 @@ fn an_svg_becomes_a_sign() {
 
     let mut s = Sign::default();
     s.plate.kind = PlateKind::Outline;
-    let id = art(&mut s, Source::Import(imported(import, None)), 0.0, 0.0);
+    let id = art(&mut s, Source::Import(imported(import, None, &[])), 0.0, 0.0);
     let (layout, bodies, _) = build(&s, &HashMap::new()).unwrap();
     assert!(bodies[0].is_watertight());
     let color = |n: u32| layout.segments.iter().find(|x| x.spot == Spot(id, n, 0)).unwrap().color;
@@ -322,7 +322,7 @@ fn a_picture_is_traced_into_areas_that_fit() {
     // The soft edge is halfway at 59.5 dots.
     close(disc, std::f64::consts::PI * (59.5f64 * mm).powi(2), 4.0);
     let mut s = Sign::default();
-    art(&mut s, Source::Import(imported(all, None)), 0.0, 0.0);
+    art(&mut s, Source::Import(imported(all, None, &[])), 0.0, 0.0);
     volume(&s);
 }
 

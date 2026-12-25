@@ -3,105 +3,15 @@ use ekcad_core::design::BodyId;
 use ekcad_core::geom::{Combine, Cut};
 use ekcad_core::shape::Kind;
 use ekcad_view::camera::Camera;
-use ekcad_view::engine::{Command, Flag, Mode, Phase, State, What, start};
-use ekcad_view::gpu::Gpu;
+use ekcad_view::engine::{Command, Flag, Mode, Phase, State, What};
 use glam::{Vec2, Vec3};
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::path::Path;
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
-const SIZE: Vec2 = Vec2::new(1200.0, 800.0);
-
-struct App {
-    tx: Sender<Command>,
-    states: Receiver<State>,
-    last: State,
-    folder: PathBuf,
-}
-
-impl App {
-    fn new(folder: &Path) -> Self {
-        let (s, states) = channel();
-        let tx = start(Gpu::instance(), None, SIZE.as_uvec2(), folder.into(), move |st| drop(s.send(st.clone()))).unwrap();
-        Self { tx, states, last: State::default(), folder: folder.into() }
-    }
-    fn send(&self, c: Command) {
-        self.tx.send(c).unwrap();
-    }
-    fn until(&mut self, what: &str, ok: impl Fn(&State) -> bool) -> State {
-        while !ok(&self.last) {
-            self.last = self
-                .states
-                .recv_timeout(Duration::from_secs(20))
-                .unwrap_or_else(|_| panic!("never happened: {what}. Last state: {:#?}", self.last));
-        }
-        self.last.clone()
-    }
-    /// Waits until everything sent so far is done and shown.
-    fn settle(&mut self) -> State {
-        // A screenshot is answered in order, so earlier commands are finished.
-        self.shot("settle");
-        while let Ok(s) = self.states.try_recv() {
-            self.last = s;
-        }
-        self.until("settled", |s| s.busy.is_none())
-    }
-    fn act(&mut self, c: Command) -> State {
-        self.send(c);
-        self.settle()
-    }
-    fn point(&self, phase: Phase, at: Vec2, shift: bool) {
-        self.send(Command::Pointer { phase, x: at.x, y: at.y, button: 0, shift, alt: false, pressure: 0.5 });
-    }
-    fn drag(&mut self, from: Vec2, to: Vec2) -> State {
-        self.point(Phase::Hover, from, false);
-        self.point(Phase::Down, from, false);
-        for i in 1..=20 {
-            self.point(Phase::Move, from.lerp(to, i as f32 / 20.0), false);
-        }
-        self.point(Phase::Up, to, false);
-        self.settle()
-    }
-    fn click(&mut self, at: Vec2, shift: bool) -> State {
-        self.point(Phase::Hover, at, shift);
-        self.point(Phase::Down, at, shift);
-        self.point(Phase::Up, at, shift);
-        self.settle()
-    }
-    fn add(&mut self, kind: Kind, at: Option<Vec2>, color: u8) -> BodyId {
-        let s = self.act(Command::Add { what: What::Shape(kind), at: at.map(|p| p.into()), color });
-        assert_eq!(s.selection.len(), 1);
-        BodyId(s.selection[0].0, s.selection[0].1)
-    }
-    fn select(&mut self, ids: &[BodyId]) -> State {
-        self.act(Command::Select { ids: ids.to_vec(), extend: false })
-    }
-    fn set(&mut self, id: BodyId, field: &str, value: f64) -> State {
-        self.act(Command::SetShape { id, field: field.into(), value })
-    }
-    fn shot(&self, name: &str) -> Vec<u8> {
-        let dir = std::env::var("EKCAD_SHOTS").map(PathBuf::from).unwrap_or_else(|_| self.folder.clone());
-        let path = dir.join(format!("ekcad-{name}.png"));
-        let (reply, done) = channel();
-        self.send(Command::Screenshot { path: path.clone(), reply });
-        done.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
-        std::fs::read(path).unwrap()
-    }
-}
-
-/// Where a place in the scene appears with the starting camera.
-fn at(x: f32, y: f32, z: f32) -> Vec2 {
-    Camera::default().project(Vec3::new(x, y, z), SIZE).unwrap()
-}
-fn near(a: [f64; 3], b: [f64; 3], by: f64) {
-    assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= by), "{a:?} is not {b:?}");
-}
-fn position(s: &State) -> [f64; 3] {
-    s.details.as_ref().unwrap().position
-}
-fn size(s: &State) -> [f64; 3] {
-    s.details.as_ref().unwrap().size
-}
+#[path = "common/app.rs"]
+mod app;
+use app::*;
 
 #[test]
 fn drag_drop_move_resize_and_undo() {
@@ -544,6 +454,30 @@ fn commands_match_what_the_interface_sends() {
         r##"{"type":"sign","gesture":0,"action":{"do":"removeMount","id":1}}"##,
         r##"{"type":"sign","gesture":0,"action":{"do":"close"}}"##,
         r##"{"type":"draw","action":{"do":"import","path":"/a.svg"}}"##,
+        r#"{"type":"draw","action":{"do":"picture","path":"/a.png"}}"#,
+        r#"{"type":"draw","action":{"do":"setPicture","width":40}}"#,
+        r#"{"type":"draw","action":{"do":"setPicture","by":[1,2]}}"#,
+        r#"{"type":"draw","action":{"do":"calibrate","length":12.5}}"#,
+        r#"{"type":"draw","action":{"do":"removePicture"}}"#,
+        r#"{"type":"brushShape","falloff":"smooth","detail":true}"#,
+        r#"{"type":"brushShape","falloff":"flat","detail":false}"#,
+        r#"{"type":"mask","edit":"otherColors"}"#,
+        r#"{"type":"reduce","triangles":5000}"#,
+        r#"{"type":"pauseSculpt","step":1,"on":true}"#,
+        r#"{"type":"bringBack","step":1}"#,
+        r#"{"type":"byColor","depth":1.5}"#,
+        r#"{"type":"setDepth","step":1,"depth":2}"#,
+        r#"{"type":"filaments","filaments":[{"name":"Red","color":[255,0,0],"loaded":true}]}"#,
+        r#"{"type":"align","axis":0,"to":2}"#,
+        r#"{"type":"distribute","axis":1}"#,
+        r#"{"type":"section","section":{"axis":1,"at":null,"flip":false}}"#,
+        r#"{"type":"section","section":null}"#,
+        r#"{"type":"bring","path":"/a.stl"}"#,
+        r#"{"type":"setImport","step":1,"scale":25.4}"#,
+        r#"{"type":"output","output":{"quality":"fine","triangles":null,"bed":[256,256,256],"thin":0.8}}"#,
+        r#"{"type":"checkPrint","selected":true}"#,
+        r#"{"type":"mode","mode":"measure"}"#,
+        r#"{"type":"make","action":{"do":"begin","kind":"path","color":1}}"#,
     ] {
         serde_json::from_str::<Command>(c).unwrap_or_else(|e| panic!("{c}: {e}"));
     }
@@ -556,7 +490,7 @@ fn commands_match_what_the_interface_sends() {
     }
     for t in [
         "undo", "redo", "resetView", "fit", "new", "resetPlane", "selectAll", "delete", "duplicate", "ungroup", "drop",
-        "leaveSculpt", "speedTest", "dismissWarning", "copy", "cut", "paste",
+        "leaveSculpt", "speedTest", "dismissWarning", "copy", "cut", "paste", "clearMeasure", "stop",
     ] {
         serde_json::from_str::<Command>(&format!(r#"{{"type":"{t}"}}"#)).unwrap_or_else(|e| panic!("{t}: {e}"));
     }
@@ -582,7 +516,7 @@ macro_rules! make {
 }
 /// Where a place on the bed appears while looking at an empty sketch on it.
 fn on_bed(x: f32, y: f32) -> Vec2 {
-    let camera = Camera { target: Vec3::ZERO, distance: 132.0, yaw: -std::f32::consts::FRAC_PI_2, pitch: std::f32::consts::FRAC_PI_2 };
+    let camera = Camera { target: Vec3::ZERO, distance: 132.0, yaw: -std::f32::consts::FRAC_PI_2, pitch: std::f32::consts::FRAC_PI_2, ..Default::default() };
     camera.project(Vec3::new(x, y, 0.0), SIZE).unwrap()
 }
 fn no_problems(s: &State) {
@@ -661,7 +595,7 @@ fn a_bracket_drawn_with_the_pointer_and_changed_later() {
     app.shot("s6-on-face");
     app.act(draw!("do": "tool", "tool": "rectangle"));
     // The corners of the plate are there to snap to.
-    let camera = Camera { target: Vec3::new(15.0, 10.0, 4.0), distance: 132.0, yaw: -std::f32::consts::FRAC_PI_2, pitch: std::f32::consts::FRAC_PI_2 };
+    let camera = Camera { target: Vec3::new(15.0, 10.0, 4.0), distance: 132.0, yaw: -std::f32::consts::FRAC_PI_2, pitch: std::f32::consts::FRAC_PI_2, ..Default::default() };
     let top = |x: f32, y: f32| camera.project(Vec3::new(x, y, 4.0), SIZE).unwrap();
     app.click(top(0.2, 19.8), false);
     app.click(top(30.0, 16.0), false);
@@ -724,7 +658,7 @@ fn a_bracket_drawn_with_the_pointer_and_changed_later() {
     // An edge of the body can be picked, which copies it into the sketch.
     let undos = s.can_undo;
     app.act(Command::EditStep { step: s.steps[2].id });
-    let edge = Camera { target: Vec3::new(15.0, 10.0, 4.0), distance: 132.0, yaw: -std::f32::consts::FRAC_PI_2, pitch: std::f32::consts::FRAC_PI_2 };
+    let edge = Camera { target: Vec3::new(15.0, 10.0, 4.0), distance: 132.0, yaw: -std::f32::consts::FRAC_PI_2, pitch: std::f32::consts::FRAC_PI_2, ..Default::default() };
     let v = json(&app.click(edge.project(Vec3::new(9.0, 0.0, 4.0), SIZE).unwrap(), false));
     assert_eq!(v["sketch"]["picked"], 1);
     let v = json(&app.click(edge.project(Vec3::new(9.0, 7.0, 4.0), SIZE).unwrap(), false));
@@ -779,7 +713,7 @@ fn cutting_turning_and_following_with_the_pointer() {
     app.act(Command::Mode { mode: Mode::Sketch });
     app.click(at(0.0, 0.0, 20.0), false);
     app.act(draw!("do": "tool", "tool": "circle"));
-    let camera = Camera { target: Vec3::new(0.0, 0.0, 20.0), distance: 132.0, yaw: -std::f32::consts::FRAC_PI_2, pitch: std::f32::consts::FRAC_PI_2 };
+    let camera = Camera { target: Vec3::new(0.0, 0.0, 20.0), distance: 132.0, yaw: -std::f32::consts::FRAC_PI_2, pitch: std::f32::consts::FRAC_PI_2, ..Default::default() };
     let top = |x: f32, y: f32| camera.project(Vec3::new(x, y, 20.0), SIZE).unwrap();
     app.click(top(0.0, 0.0), false);
     app.act(draw!("do": "value", "text": "8"));
@@ -800,7 +734,7 @@ fn cutting_turning_and_following_with_the_pointer() {
     // A hidden tool body, turned around the axis of its own sketch.
     app.act(Command::StartSketch { on: "front".into() });
     app.act(draw!("do": "tool", "tool": "rectangle"));
-    let front = Camera { target: Vec3::ZERO, distance: 132.0, yaw: -std::f32::consts::FRAC_PI_2, pitch: 0.0 };
+    let front = Camera { target: Vec3::ZERO, distance: 132.0, yaw: -std::f32::consts::FRAC_PI_2, pitch: 0.0, ..Default::default() };
     let up = |x: f32, z: f32| front.project(Vec3::new(x, 0.0, z), SIZE).unwrap();
     app.click(up(5.0, 0.0), false);
     app.click(up(12.0, 10.0), false);

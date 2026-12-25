@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   type Catalog, type Drive, type Gear, gestureFor, type Joint, type Layer, type Link, mech, type MechState, type PartRef, type Ratio, ratios, type Template,
 } from "./engine";
@@ -126,20 +126,11 @@ function RatioFinder() {
 // ---- The right side ----
 
 export function MechPanel({ m, catalog }: { m: MechState; catalog: Catalog }) {
-  const { joints, links, gears } = m.mechanism;
-  const only = m.picked.length === 1 ? m.picked[0] : null;
-  const joint = only && "pin" in only ? joints.find((j) => j.id === only.pin) : undefined;
-  const link = only && "link" in only ? links.find((l) => l.id === only.link) : undefined;
-  const gear = only && "gear" in only ? gears.find((g) => g.id === only.gear) : undefined;
   return (
     <>
       <Report m={m} />
-      {joint && <JointFields key={joint.id} m={m} joint={joint} catalog={catalog} />}
-      {link && <LinkFields key={link.id} m={m} link={link} catalog={catalog} />}
-      {gear && <GearFields key={gear.id} m={m} gear={gear} catalog={catalog} />}
-      {m.picked.length > 1 && <Several m={m} catalog={catalog} />}
       <Motors m={m} />
-      {gears.length > 0 && <Gears m={m} />}
+      {m.mechanism.gears.length > 0 && <Gears m={m} />}
       <Planes m={m} />
       <Making m={m} catalog={catalog} />
       <Parts m={m} />
@@ -148,6 +139,19 @@ export function MechPanel({ m, catalog }: { m: MechState; catalog: Catalog }) {
       </section>
     </>
   );
+}
+
+/** What is picked: a pivot, a bar, a gear, or several. Null if nothing is. */
+export function mechPicked(m: MechState, catalog: Catalog): { title: string; panel: ReactNode } | null {
+  const { joints, links, gears } = m.mechanism;
+  const only = m.picked.length === 1 ? m.picked[0] : null;
+  const joint = only && "pin" in only ? joints.find((j) => j.id === only.pin) : undefined;
+  const link = only && "link" in only ? links.find((l) => l.id === only.link) : undefined;
+  const gear = only && "gear" in only ? gears.find((g) => g.id === only.gear) : undefined;
+  if (joint) return { title: "Selected pivot", panel: <JointFields key={joint.id} m={m} joint={joint} catalog={catalog} /> };
+  if (link) return { title: "Selected bar", panel: <LinkFields key={link.id} m={m} link={link} catalog={catalog} /> };
+  if (gear) return { title: "Selected gear", panel: <GearFields key={gear.id} m={m} gear={gear} catalog={catalog} /> };
+  return m.picked.length > 1 ? { title: `${m.picked.length} parts`, panel: <Several m={m} catalog={catalog} /> } : null;
 }
 
 const pick = (parts: PartRef[]) => mech({ do: "pick", parts, plane: null, extend: false });

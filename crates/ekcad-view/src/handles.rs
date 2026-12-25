@@ -152,9 +152,9 @@ pub fn box_lines(out: &mut Vec<GpuVertex>, b: &Aabb, m: &glam::DAffine3, color: 
 }
 
 /// The bed: a line every 10 mm, and the outline of a 256 mm printer.
-pub fn bed(out: &mut Vec<GpuVertex>) {
+pub fn bed(out: &mut Vec<GpuVertex>, size: [f32; 3]) {
     grid(out, &Placement::default(), 12, 10.0, [120, 128, 140, 190], [90, 96, 106, 90]);
-    let c = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| Vec3::new(x, y, 0.0) * 128.0);
+    let c = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| Vec3::new(x * size[0], y * size[1], 0.0) / 2.0);
     (0..4).for_each(|i| line(out, c[i], c[(i + 1) % 4], [120, 128, 140, 190]));
 }
 

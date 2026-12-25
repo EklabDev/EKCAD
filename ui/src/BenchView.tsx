@@ -1,11 +1,11 @@
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type End, type Gear, type Joint, type Link, mech, type MechState, newGesture, type Now, type PartRef, type Point, pose, type Track, tracks } from "./engine";
+import { type Color, type End, type Gear, type Joint, type Link, mech, type MechState, newGesture, type Now, type PartRef, type Point, pose, type Track, tracks } from "./engine";
 import { Icon } from "./fields";
 
 export type MechTool = "edit" | "move" | "bar" | "pivot" | "gear";
 type View = { x: number; y: number; mm: number };
 type Drag =
-  | { kind: "pan"; from: Point; view: View; part: boolean; moved: boolean }
+  | { kind: "pan"; from: Point; view: View; part: boolean; moved: boolean; right?: { part?: PartRef } }
   /** Moves pivots, which changes the shape of parts. */
   | { kind: "place"; joints: [number, Point][]; from: Point; gesture: number; moved: boolean; weld: number | null }
   /** Pulls at a part, which keeps its shape. The engine remembers where it was grabbed. */
@@ -63,7 +63,8 @@ function useNow(m: MechState): Now | null {
 }
 
 /** The mechanism as lines and circles, which can be drawn, reshaped and moved here. */
-export function BenchView({ m, tool, setTool, teeth, colors }: { m: MechState; tool: MechTool; setTool: (t: MechTool) => void; teeth: number; colors: [string, string][] }) {
+export function BenchView({ m, tool, setTool, teeth, colors, grid, onMenu }: { grid: number; onMenu: (x: number, y: number) => void; m: MechState; tool: MechTool; setTool: (t: MechTool) => void; teeth: number; colors: Color[] }) {
+  const step = grid || 0.01;
   const svg = useRef<SVGSVGElement>(null);
   const [size, setSize] = useState<Point>([400, 400]);
   const [view, setView] = useState<View>({ x: 0, y: 0, mm: 0.3 });
@@ -140,7 +141,7 @@ export function BenchView({ m, tool, setTool, teeth, colors }: { m: MechState; t
   function endAt(e: { clientX: number; clientY: number }): End {
     const key = document.elementFromPoint(e.clientX, e.clientY)?.closest<SVGElement>("[data-part]")?.dataset.part;
     const p = at(e);
-    const free: Point = [near(p[0], 0.5), near(p[1], 0.5)];
+    const free: Point = [near(p[0], step), near(p[1], step)];
     if (!key) return { at: free };
     const part = readPart(key);
     if ("pin" in part) return { joint: part.pin };
@@ -159,8 +160,9 @@ export function BenchView({ m, tool, setTool, teeth, colors }: { m: MechState; t
     const from = at(e);
     // What is drawn by hand stays where the pointer put it.
     if (e.button === 0 && (part || tool !== "edit")) follow.current = false;
-    const pan: Drag = { kind: "pan", from: [e.clientX, e.clientY], view, part: !!part || e.button !== 0, moved: false };
-    if (e.button !== 0) return setDrag(pan);
+    const other = e.button !== 0 || e.ctrlKey;
+    const pan: Drag = { kind: "pan", from: [e.clientX, e.clientY], view, part: !!part || other, moved: false, right: other && e.button !== 1 ? { part } : undefined };
+    if (other) return setDrag(pan);
     if (tool === "bar") {
       if (drag?.kind === "bar") {
         addBar(drag.start, endAt(e));
@@ -203,7 +205,7 @@ export function BenchView({ m, tool, setTool, teeth, colors }: { m: MechState; t
     if (!drag.moved && long(by) < 3 * px) return;
     if (!drag.moved) mech({ do: "grab" });
     const first = drag.joints[0][1];
-    const to: Point = [near(first[0] + by[0], 0.5), near(first[1] + by[1], 0.5)];
+    const to: Point = [near(first[0] + by[0], step), near(first[1] + by[1], step)];
     const shift = sub(to, first);
     // A single pivot can be dropped on another one to join them.
     const own = drag.joints.map((j) => j[0]);
@@ -223,6 +225,11 @@ export function BenchView({ m, tool, setTool, teeth, colors }: { m: MechState; t
       addBar(drag.start, endAt(e));
     }
     if (drag.kind === "pan" && !drag.moved && !drag.part) mech({ do: "pick", parts: [], plane: null, extend: false });
+    if (drag.kind === "pan" && !drag.moved && drag.right) {
+      const { part } = drag.right;
+      if (!part || !picked.has(partKey(part))) mech({ do: "pick", parts: part ? [part] : [], plane: null, extend: false });
+      onMenu(e.clientX, e.clientY);
+    }
     if (drag.kind === "pull") mech({ do: "release" });
     if (drag.kind === "place" && drag.moved) {
       if (drag.weld !== null) mech({ do: "weld", from: drag.joints[0][0], to: drag.weld });

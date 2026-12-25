@@ -323,7 +323,7 @@ fn extract(src: &TriMesh, grid: &Grid, samples: &[Sample]) -> TriMesh {
 
     struct Row {
         cells: Vec<(u32, u32)>,
-        verts: Vec<(Vec3, Rgba, Vec3)>,
+        verts: Vec<(Vec3, Rgba, Vec3, u8)>,
     }
     let rows: Vec<Row> = (0..ny - 1)
         .into_par_iter()
@@ -413,16 +413,19 @@ fn extract(src: &TriMesh, grid: &Grid, samples: &[Sample]) -> TriMesh {
         .collect();
 
     let mut mesh = TriMesh { tris: tris.concat(), ..Default::default() };
-    for (p, c, r) in rows.into_iter().flat_map(|r| r.verts) {
+    for (p, c, r, m) in rows.into_iter().flat_map(|r| r.verts) {
         mesh.positions.push(p);
         mesh.colors.push(c);
         mesh.rest.push(r);
+        if !src.mask.is_empty() {
+            mesh.mask.push(m);
+        }
     }
     mesh
 }
 
 /// Pulls a vertex onto the source surface and picks up its attributes.
-fn settle(src: &TriMesh, p: Vec3, near: &[Sample; 8], h: f32) -> (Vec3, Rgba, Vec3) {
+fn settle(src: &TriMesh, p: Vec3, near: &[Sample; 8], h: f32) -> (Vec3, Rgba, Vec3, u8) {
     let mut best = (f32::INFINITY, p, NONE, [1.0, 0.0, 0.0]);
     let mut last = NONE;
     for s in near.iter().filter(|s| s.tri != NONE) {
@@ -439,7 +442,7 @@ fn settle(src: &TriMesh, p: Vec3, near: &[Sample; 8], h: f32) -> (Vec3, Rgba, Ve
     }
     let (d2, q, tri, w) = best;
     if tri == NONE {
-        return (p, [200, 200, 200, 255], p);
+        return (p, [200, 200, 200, 255], p, 0);
     }
     let t = src.tris[tri as usize];
     let rest = (0..3).map(|k| src.rest[t[k] as usize] * w[k]).sum();
@@ -447,5 +450,6 @@ fn settle(src: &TriMesh, p: Vec3, near: &[Sample; 8], h: f32) -> (Vec3, Rgba, Ve
     let k = (0..3).max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap();
     // Farther than this means a buried surface, not the one being rebuilt.
     let at = if d2 <= (0.6 * h).powi(2) { q } else { p };
-    (at, src.colors[t[k] as usize], rest)
+    let mask = (0..3).map(|k| src.masked(t[k] as usize) as f32 * w[k]).sum::<f32>().round() as u8;
+    (at, src.colors[t[k] as usize], rest, mask)
 }

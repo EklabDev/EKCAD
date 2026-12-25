@@ -1,24 +1,25 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { useEffect, useRef, useState } from "react";
-import { type Command, draw, gestureFor, make, mech, send, sign as edit, type State, useCatalog, useEngine } from "./engine";
-import { clamp, Dialog, Slider, Swatches } from "./fields";
-import { Library, Objects, Properties, Timeline } from "./Panels";
-import { ChoosePlane, FeaturePanel, Overlay, SketchPanel, SketchTools, TOOL_KEYS } from "./Sketch";
-import { DRAWINGS, PICTURES, SignPanel, SignTools, wholeArt } from "./Sign";
-import { FlatView } from "./FlatView";
-import { BenchView, type MechTool } from "./BenchView";
-import { MechPanel, MechTools } from "./Mechanism";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { draw, make, type Row, send, type State, type Tool, useCatalog, useEngine } from "./engine";
+import { clamp, Dialog } from "./fields";
+import { importInto, importShapes } from "./files";
+import { ExportDialog, FilamentDialog, MeasureCard, Printer, PrintCheck, SectionCard, Units } from "./Finish";
+import { type Column, Columns } from "./Columns";
+import { type Item, Menu, type OpenMenu } from "./Menu";
+import { findRow, Library, Objects, Properties, Timeline } from "./Panels";
+import { openPlugin, PLUGINS, switchPlugin, usePluginsOff } from "./plugins";
+import { type Action, Search, Shortcuts, type Where } from "./Search";
+import { BRUSHES, type BrushState, COLORING, MASKING, MASKS, SculptPanel, SculptTools, type Symmetry } from "./Sculpt";
+import { hintKey, keyOf, length, output, ownKeys, pressed, pretty, spools, unit } from "./settings";
+import { ChoosePlane, DRAWING, EDITABLE, FeaturePanel, FEATURES, Overlay, Parameters, SketchPanel, SketchTools } from "./Sketch";
+import { ViewCube } from "./ViewCube";
 import { Viewport } from "./Viewport";
 
-const TOOLS = ["draw", "smooth", "grab", "inflate", "flatten", "pinch", "crease", "paint"];
-const DETAIL = [
-  { label: "Low", triangles: 100_000 },
-  { label: "Medium", triangles: 500_000 },
-  { label: "High", triangles: 1_000_000 },
-  { label: "Very high", triangles: 2_000_000 },
-];
 const GRIDS = [0, 0.1, 0.5, 1, 2, 5, 10];
+/** Parts of an inch. */
+const INCHES = [0, 32, 16, 8, 4, 2];
 const FILTERS = [{ name: "EKCAD design", extensions: ["ekcad"] }];
 const title = (path: string | null) => path?.split("/").pop()?.replace(/\.ekcad$/, "") ?? "Untitled";
 
@@ -29,28 +30,55 @@ export function App() {
   return state && catalog ? <Main state={state} catalog={catalog} /> : null;
 }
 
-type Ask = { kind: "unsaved"; then: () => void } | { kind: "part" } | null;
+type Ask = { kind: "unsaved"; then: () => void } | { kind: "part" | "plugins" | "settings" | "shortcuts" | "search" | "export" | "filaments" } | null;
 
-function Main({ state, catalog }: { state: State; catalog: NonNullable<ReturnType<typeof useCatalog>> }) {
-  const [brush, setBrush] = useState({ tool: "draw", radius: 6, strength: 0.5, color: 1 });
+function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<ReturnType<typeof useCatalog>> }) {
+  // The names and colors of the design's own filaments.
+  const spoolKey = JSON.stringify(state.filaments);
+  const catalog = useMemo(() => ({ ...fixed, colors: state.filaments.map((f): [string, string, boolean] => [f.name, `rgb(${f.color.join(" ")})`, f.loaded]) }), [fixed, spoolKey]);
+  const inches = unit.use() === "in";
+  ownKeys.use();
+  const [brush, setBrush] = useState<BrushState>({ tool: "draw", radius: 6, strength: 0.5, color: 1, falloff: "smooth", detail: false });
   const [symmetry, setSymmetry] = useState<Symmetry>({ mirror: [false, false, false], turns: 1, axis: 2, center: "middle" });
   const [detail, setDetail] = useState(500_000);
   const [color, setColor] = useState(0);
   const [ask, setAsk] = useState<Ask>(null);
   // Runs once the design has been saved.
   const afterSave = useRef<(() => void) | null>(null);
-  const [tool, setTool] = useState<MechTool>("edit");
-  const [teeth, setTeeth] = useState(20);
-  const { sculpting, busy, sketch, feature, sign, mechanism } = state;
-  const building = !sculpting && !sketch && !sign && !mechanism && state.mode !== "sketch";
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const { sculpting, busy, sketch, feature } = state;
+  const plugin = openPlugin(state);
+  const pluginsOff = usePluginsOff();
+  const building = !sculpting && !sketch && !plugin && state.mode !== "sketch";
   const name = title(state.path);
 
   useEffect(() => {
-    if (sculpting) send({ type: "brush", ...brush });
+    if (!sculpting) return;
+    const { falloff, detail, ...rest } = brush;
+    send({ type: "brush", ...rest });
+    send({ type: "brushShape", falloff, detail });
   }, [brush, sculpting]);
+  // A color taken from the surface is the one to paint with.
+  useEffect(() => {
+    if (sculpting && brush.tool === "pick") setBrush((b) => ({ ...b, color: state.paint }));
+  }, [state.paint]);
+  useEffect(() => {
+    send({ type: "output", output: output.get() });
+    const own = spools.get();
+    if (own && state.steps.length === 0 && !state.path) send({ type: "filaments", filaments: own });
+  }, []);
+  // The cut belongs to what is being built, not to drawings.
+  const closing = !!state.section && (!!plugin || !!sketch);
+  useEffect(() => {
+    if (closing) send({ type: "section", section: null });
+  }, [closing]);
   useEffect(() => {
     if (sculpting) send({ type: "sculptSymmetry", ...symmetry });
   }, [symmetry, sculpting]);
+  // A step of a plugin can always be opened, which switches its plugin on again.
+  useEffect(() => {
+    if (plugin && pluginsOff.includes(plugin.key)) switchPlugin(plugin.key, true);
+  }, [plugin?.key]);
   useEffect(() => void getCurrentWindow().setTitle(`${name}${state.unsaved ? " (edited)" : ""}`), [name, state.unsaved]);
   useEffect(() => {
     if (state.warning) afterSave.current = null;
@@ -73,122 +101,305 @@ function Main({ state, catalog }: { state: State; catalog: NonNullable<ReturnTyp
       const path = await open({ filters: FILTERS });
       if (path) send({ type: "open", path });
     });
-  async function exportAs(kind: "stl" | "3mf", inBambu: boolean) {
-    const path = await save({ defaultPath: `${name}.${kind}`, filters: [{ name: kind.toUpperCase(), extensions: [kind] }] });
-    if (path) send({ type: "export", path, open: inBambu, selected: false });
+  async function toBambu() {
+    const path = await save({ defaultPath: `${name}.3mf`, filters: [{ name: "3MF", extensions: ["3mf"] }] });
+    if (path) send({ type: "export", path, open: true, selected: false });
   }
 
-  async function importInto(what: "sketch" | "sign") {
-    const extensions = what === "sign" ? [...DRAWINGS, ...PICTURES] : DRAWINGS;
-    const path = await open({ filters: [{ name: "Drawings", extensions }] });
-    if (path) what === "sign" ? edit({ do: "import", path }) : draw({ do: "import", path });
+  /** Leaves whatever mode is open. */
+  const toBuild = () => {
+    if (sculpting) send({ type: "leaveSculpt" });
+    else if (sketch) make({ do: "finish" });
+    else if (plugin) plugin.close();
+    else if (!building) send({ type: "mode", mode: "select" });
+  };
+
+  /** What a right-click offers, here and now. */
+  const key = (id: string) => pretty(keyOf(id));
+  function menuItems(): { title?: string; items: Item[] } {
+    const done = (run: () => void): Item => ({ label: "Done", run });
+    if (sculpting)
+      return {
+        items: [
+          { label: "Undo", keys: key("undo"), off: !state.canUndo, run: () => send({ type: "undo" }) },
+          { label: "Redo", keys: key("redo"), off: !state.canRedo, run: () => send({ type: "redo" }) },
+          null,
+          done(() => send({ type: "leaveSculpt" })),
+        ],
+      };
+    if (sketch) {
+      const none = sketch.picked === 0;
+      return {
+        title: none ? undefined : sketch.picked === 1 ? "1 line or point" : `${sketch.picked} lines and points`,
+        items: [
+          { label: "Copy", keys: key("copy"), off: none, run: () => draw({ do: "copy" }) },
+          { label: "Cut", keys: key("cut"), off: none, run: () => draw({ do: "cut" }) },
+          { label: "Paste", keys: key("paste"), off: !sketch.canPaste, run: () => draw({ do: "paste" }) },
+          { label: "Delete", keys: "⌫", off: none, run: () => draw({ do: "delete" }) },
+          null,
+          { label: "Construction line", keys: key("draw.construction"), off: none, run: () => draw({ do: "construction" }) },
+          { label: "Look straight at it", run: () => draw({ do: "look" }) },
+          null,
+          { label: "Finish sketch", run: () => make({ do: "finish" }) },
+        ],
+      };
+    }
+    if (plugin) return plugin.menu(state);
+    if (feature)
+      return {
+        items: [
+          { label: "Finish", keys: "↩", off: !feature.ready || !!feature.problem, run: () => make({ do: "finish" }) },
+          { label: "Cancel", keys: "esc", run: () => make({ do: "cancel" }) },
+        ],
+      };
+    const ids = state.selection;
+    const paste: Item = { label: "Paste", keys: key("paste"), off: !state.canPaste, run: () => send({ type: "paste" }) };
+    const rows = ids.map((id) => findRow(state.bodies, id)).filter((r): r is Row => r !== undefined);
+    if (rows.length === 0) {
+      const hidden = state.bodies.filter((b) => b.hidden).map((b) => b.id);
+      return {
+        items: [
+          paste,
+          { label: "Select all", keys: key("selectAll"), off: state.bodies.length === 0, run: () => send({ type: "selectAll" }) },
+          { label: "Show hidden bodies", off: hidden.length === 0, run: () => send({ type: "setFlag", ids: hidden, flag: "hidden", on: false }) },
+          null,
+          { label: "New sketch", keys: key("sketch"), run: () => send({ type: "mode", mode: "sketch" }) },
+          state.customPlane
+            ? { label: "Work on the bed again", run: () => send({ type: "resetPlane" }) }
+            : { label: "Work on a face", keys: key("plane"), off: state.bodies.length === 0, run: () => send({ type: "mode", mode: "plane" }) },
+          null,
+          { label: "Fit", keys: key("fit"), run: () => send({ type: "fit" }) },
+          { label: "Home view", run: () => send({ type: "resetView" }) },
+        ],
+      };
+    }
+    const holes = rows.every((r) => r.hole);
+    const locked = rows.every((r) => r.locked);
+    const made = ids.length === 1 && state.details?.madeBy;
+    return {
+      title: rows.length === 1 ? rows[0].name : `${rows.length} bodies`,
+      items: [
+        { label: "Copy", keys: key("copy"), run: () => send({ type: "copy" }) },
+        { label: "Cut", keys: key("cut"), off: locked, run: () => send({ type: "cut" }) },
+        paste,
+        { label: "Duplicate", keys: key("duplicate"), run: () => send({ type: "duplicate" }) },
+        { label: "Delete", keys: "⌫", off: locked, run: () => send({ type: "delete" }) },
+        null,
+        ...(made ? [{ label: `Edit ${made}`, run: () => send({ type: "editStep", step: ids[0][0] }) }] : []),
+        ...(rows.length > 1 ? [{ label: "Group", keys: key("group"), run: () => send({ type: "combine", kind: "group" }) }] : []),
+        ...(state.details?.combine ? [{ label: "Ungroup", keys: key("ungroup"), run: () => send({ type: "ungroup" }) }] : []),
+        { label: holes ? "Make solid" : "Make a hole", run: () => send({ type: "setFlag", ids, flag: "hole", on: !holes }) },
+        { label: "Drop onto work plane", keys: key("drop"), off: locked, run: () => send({ type: "drop" }) },
+        null,
+        { label: "Hide", keys: key("hide"), run: () => send({ type: "setFlag", ids, flag: "hidden", on: true }) },
+        { label: locked ? "Unlock" : "Lock", run: () => send({ type: "setFlag", ids, flag: "locked", on: !locked }) },
+      ],
+    };
   }
+  const stepMenu = (x: number, y: number, id: number) => {
+    const at = state.steps.findIndex((s) => s.id === id);
+    const s = state.steps[at];
+    if (!s || sketch || feature || plugin || sculpting) return;
+    setMenu({
+      x,
+      y,
+      title: s.name,
+      items: [
+        ...(EDITABLE.includes(s.kind) ? [{ label: "Edit", run: () => send({ type: "editStep", step: id }) }] : []),
+        { label: s.suppressed ? "Turn on" : "Turn off", run: () => send({ type: "suppress", step: id, on: !s.suppressed }) },
+        { label: "Show the design up to here", run: () => send({ type: "rollback", at: at + 1 === state.steps.length ? null : at + 1 }) },
+        null,
+        { label: "Remove step", run: () => send({ type: "removeStep", step: id }) },
+      ],
+    });
+  };
+  // The view and the lists pick something first, so the menu opens with the state that has it.
+  const [wanted, setWanted] = useState<{ x: number; y: number } | null>(null);
+  const onMenu = (x: number, y: number) => setWanted({ x, y });
+  const clicks = useRef(state.menu?.count ?? 0);
+  useEffect(() => {
+    if (!state.menu || state.menu.count === clicks.current) return;
+    clicks.current = state.menu.count;
+    const r = document.querySelector("main")!.getBoundingClientRect();
+    setMenu({ x: r.left + state.menu.at[0], y: r.top + state.menu.at[1], items: [] });
+  }, [state.menu?.count]);
+  useEffect(() => {
+    if (!wanted) return;
+    // If it was picked already, no new state comes.
+    const timer = setTimeout(() => (setMenu({ ...wanted, items: [] }), setWanted(null)), 60);
+    return () => clearTimeout(timer);
+  }, [wanted]);
+
+  // With one of its own bodies selected, a mode opens that.
+  const ownStep = (kinds: string[]) => {
+    const own = new Set(state.selection.map(([step]) => step));
+    return (own.size === 1 && state.steps.find((s) => own.has(s.id) && kinds.includes(s.kind))?.id) || null;
+  };
+  const where: Where = sculpting ? "sculpt" : sketch ? "sketch" : plugin ? "plugin" : feature ? "feature" : "build";
+  const any: Where[] = ["build", "feature", "sketch", "sculpt", "plugin"];
+  const none = state.selection.length === 0;
+  const make1 = (kind: string) => make({ do: "begin", kind, color });
+  const actions: Action[] = [
+    { id: "search", name: "Find a command", group: "App", in: any, run: () => setAsk({ kind: "search" }) },
+    { id: "new", name: "New design", group: "File", in: any, typing: true, run: newDesign },
+    { id: "open", name: "Open a design", group: "File", in: any, typing: true, run: openDesign },
+    {
+      id: "save", name: "Save", group: "File", in: any, typing: true,
+      run: () => {
+        // Finish the field being edited, so its value is saved too.
+        (document.activeElement as HTMLElement | null)?.blur();
+        void saveDesign();
+      },
+    },
+    { id: "saveAs", name: "Save as", group: "File", in: any, typing: true, run: () => ((document.activeElement as HTMLElement | null)?.blur(), void saveDesign(true)) },
+    { id: "import", name: "Import a 3D shape", group: "File", words: "stl obj 3mf step mesh", in: any, run: () => void importShapes() },
+    { id: "export", name: "Export", group: "File", words: "stl 3mf glb step print check", in: any, run: () => setAsk({ kind: "export" }) },
+    { id: "bambu", name: "Open in Bambu Studio", group: "File", words: "print slice", in: any, run: () => void toBambu() },
+    { id: "undo", name: "Undo", group: "Edit", in: any, off: !state.canUndo, run: () => send({ type: "undo" }) },
+    { id: "redo", name: "Redo", group: "Edit", in: any, off: !state.canRedo, run: () => send({ type: "redo" }) },
+    { id: "stop", name: "Stop what is running", group: "App", in: any, off: !busy, run: () => send({ type: "stop" }) },
+    { id: "fit", name: "Fit everything in view", group: "View", words: "zoom", in: any, run: () => send({ type: "fit" }) },
+    { id: "home", name: "Home view", group: "View", words: "reset", in: any, run: () => send({ type: "resetView" }) },
+    { id: "perspective", name: state.perspective ? "View without perspective" : "View with perspective", group: "View", words: "orthographic", in: any, run: () => send({ type: "perspective", on: !state.perspective }) },
+    { id: "section", name: "Look inside", group: "View", words: "section cut", in: ["build", "feature", "sculpt"], run: () => send({ type: "section", section: state.section ? null : { axis: 1, at: null, flip: true } }) },
+    { id: "measure", name: "Measure", group: "View", words: "distance angle radius size", in: ["build"], run: () => send({ type: "mode", mode: state.mode === "measure" ? "select" : "measure" }) },
+    { id: "filaments", name: "Your filaments", group: "App", words: "colors palette spools", in: any, run: () => setAsk({ kind: "filaments" }) },
+    { id: "settings", name: "Settings", group: "App", words: "units inches printer bed", in: any, run: () => setAsk({ kind: "settings" }) },
+    { id: "shortcuts", name: "Shortcuts", group: "App", words: "keys keyboard", in: any, run: () => setAsk({ kind: "shortcuts" }) },
+    { id: "plugins", name: "Plugins", group: "App", words: "modes", in: any, run: () => setAsk({ kind: "plugins" }) },
+
+    { id: "copy", name: "Copy", group: "Edit", in: ["build", "sketch"], off: sketch ? sketch.picked === 0 : none, run: () => (sketch ? draw({ do: "copy" }) : send({ type: "copy" })) },
+    { id: "cut", name: "Cut", group: "Edit", in: ["build", "sketch"], off: sketch ? sketch.picked === 0 : none, run: () => (sketch ? draw({ do: "cut" }) : send({ type: "cut" })) },
+    { id: "paste", name: "Paste", group: "Edit", in: ["build", "sketch"], off: sketch ? !sketch.canPaste : !state.canPaste, run: () => (sketch ? draw({ do: "paste" }) : send({ type: "paste" })) },
+    { id: "selectAll", name: "Select all", group: "Edit", in: ["build"], run: () => send({ type: "selectAll" }) },
+    { id: "duplicate", name: "Duplicate", group: "Edit", in: ["build"], off: none, run: () => send({ type: "duplicate" }) },
+    { id: "group", name: "Group", group: "Combine", words: "union join", in: ["build"], off: state.selection.length < 2, run: () => send({ type: "combine", kind: "group" }) },
+    { id: "ungroup", name: "Ungroup", group: "Combine", in: ["build"], off: !state.details?.combine, run: () => send({ type: "ungroup" }) },
+    { id: "subtract", name: "Subtract", group: "Combine", words: "cut difference", in: ["build"], off: state.selection.length < 2, run: () => send({ type: "combine", kind: "subtract" }) },
+    { id: "intersect", name: "Intersect", group: "Combine", words: "overlap", in: ["build"], off: state.selection.length < 2, run: () => send({ type: "combine", kind: "intersect" }) },
+    { id: "drop", name: "Drop onto work plane", group: "Edit", in: ["build"], off: none, run: () => send({ type: "drop" }) },
+    { id: "hide", name: "Hide", group: "Edit", in: ["build"], off: none, run: () => send({ type: "setFlag", ids: state.selection, flag: "hidden", on: true }) },
+    { id: "byColor", name: "One body per color", group: "Color", words: "split", in: ["build"], off: state.selection.length !== 1, run: () => send({ type: "byColor", depth: 1.5 }) },
+    { id: "part", name: "Save as part", group: "Edit", words: "library", in: ["build"], off: none, run: () => setAsk({ kind: "part" }) },
+    { id: "plane", name: "Work on a face", group: "Work planes", in: ["build"], run: () => send({ type: "mode", mode: state.mode === "plane" ? "select" : "plane" }) },
+    { id: "bed", name: "Work on the bed again", group: "Work planes", in: ["build"], off: !state.customPlane, run: () => send({ type: "resetPlane" }) },
+    { id: "sketch", name: "New sketch", group: "Modes", words: "draw", in: ["build"], run: () => send({ type: "mode", mode: "sketch" }) },
+    { id: "sculpt", name: "Sculpt", group: "Modes", words: "brush clay paint", in: ["build"], off: state.selection.length !== 1, run: () => send({ type: "sculpt", triangles: detail }) },
+    ...PLUGINS.filter((p) => !pluginsOff.includes(p.key)).map((p): Action => ({ id: `mode.${p.key}`, name: p.name, group: "Modes", words: p.about.toLowerCase(), in: ["build"], run: () => p.open(ownStep(p.steps)) })),
+    ...catalog.shapes.map(([kind, name]): Action => ({ id: `shape.${kind}`, name: `Add ${name.toLowerCase()}`, group: "Shapes", in: ["build"], run: () => send({ type: "add", what: { shape: kind }, at: null, color }) })),
+    ...(["bevel", "worm"] as const).map((pair): Action => ({ id: `shape.${pair}`, name: `Add ${pair} gears`, group: "Shapes", in: ["build"], run: () => send({ type: "add", what: { pair }, at: null, color }) })),
+    ...Object.entries(FEATURES).map(([kind, [name, about]]): Action => ({ id: `feature.${kind}`, name, group: "Features", words: about.toLowerCase(), in: ["build"], run: () => make1(kind) })),
+
+    ...DRAWING.map(([tool, name]): Action => ({ id: `draw.${tool}`, name, group: "Drawing", in: ["sketch"], run: () => draw({ do: "tool", tool: tool as Tool }) })),
+    { id: "draw.construction", name: "Helper line", group: "Drawing", words: "construction", in: ["sketch"], off: !sketch || sketch.construction === null, run: () => draw({ do: "construction" }) },
+    { id: "draw.look", name: "Look straight at it", group: "View", in: ["sketch"], run: () => draw({ do: "look" }) },
+    { id: "draw.finish", name: "Finish sketch", group: "Modes", words: "done", in: ["sketch"], run: () => make({ do: "finish" }) },
+
+    ...[...BRUSHES, ...COLORING, ...MASKING].map(([tool, name, about]): Action => {
+      const group = BRUSHES.some((b) => b[0] === tool) ? "Shape brushes" : COLORING.some((b) => b[0] === tool) ? "Painting" : "Protecting";
+      const full = { paint: "Paint", paintFace: "Paint a whole face", paintColor: "Paint over a color", mask: "Protect", maskFace: "Protect a whole face" }[tool] ?? name;
+      return { id: `brush.${tool}`, name: full, group, words: about.toLowerCase(), in: ["sculpt"], run: () => setBrush((b) => ({ ...b, tool })) };
+    }),
+    ...MASKS.map(([edit, name, about]): Action => ({ id: `mask.${edit}`, name: `Protection: ${name.toLowerCase()}`, group: "Protecting", words: `mask ${about.toLowerCase()}`, in: ["sculpt"], run: () => send({ type: "mask", edit }) })),
+    { id: "smaller", name: "Smaller brush", group: "Shape brushes", in: ["sculpt"], run: () => setBrush((b) => ({ ...b, radius: clamp(b.radius / 1.15, 0.5, 60) })) },
+    { id: "larger", name: "Larger brush", group: "Shape brushes", in: ["sculpt"], run: () => setBrush((b) => ({ ...b, radius: clamp(b.radius * 1.15, 0.5, 60) })) },
+    { id: "remesh", name: "Remesh", group: "Triangles", words: "even detail", in: ["sculpt"], off: !!busy, run: () => send({ type: "remesh", triangles: detail }) },
+    { id: "leaveSculpt", name: "Done sculpting", group: "Modes", words: "finish", in: ["sculpt"], run: () => send({ type: "leaveSculpt" }) },
+  ];
 
   // The listener is set up once, so it reads the newest values from here.
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
+    if (ask || menu || e.ctrlKey || e.altKey) return;
+    const combo = pressed(e);
+    const action = combo && actions.find((a) => a.in.includes(where) && keyOf(a.id) === combo && (!typing || a.typing));
+    if (action) {
+      e.preventDefault();
+      if (!action.off) action.run();
+      return;
+    }
+    if (typing) return;
+    if (plugin) return plugin.keys((e.metaKey ? "cmd+" : "") + e.key.toLowerCase(), e, state);
+    if (e.metaKey) return;
+    // These always do the same.
     const key = e.key.toLowerCase();
-    if (ask) return;
-    if (e.metaKey) {
-      const run = (f: () => void) => (e.preventDefault(), f());
-      if (key === "s") run(() => {
-        // Finish the field being edited, so its value is saved too.
-        (document.activeElement as HTMLElement | null)?.blur();
-        void saveDesign(e.shiftKey);
-      });
-      else if (key === "o") run(openDesign);
-      else if (key === "n") run(newDesign);
-      else if (typing) return;
-      else if (key === "z") run(() => send({ type: e.shiftKey ? "redo" : "undo" }));
-      else if (sketch && (key === "c" || key === "x" || key === "v")) run(() => draw({ do: key === "c" ? "copy" : key === "x" ? "cut" : "paste" }));
-      else if (sign) {
-        const art = wholeArt(sign);
-        if (key === "a") run(() => edit({ do: "pickAll" }));
-        else if (key === "d" && art) run(() => edit({ do: "copyArt", art: art.id }));
-      } else if (sculpting || sketch || feature || mechanism) return;
-      else if (key === "c" || key === "x" || key === "v") run(() => send({ type: key === "c" ? "copy" : key === "x" ? "cut" : "paste" }));
-      else if (key === "a") run(() => send({ type: "selectAll" }));
-      else if (key === "d") run(() => send({ type: "duplicate" }));
-      else if (key === "g") run(() => send(e.shiftKey ? { type: "ungroup" } : { type: "combine", kind: "group" }));
-      return;
-    }
-    if (typing || e.ctrlKey || e.altKey) return;
-    if (key === "f") return send({ type: "fit" });
-    if (sculpting) {
-      if (key === "[" || key === "]") setBrush((b) => ({ ...b, radius: clamp(b.radius * (key === "]" ? 1.15 : 1 / 1.15), 0.5, 30) }));
-      else if (key === "escape") send({ type: "leaveSculpt" });
-      else if (TOOLS[Number(key) - 1]) setBrush((b) => ({ ...b, tool: TOOLS[Number(key) - 1] }));
-      return;
-    }
-    if (sketch) {
-      if (key === "escape") draw({ do: "escape" });
-      else if (key === "enter") draw({ do: "enter" });
-      else if (key === "backspace" || key === "delete") draw({ do: "delete" });
-      else if (key === "x") draw({ do: "construction" });
-      else if (TOOL_KEYS[key]) draw({ do: "tool", tool: TOOL_KEYS[key] });
-      return;
-    }
-    if (sign) {
-      const art = wholeArt(sign);
-      const by = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, 1], arrowdown: [0, -1] }[key];
-      if (key === "escape") sign.picked.length > 0 ? edit({ do: "pick", spots: [], extend: false }) : edit({ do: "close" });
-      else if ((key === "backspace" || key === "delete") && art) edit({ do: "removeArt", art: art.id });
-      else if (by && art) {
-        e.preventDefault();
-        const step = e.shiftKey ? 5 : 0.5;
-        edit({ do: "setArt", art: art.id, at: [art.at[0] + by[0] * step, art.at[1] + by[1] * step] }, gestureFor(`nudge ${art.id}`));
-      }
-      return;
-    }
-    if (mechanism) {
-      const tools: Record<string, MechTool> = { v: "edit", m: "move", b: "bar", p: "pivot", g: "gear" };
-      if (key === " ") {
-        // On a button, Space presses that button.
-        if (e.target instanceof HTMLButtonElement) return;
-        e.preventDefault();
-        mech({ do: "play", on: !mechanism.playing });
-      } else if (tools[key]) setTool(tools[key]);
-      else if (key === "escape") {
-        if (tool !== "edit") setTool("edit");
-        else if (mechanism.picked.length > 0 || mechanism.plane !== null) mech({ do: "pick", parts: [], plane: null, extend: false });
-        else mech({ do: "close" });
-      } else if ((key === "backspace" || key === "delete") && mechanism.picked.length > 0) mech({ do: "remove", parts: mechanism.picked });
-      else if ((key === "arrowleft" || key === "arrowright") && !(e.target instanceof HTMLInputElement) && !mechanism.playing) {
-        e.preventDefault();
-        mech({ do: "seek", time: mechanism.time + (key === "arrowleft" ? -1 : 1) * (mechanism.end / (e.shiftKey ? 24 : 120)) });
-      }
-      return;
-    }
-    if (feature) {
+    const remove = key === "backspace" || key === "delete";
+    if (sculpting) key === "escape" && send({ type: "leaveSculpt" });
+    else if (sketch) {
+      if (key === "escape" || key === "enter") draw({ do: key });
+      else if (remove) draw({ do: "delete" });
+    } else if (feature) {
       if (key === "escape") make({ do: "cancel" });
       else if (key === "enter" && feature.ready && !feature.problem) make({ do: "finish" });
-      return;
-    }
-    const simple: Record<string, Command> = {
-      backspace: { type: "delete" },
-      delete: { type: "delete" },
-      d: { type: "drop" },
-      w: { type: "mode", mode: "plane" },
-      s: { type: "mode", mode: "sketch" },
-      escape: state.mode === "select" ? { type: "select", ids: [], extend: false } : { type: "mode", mode: "select" },
-    };
-    if (simple[key]) send(simple[key]);
-    else if (key === "h" && state.selection.length > 0) send({ type: "setFlag", ids: state.selection, flag: "hidden", on: true });
+    } else if (remove) send({ type: "delete" });
+    else if (key === "escape") send(state.mode === "select" ? { type: "select", ids: [], extend: false } : { type: "mode", mode: "select" });
   };
   useEffect(() => {
-    const listen = (e: KeyboardEvent) => keys.current(e);
-    window.addEventListener("keydown", listen);
-    return () => window.removeEventListener("keydown", listen);
+    const press = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener("keydown", press);
+    // From the Edit menu of the Mac. In a field it means the typed text.
+    const stop = listen<"undo" | "redo">("edit", ({ payload }) => {
+      const at = document.activeElement;
+      if (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement) document.execCommand(payload);
+      else send({ type: payload });
+    });
+    return () => {
+      window.removeEventListener("keydown", press);
+      void stop.then((f) => f());
+    };
   }, []);
 
   const problems = state.steps.filter((s) => s.problem).length;
+  // From the deepest selection to what counts for everything.
+  const whole = (title: string, panel: ReactNode): Column => ({ key: `whole ${title}`, title, panel });
+  const nothing: Column = { key: "picked", title: "Nothing selected", panel: <section><p className="hint first">{plugin?.hint}</p></section> };
+  const pluginColumns = () => {
+    const list = plugin!.columns({ state, catalog, onMenu });
+    return (plugin!.beside && list.length === 1 ? [nothing, ...list] : list).map((c) => ({ ...c, key: `${plugin!.key} ${c.key}` }));
+  };
+  const columns: Column[] = sculpting
+    ? [
+        whole(
+          "Sculpting",
+          <SculptPanel state={state} detail={detail} setDetail={setDetail} />,
+        ),
+      ]
+    : sketch
+      ? [whole("Sketch", <SketchPanel state={state} sketch={sketch} color={color} />)]
+      : plugin
+        ? pluginColumns()
+            : feature
+              ? [whole("Feature", <FeaturePanel state={state} />)]
+              : [
+                ...(state.selection.length > 0
+                    ? [
+                        {
+                          key: "picked",
+                          title: state.selection.length === 1 ? "Selected body" : `${state.selection.length} bodies`,
+                          panel: <Properties state={state} catalog={catalog} color={color} setColor={setColor} onSculpt={() => send({ type: "sculpt", triangles: detail })} onSavePart={() => setAsk({ kind: "part" })} onFilaments={() => setAsk({ kind: "filaments" })} />,
+                        },
+                      ]
+                    : []),
+                whole(
+                  "Design",
+                  <>
+                    {state.check && <PrintCheck check={state.check} />}
+                    <Objects state={state} catalog={catalog} onMenu={onMenu} />
+                    {state.selection.length === 0 && (
+                      <Properties state={state} catalog={catalog} color={color} setColor={setColor} onSculpt={() => {}} onSavePart={() => {}} onFilaments={() => setAsk({ kind: "filaments" })} />
+                    )}
+                    <Parameters state={state} />
+                  </>,
+                ),
+              ];
   return (
     <div className="app">
       <header>
         <button onClick={newDesign}>New</button>
         <button onClick={openDesign}>Open</button>
         <button onClick={() => void saveDesign()}>Save</button>
+        <button title={`Add an STL, OBJ, 3MF or STEP file${hintKey("import")}`} onClick={() => void importShapes()}>Import</button>
         <span className="gap" />
         <button disabled={!state.canUndo} onClick={() => send({ type: "undo" })}>Undo</button>
         <button disabled={!state.canRedo} onClick={() => send({ type: "redo" })}>Redo</button>
@@ -196,41 +407,22 @@ function Main({ state, catalog }: { state: State; catalog: NonNullable<ReturnTyp
         <div className="modes" role="group" aria-label="Mode">
           <button
             aria-pressed={building}
-            onClick={() => {
-              if (sculpting) send({ type: "leaveSculpt" });
-              else if (sketch) make({ do: "finish" });
-              else if (sign) edit({ do: "close" });
-              else if (mechanism) mech({ do: "close" });
-              else if (!building) send({ type: "mode", mode: "select" });
-            }}
+            onClick={toBuild}
           >
             Build
           </button>
           <button
             aria-pressed={!!sketch || state.mode === "sketch"}
-            title="Draw a new sketch (S)"
+            title={`Draw a new sketch${hintKey("sketch")}`}
             onClick={() => !sketch && send({ type: "mode", mode: state.mode === "sketch" ? "select" : "sketch" })}
           >
             Sketch
           </button>
-          <button
-            aria-pressed={!!mechanism}
-            title="Linkages and gears that move"
-            onClick={() => {
-              if (mechanism) return;
-              setTool("edit");
-              mech({ do: "open", step: state.selection.length === 1 && state.details?.madeBy === "mechanism" ? state.selection[0][0] : null });
-            }}
-          >
-            Mechanism
-          </button>
-          <button
-            aria-pressed={!!sign}
-            title="Signs, name plates and badges with a height and color for each segment"
-            onClick={() => !sign && edit({ do: "open", step: state.selection.length === 1 && state.details?.madeBy === "sign" ? state.selection[0][0] : null })}
-          >
-            Sign
-          </button>
+          {PLUGINS.filter((p) => p === plugin || !pluginsOff.includes(p.key)).map((p) => (
+            <button key={p.key} aria-pressed={p === plugin} title={p.about} onClick={() => p !== plugin && p.open(ownStep(p.steps))}>
+              {p.name}
+            </button>
+          ))}
           <button
             aria-pressed={sculpting}
             disabled={!sculpting && (state.selection.length !== 1 || !!sketch || !!feature)}
@@ -240,104 +432,74 @@ function Main({ state, catalog }: { state: State; catalog: NonNullable<ReturnTyp
             Sculpt
           </button>
         </div>
-        <button title="Fit (F)" onClick={() => send({ type: "fit" })}>Fit</button>
+        <button className="icon" aria-label="Plugins" title="Plugins: switch modes on and off" onClick={() => setAsk({ kind: "plugins" })}>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h3.200a1.800 1.800 0 113.600 0H13v3.200a1.800 1.800 0 100 3.600V14H3z" /></svg>
+        </button>
+        <button className="icon" aria-label="Find a command" title={`Find a command${hintKey("search")}`} onClick={() => setAsk({ kind: "search" })}>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.500a4.500 4.500 0 100 9 4.500 4.500 0 000-9M10.500 10.500l3.500 3.500" /></svg>
+        </button>
+        <button className="icon" aria-label="Settings" title={`Settings${hintKey("settings")}`} onClick={() => setAsk({ kind: "settings" })}>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.500h6M12 4.500h2M10 2.500a2 2 0 100 4 2 2 0 000-4M2 11.500h2M8 11.500h6M6 9.500a2 2 0 100 4 2 2 0 000-4" /></svg>
+        </button>
+        <button title={`Fit${hintKey("fit")}`} onClick={() => send({ type: "fit" })}>Fit</button>
         <button onClick={() => send({ type: "resetView" })}>Reset view</button>
         <span className="space" />
-        <button onClick={() => exportAs("stl", false)}>Export STL</button>
-        <button onClick={() => exportAs("3mf", false)}>Export 3MF</button>
-        <button className="primary" onClick={() => exportAs("3mf", true)}>Open in Bambu Studio</button>
+        <button title={`STL, 3MF, GLB or STEP, with a check for printing${hintKey("export")}`} onClick={() => setAsk({ kind: "export" })}>Export</button>
+        <button className="primary" onClick={() => void toBambu()}>Open in Bambu Studio</button>
       </header>
 
       {sculpting ? (
-        <aside className="library" aria-label="Brushes">
-          <section>
-            <h2>Brush</h2>
-            <div className="actions">
-              {TOOLS.map((t, i) => (
-                <button key={t} aria-pressed={brush.tool === t} title={`Key ${i + 1}`} onClick={() => setBrush({ ...brush, tool: t })}>
-                  {t[0].toUpperCase() + t.slice(1)}
-                </button>
-              ))}
-            </div>
-            <Slider label="Size" unit="mm" min={0.5} max={30} step={0.5} value={brush.radius} onChange={(radius) => setBrush({ ...brush, radius })} />
-            {brush.tool === "paint" ? (
-              <Swatches label="Paint color" colors={catalog.colors} value={brush.color} onChange={(c) => setBrush({ ...brush, color: c })} />
-            ) : (
-              <Slider label="Strength" unit="%" min={0} max={100} step={1} value={Math.round(brush.strength * 100)} onChange={(s) => setBrush({ ...brush, strength: s / 100 })} />
-            )}
-            <p className="hint">Hold Shift to smooth, Option to push in. Drag empty space or right-drag to turn the view.</p>
-          </section>
-          <SculptSymmetry value={symmetry} planes={state.planes} onChange={setSymmetry} />
-        </aside>
+        <SculptTools state={state} catalog={catalog} brush={brush} set={(change) => setBrush((b) => ({ ...b, ...change }))} symmetry={symmetry} setSymmetry={setSymmetry} />
       ) : sketch ? (
         <SketchTools sketch={sketch} catalog={catalog} onImport={() => void importInto("sketch")} />
-      ) : sign ? (
-        <SignTools state={state} sign={sign} catalog={catalog} onImport={() => void importInto("sign")} />
-      ) : mechanism ? (
-        <MechTools m={mechanism} tool={tool} setTool={setTool} teeth={teeth} setTeeth={setTeeth} />
+      ) : plugin ? (
+        plugin.tools({ state, catalog, onMenu })
       ) : state.mode === "sketch" ? (
         <ChoosePlane state={state} />
       ) : (
         <Library state={state} catalog={catalog} color={color} />
       )}
 
-      <div className="view" data-split={!!sign || !!mechanism}>
-        {sign && <FlatView sign={sign} colors={catalog.colors} />}
-        {mechanism && <BenchView m={mechanism} tool={tool} setTool={setTool} teeth={teeth} colors={catalog.colors} />}
+      <div className="view" data-split={!!plugin?.beside}>
+        {plugin?.beside?.({ state, catalog, onMenu })}
         <Viewport />
         {sketch && <Overlay sketch={sketch} />}
-        {!sculpting && !sign && !mechanism && (
+        {plugin?.over?.({ state, catalog, onMenu })}
+        {!sketch && !plugin && state.mode !== "sketch" && (
           <div className="bar">
-            {building && !feature && <button aria-pressed={state.mode === "plane"} title="Work on a face (W)" onClick={() => send({ type: "mode", mode: state.mode === "plane" ? "select" : "plane" })}>
-              {state.mode === "plane" ? "Click a flat face" : "Work plane"}
-            </button>}
-            {building && !feature && state.customPlane && <button onClick={() => send({ type: "resetPlane" })}>Back to bed</button>}
-            <label>
-              Grid{" "}
-              <select value={state.grid} onChange={(e) => send({ type: "grid", step: Number(e.target.value) })}>
-                {GRIDS.map((g) => (
-                  <option key={g} value={g}>{g === 0 ? "Off" : `${g} mm`}</option>
-                ))}
-              </select>
-            </label>
+            {building && !feature && (
+              <>
+                <button aria-pressed={state.mode === "plane"} title={`Work on a face${hintKey("plane")}`} onClick={() => send({ type: "mode", mode: state.mode === "plane" ? "select" : "plane" })}>
+                  {state.mode === "plane" ? "Click a flat face" : "Work plane"}
+                </button>
+                {state.customPlane && <button onClick={() => send({ type: "resetPlane" })}>Back to bed</button>}
+                <button aria-pressed={state.mode === "measure"} title={`Distances, angles and sizes${hintKey("measure")}`} onClick={() => send({ type: "mode", mode: state.mode === "measure" ? "select" : "measure" })}>Measure</button>
+              </>
+            )}
+            <button aria-pressed={!!state.section} title={`Cut the view open${hintKey("section")}`} onClick={() => send({ type: "section", section: state.section ? null : { axis: 1, at: null, flip: true } })}>Look inside</button>
           </div>
+        )}
+        <div className="cards">
+          {state.measured && <MeasureCard measured={state.measured} />}
+          {state.section && !sketch && !plugin && <SectionCard key={state.section.axis} section={state.section} />}
+        </div>
+        <ViewCube perspective={state.perspective} />
+        {!sculpting && (
+          <label className="snap" title="Whatever is moved or drawn snaps to steps of this size">
+            Snap grid
+            <select value={state.grid} onChange={(e) => send({ type: "grid", step: Number(e.target.value) })}>
+              {(inches ? INCHES.map((n): [number, string] => [n && 25.4 / n, n ? `1/${n} in` : "Off"]) : GRIDS.map((g): [number, string] => [g, g ? `${g} mm` : "Off"])).map(([g, label]) => (
+                <option key={g} value={g}>{label}</option>
+              ))}
+              {!(inches ? INCHES.map((n) => n && 25.4 / n) : GRIDS).includes(state.grid) && <option value={state.grid}>{length(state.grid)}</option>}
+            </select>
+          </label>
         )}
       </div>
 
-      <aside className="side" aria-label="Properties">
-        {sculpting ? (
-          <section>
-            <h2>Detail</h2>
-            <Detail value={detail} onChange={setDetail} />
-            <button className="wide" disabled={!!busy} onClick={() => send({ type: "remesh", triangles: detail })}>Remesh</button>
-            <p className="hint">Remeshing evens out the triangles and joins parts that overlap.</p>
-            <button className="wide" disabled={!!busy} onClick={() => send({ type: "speedTest" })}>Run speed test</button>
-            <button className="primary wide" onClick={() => send({ type: "leaveSculpt" })}>Done sculpting</button>
-          </section>
-        ) : sketch ? (
-          <SketchPanel state={state} sketch={sketch} color={color} />
-        ) : sign ? (
-          <SignPanel sign={sign} catalog={catalog} />
-        ) : mechanism ? (
-          <MechPanel m={mechanism} catalog={catalog} />
-        ) : feature ? (
-          <FeaturePanel state={state} />
-        ) : (
-          <>
-            <Objects state={state} catalog={catalog} />
-            <Properties
-              state={state}
-              catalog={catalog}
-              color={color}
-              setColor={setColor}
-              onSculpt={() => send({ type: "sculpt", triangles: detail })}
-              onSavePart={() => setAsk({ kind: "part" })}
-            />
-          </>
-        )}
-      </aside>
+      <Columns list={columns} fixed={!!plugin?.beside} reserve={plugin ? (plugin.beside ? undefined : `${plugin.key} picked`) : sculpting || sketch ? undefined : "picked"} />
 
-      <Timeline state={state} />
+      <Timeline state={state} busy={!!sketch || !!feature || !!plugin} onMenu={stepMenu} />
 
       <footer role="status">
         {state.warning ? (
@@ -346,7 +508,10 @@ function Main({ state, catalog }: { state: State; catalog: NonNullable<ReturnTyp
             <button onClick={() => send({ type: "dismissWarning" })}>Dismiss</button>
           </>
         ) : busy ? (
-          <span className="busy">{busy}…</span>
+          <span className="busy">
+            {busy}… {state.progress !== null && `${Math.round(state.progress * 100)}% `}
+            <button title={key("stop")} onClick={() => send({ type: "stop" })}>Stop</button>
+          </span>
         ) : (
           <span>{state.notice ?? "Ready"}</span>
         )}
@@ -379,65 +544,74 @@ function Main({ state, catalog }: { state: State; catalog: NonNullable<ReturnTyp
         </Dialog>
       )}
       {ask?.kind === "part" && <PartDialog onClose={() => setAsk(null)} />}
+      {ask?.kind === "export" && <ExportDialog state={state} name={name} onClose={() => setAsk(null)} />}
+      {ask?.kind === "filaments" && <FilamentDialog filaments={state.filaments} onClose={() => setAsk(null)} />}
+      {ask?.kind === "search" && <Search actions={actions.filter((a) => a.in.includes(where))} onClose={() => setAsk(null)} />}
+      {ask?.kind === "shortcuts" && <Shortcuts actions={actions} onClose={() => setAsk(null)} />}
+      {ask?.kind === "settings" && (
+        <Dialog title="Settings" onClose={() => setAsk(null)}>
+          <h3>Units</h3>
+          <Units />
+          <h3>Printer</h3>
+          <Printer />
+          <div className="answers">
+            <button onClick={() => setAsk({ kind: "shortcuts" })}>Shortcuts</button>
+            <button onClick={() => setAsk({ kind: "filaments" })}>Filaments</button>
+            <button onClick={() => setAsk({ kind: "plugins" })}>Plugins</button>
+            <span className="space" />
+            <button className="primary" onClick={() => setAsk(null)}>Done</button>
+          </div>
+        </Dialog>
+      )}
+      {ask?.kind === "plugins" && <PluginDialog state={state} onClose={() => setAsk(null)} />}
+      {menu && <Menu {...menu} {...(menu.items.length > 0 ? {} : menuItems())} onClose={() => setMenu(null)} />}
     </div>
   );
 }
 
-type Symmetry = { mirror: [boolean, boolean, boolean]; turns: number; axis: number; center: string };
-const AXES = ["X", "Y", "Z"];
-const SIDES = ["left and right", "front and back", "top and bottom"];
+const CORE = [
+  ["Build", "Shapes, features, patterns and groups"],
+  ["Sketch", "Drawings that become solids"],
+  ["Sculpt", "Shaping a body with brushes"],
+];
 
-/** Repeats every brush touch on the other side, around an axis, or both. */
-function SculptSymmetry({ value, planes, onChange }: { value: Symmetry; planes: State["planes"]; onChange: (s: Symmetry) => void }) {
-  const gone = value.center.startsWith("plane:") && !planes.some((p) => `plane:${p.id}` === value.center);
-  useEffect(() => {
-    if (gone) onChange({ ...value, center: "middle" });
-  }, [gone]);
+/** Which modes there are. The three core ones always stay. */
+function PluginDialog({ state, onClose }: { state: State; onClose: () => void }) {
+  const off = usePluginsOff();
   return (
-    <section>
-      <h2>Symmetry</h2>
-      <p className="label">Mirror along</p>
-      <div className="triple" role="group" aria-label="Mirror along">
-        {AXES.map((a, i) => (
-          <button
-            key={a}
-            aria-pressed={value.mirror[i]}
-            title={`Sculpt ${SIDES[i]} at the same time`}
-            onClick={() => onChange({ ...value, mirror: value.mirror.map((m, k) => (k === i ? !m : m)) as Symmetry["mirror"] })}
-          >
-            {a}
-          </button>
+    <Dialog title="Plugins" onClose={onClose}>
+      <ul className="plugins">
+        {CORE.map(([name, about]) => (
+          <li key={name}>
+            <span>{name}<small>{about}</small></span>
+            <em>Always on</em>
+          </li>
         ))}
+        {PLUGINS.map((p) => {
+          const own = state.steps.filter((s) => p.steps.includes(s.kind)).length;
+          return (
+            <li key={p.key}>
+              <label>
+                <span>{p.name}<small>{p.about}{own > 0 && `. ${own === 1 ? "1 step" : `${own} steps`} in this design`}</small></span>
+                <input
+                  type="checkbox"
+                  checked={!off.includes(p.key)}
+                  onChange={(e) => {
+                    if (!e.target.checked && p.isOpen(state)) p.close();
+                    switchPlugin(p.key, e.target.checked);
+                  }}
+                />
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+      <p>A design keeps everything in it when a plugin is off. Editing a step of a plugin switches that plugin on again.</p>
+      <div className="answers">
+        <span className="space" />
+        <button className="primary" onClick={onClose}>Done</button>
       </div>
-      <Slider label="Repeat around" unit={value.turns === 1 ? "(off)" : "times"} min={1} max={32} step={1} value={value.turns} onChange={(turns) => onChange({ ...value, turns })} />
-      {value.turns > 1 && (
-        <div className="triple" role="group" aria-label="Turn around">
-          {AXES.map((a, i) => (
-            <button key={a} aria-pressed={value.axis === i} title={`Turn around ${a}`} onClick={() => onChange({ ...value, axis: i })}>{a}</button>
-          ))}
-        </div>
-      )}
-      <p className="label">Center</p>
-      <select
-        aria-label="Center of the symmetry"
-        value={value.center}
-        onChange={(e) => {
-          const center = e.target.value;
-          // A plane is usually chosen to mirror across it.
-          const none = value.turns === 1 && !value.mirror.some((m) => m);
-          onChange({ ...value, center, mirror: none && center.startsWith("plane:") ? [false, false, true] : value.mirror });
-        }}
-      >
-        <option value="middle">Middle of the body</option>
-        <option value="origin">Origin</option>
-        {planes.map((p) => (
-          <option key={p.id} value={`plane:${p.id}`}>{p.name}</option>
-        ))}
-      </select>
-      <p className="hint">
-        {value.center.startsWith("plane:") ? "Z mirrors across the plane itself, X and Y at right angles to it." : "Combine several at once. For a mirror at an angle, make a work plane first and choose it here."}
-      </p>
-    </section>
+    </Dialog>
   );
 }
 
@@ -463,15 +637,3 @@ function PartDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-function Detail({ value, onChange }: { value: number; onChange: (v: number) => void }) {
-  return (
-    <div className="actions">
-      {DETAIL.map((d) => (
-        <button key={d.label} aria-pressed={value === d.triangles} onClick={() => onChange(d.triangles)}>
-          {d.label}
-          <small>{d.triangles >= 1e6 ? `${d.triangles / 1e6} million` : `${d.triangles / 1e3} thousand`}</small>
-        </button>
-      ))}
-    </div>
-  );
-}

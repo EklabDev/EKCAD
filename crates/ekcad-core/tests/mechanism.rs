@@ -348,3 +348,27 @@ fn it_is_a_step_of_the_design() {
     std::fs::remove_file(&path).unwrap();
     assert!(matches!(&back.steps[0].op, Op::Mechanism { mechanism: m } if m.joints.len() == mechanism.joints.len()));
 }
+
+#[test]
+fn parts_are_copied_with_all_that_sits_on_them() {
+    use ekcad_core::mechanism::{DriveOn, GearKind, Mechanism};
+    let mut m = Mechanism::default();
+    let [a, b, c] = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0]].map(|p| m.add_joint(glam::DVec2::from(p), p == [0.0, 0.0]));
+    let bar = m.add_bar(vec![a, b]).unwrap();
+    m.add_bar(vec![b, c]).unwrap();
+    let gear = m.add_gear(a, 20, GearKind::Wheel, None);
+    m.add_drive(DriveOn::Turn(bar)).unwrap();
+    let before = m.clone();
+    let new = m.duplicate(&[], &[bar], &[], glam::DVec2::new(10.0, -10.0));
+    // The bar with its two pivots and its motor, but not the other bar or the gear.
+    assert_eq!((new.len(), m.joints.len(), m.links.len(), m.gears.len(), m.drives.len()), (2, 5, 4, 1, 2));
+    let made = m.links.last().unwrap();
+    assert!(made.joints.iter().all(|j| new.contains(j)) && made.plane == before.link(bar).unwrap().plane);
+    assert_eq!(m.joint(new[0]).unwrap().at, glam::DVec2::new(10.0, -10.0));
+    let names: std::collections::HashSet<_> = m.joints.iter().map(|j| &j.name).collect();
+    assert_eq!(names.len(), 5, "each pivot has its own name");
+    // A gear brings its pivot.
+    let new = m.duplicate(&[], &[], &[gear], glam::DVec2::ZERO);
+    assert_eq!((new.len(), m.gears.len()), (1, 2));
+    assert!(m.duplicate(&[], &[], &[], glam::DVec2::ZERO).is_empty());
+}

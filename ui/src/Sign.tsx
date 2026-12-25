@@ -4,8 +4,6 @@ import {
 } from "./engine";
 import { Check, Icon, NumberField, Slider, Swatches, TextField } from "./fields";
 
-export const DRAWINGS = ["svg", "svgz", "dxf"];
-export const PICTURES = ["png", "jpg", "jpeg"];
 const SHAPES: [BasicKind, string][] = [["rectangle", "Rectangle"], ["ellipse", "Ellipse"], ["polygon", "Polygon"], ["star", "Star"], ["heart", "Heart"]];
 const MOUNTS: [MountKind, string, string, string][] = [
   ["screw", "Screw hole", "Screw", "Head"],
@@ -246,25 +244,67 @@ function ArtFields({ art, state, catalog }: { art: Art; state: State; catalog: C
 }
 
 /** Heights, colors, the plate and print settings. */
+type Segment = SignState["segments"][number];
+const isPlate = (s: Segment) => s.spot[0] === 0 && s.spot[1] === 0 && s.spot[2] === 0;
+
+/** The segments that are picked. Null if none are. */
+export function signPicked(sign: SignState, catalog: Catalog): { title: string; panel: ReactNode } | null {
+  const picked = sign.picked.map((s) => sign.segments.find((x) => x.spot.every((v, i) => v === s[i]))).filter((s) => s !== undefined);
+  if (picked.length === 0 || sign.step === null) return null;
+  const title = picked.length > 1 ? `${picked.length} segments` : isPlate(picked[0]) ? "Plate" : "1 segment";
+  return { title, panel: <SegmentFields key={sign.picked.join("|")} sign={sign} picked={picked} catalog={catalog} /> };
+}
+
+function SegmentFields({ sign, picked, catalog }: { sign: SignState; picked: Segment[]; catalog: Catalog }) {
+  const { plate, levels, layer } = sign.sign;
+  const main = picked[picked.length - 1];
+  const onPlate = isPlate(main);
+  const thickness = onPlate && picked.length === 1;
+  const mixed = picked.some((s) => Math.abs(s.raise - main.raise) > 1e-6);
+  const height = (h: SignHeight, live = false) => edit({ do: "height", height: h }, live ? gestureFor("height") : 0);
+  const now = thickness ? plate.thickness : main.raise;
+  const art = sign.sign.art.find((a) => a.id === main.spot[0]);
+  const edge: Edge = main.look.edge ?? (art ? (art.look.edge ?? "square") : onPlate ? plate.edge : main.spot[1] === 1 ? plate.borderEdge : "square");
+  return (
+    <section>
+      <div className="stepper">
+        <NumberField label={thickness ? "Thickness" : mixed ? "Height (mixed)" : "Height"} value={now} onChange={(mm) => height({ mm })} />
+        <button aria-label="One layer lower" title="One layer lower" onClick={() => height({ mm: Number((now - layer).toFixed(3)) }, true)}>−</button>
+        <button aria-label="One layer higher" title="One layer higher" onClick={() => height({ mm: Number((now + layer).toFixed(3)) }, true)}>+</button>
+      </div>
+      {!thickness && (
+        <div className="chips">
+          {levels.map((l) => (
+            <button key={l.id} aria-pressed={picked.every((s) => { const h = s.look.height ?? sign.sign.art.find((a) => a.id === s.spot[0])?.look.height; return typeof h === "object" && h !== null && "level" in h && h.level === l.id; })} onClick={() => height({ level: l.id })}>{l.name}</button>
+          ))}
+          <button onClick={() => height("through")}>Cut through</button>
+        </div>
+      )}
+      <p className="label">Color</p>
+      <Swatches label="Color" colors={catalog.colors} value={picked.every((s) => s.color === main.color) ? main.color : null} onChange={(color) => edit({ do: "color", color })} />
+      <EdgeField label="Top edge" value={edge} onChange={(e) => edit({ do: "edge", edge: e })} />
+      <p className="label">Select also</p>
+      <div className="chips">
+        <button onClick={() => edit({ do: "pickColor", color: main.color })}>Same color</button>
+        <button onClick={() => edit({ do: "pickHeight" })}>Same height</button>
+        {main.spot[0] > 0 && <button onClick={() => edit({ do: "pickArt", art: main.spot[0] })}>Whole artwork</button>}
+      </div>
+      {!thickness && <p className="hint">Measured from the top of the plate. A minus goes into it.</p>}
+    </section>
+  );
+}
+
 export function SignPanel({ sign, catalog }: { sign: SignState; catalog: Catalog }) {
   const { plate, levels, layer, snap, line, bands, inlay } = sign.sign;
   const done = <button className="primary wide first" onClick={() => edit({ do: "close" })}>Done</button>;
   if (sign.step === null) return <section>{done}</section>;
-  const find = (s: SignState["picked"][number]) => sign.segments.find((x) => x.spot.every((v, i) => v === s[i]));
-  const picked = sign.picked.map(find).filter((s) => s !== undefined);
-  const main = picked[picked.length - 1];
-  const onPlate = !!main && main.spot[0] === 0 && main.spot[1] === 0 && main.spot[2] === 0;
-  const thickness = onPlate && picked.length === 1;
-  const mixed = picked.some((s) => Math.abs(s.raise - main.raise) > 1e-6);
-  const height = (h: SignHeight, live = false) => edit({ do: "height", height: h }, live ? gestureFor("height") : 0);
-  const now = thickness ? plate.thickness : main ? main.raise : 0;
+  const main = sign.picked.length > 0 ? sign.segments.find((x) => x.spot.every((v, i) => v === sign.picked[sign.picked.length - 1][i])) : undefined;
+  const thickness = !!main && sign.picked.length === 1 && main.spot[0] === 0 && main.spot[1] === 0 && main.spot[2] === 0;
   const setPlate = (change: Partial<Plate>) => edit({ do: "plate", plate: { ...plate, ...change } });
   const settings = (change: Partial<SignState["sign"]>) => edit({ do: "settings", layer, snap, line, bands, inlay, ...change });
   const colors = catalog.colors
     .map(([name, css], i) => ({ name, css, i, own: sign.segments.filter((s) => s.color === i && !(s.spot[0] === 0 && s.spot[1] === 0)) }))
     .filter((c) => c.own.length > 0);
-  const art = main && sign.sign.art.find((a) => a.id === main.spot[0]);
-  const edge: Edge = !main ? "square" : (main.look.edge ?? (art ? (art.look.edge ?? "square") : onPlate ? plate.edge : main.spot[1] === 1 ? plate.borderEdge : "square"));
   return (
     <>
       <section>{done}</section>
@@ -277,38 +317,6 @@ export function SignPanel({ sign, catalog }: { sign: SignState; catalog: Catalog
           </ul>
         </section>
       )}
-      <section key={sign.picked.join("|")}>
-        <h2>{!main ? "Nothing selected" : thickness ? "Plate" : picked.length === 1 ? "1 segment" : `${picked.length} segments`}</h2>
-        {!main ? (
-          <p className="hint">Click a segment. Hold Shift for more, drag a box around several, or double-click for the whole artwork.</p>
-        ) : (
-          <>
-            <div className="stepper">
-              <NumberField label={thickness ? "Thickness" : mixed ? "Height (mixed)" : "Height"} value={now} onChange={(mm) => height({ mm })} />
-              <button aria-label="One layer lower" title="One layer lower" onClick={() => height({ mm: Number((now - layer).toFixed(3)) }, true)}>−</button>
-              <button aria-label="One layer higher" title="One layer higher" onClick={() => height({ mm: Number((now + layer).toFixed(3)) }, true)}>+</button>
-            </div>
-            {!thickness && (
-              <div className="chips">
-                {levels.map((l) => (
-                  <button key={l.id} aria-pressed={picked.every((s) => { const h = s.look.height ?? sign.sign.art.find((a) => a.id === s.spot[0])?.look.height; return typeof h === "object" && h !== null && "level" in h && h.level === l.id; })} onClick={() => height({ level: l.id })}>{l.name}</button>
-                ))}
-                <button onClick={() => height("through")}>Cut through</button>
-              </div>
-            )}
-            <p className="label">Color</p>
-            <Swatches label="Color" colors={catalog.colors} value={picked.every((s) => s.color === main.color) ? main.color : null} onChange={(color) => edit({ do: "color", color })} />
-            <EdgeField label="Top edge" value={edge} onChange={(e) => edit({ do: "edge", edge: e })} />
-            <p className="label">Select also</p>
-            <div className="chips">
-              <button onClick={() => edit({ do: "pickColor", color: main.color })}>Same color</button>
-              <button onClick={() => edit({ do: "pickHeight" })}>Same height</button>
-              {main.spot[0] > 0 && <button onClick={() => edit({ do: "pickArt", art: main.spot[0] })}>Whole artwork</button>}
-            </div>
-            {!thickness && <p className="hint">Measured from the top of the plate. A minus goes into it.</p>}
-          </>
-        )}
-      </section>
       {colors.length > 0 && (
         <section>
           <h2>Height by color</h2>

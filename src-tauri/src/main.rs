@@ -8,6 +8,7 @@ use ekcad_core::mechanism::Ratio;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 use std::sync::{Arc, Mutex, OnceLock};
+use tauri::menu::{Menu, MenuItem};
 use tauri::{Emitter, Manager};
 
 #[derive(Default, Clone)]
@@ -46,6 +47,12 @@ fn pose(engine: tauri::State<Engine>) -> Now {
     engine.latest.lock().unwrap().bench.now()
 }
 
+/// Where the view looks from: yaw and pitch.
+#[tauri::command]
+fn look(engine: tauri::State<Engine>) -> [f32; 2] {
+    engine.latest.lock().unwrap().look.get()
+}
+
 /// The ways that marked pivots take.
 #[tauri::command]
 fn tracks(engine: tauri::State<Engine>) -> Vec<Track> {
@@ -81,11 +88,31 @@ fn keep_work(engine: &Engine) {
     }
 }
 
+/// The usual menus of a Mac app, but Undo and Redo go to the design.
+fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    for item in menu.items()? {
+        let Some(edit) = item.as_submenu().filter(|m| m.text().is_ok_and(|t| t == "Edit")) else { continue };
+        // The first two are the ones for text fields.
+        edit.remove_at(0)?;
+        edit.remove_at(0)?;
+        edit.insert(&MenuItem::with_id(app, "undo", "Undo", true, Some("Cmd+Z"))?, 0)?;
+        edit.insert(&MenuItem::with_id(app, "redo", "Redo", true, Some("Shift+Cmd+Z"))?, 1)?;
+    }
+    Ok(menu)
+}
+
 fn main() {
     tauri::Builder::default()
+        .menu(menu)
+        .on_menu_event(|app, event| {
+            if ["undo", "redo"].contains(&event.id().as_ref()) {
+                let _ = app.emit("edit", event.id().as_ref());
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![send, state, outlines, pose, tracks, ratios, catalog, show_parts])
+        .invoke_handler(tauri::generate_handler![send, state, outlines, pose, look, tracks, ratios, catalog, show_parts])
         .setup(|app| {
             let window = app.get_webview_window("main").expect("the main window is in tauri.conf.json");
             let engine = app.state::<Engine>().inner().clone();

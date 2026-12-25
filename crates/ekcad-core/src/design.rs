@@ -1,6 +1,8 @@
 //! The design: an ordered timeline of steps. Each step makes one or two bodies,
 //! possibly from bodies made earlier. Everything else is worked out from this.
 
+use crate::bring::Format;
+use crate::color::Filament;
 use crate::feature::{Finish, Form, Join};
 use crate::formula::{Names, check_name, rename};
 use crate::geom::{Combine, Cut, EdgeRef, FaceRef, Placement};
@@ -8,8 +10,9 @@ use crate::mesh::SculptMesh;
 use crate::shape::Shape;
 use crate::mechanism::Mechanism;
 use crate::pairs::Pair;
+use crate::track::Track;
 use crate::sign::{Sign, Source};
-use crate::sketch::Sketch;
+use crate::sketch::{Id, Sketch};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -34,6 +37,9 @@ pub enum Op {
         revision: u64,
         /// Fingerprint of the original the sculpting was made on.
         source: u64,
+        /// Do not remesh when the original changes.
+        #[serde(default)]
+        paused: bool,
     },
     /// A flat drawing. It makes no body, so it has no outs.
     Sketch { name: String, hidden: bool, on: On, sketch: Sketch },
@@ -61,6 +67,14 @@ pub enum Op {
     Mechanism { mechanism: Mechanism },
     /// Two gears on shafts that are not parallel.
     Pair { pair: Pair },
+    /// Track for toys and models, with its supports.
+    Track { track: Track },
+    /// Shapes from a file, which is kept with the design.
+    Import { name: String, format: Format, scale: f64, stamp: u64 },
+    /// A sculpt as it was once, on its own.
+    Kept { stamp: u64 },
+    /// One body for every colour. Painted areas become as thick as `depth`.
+    ByColor { input: BodyId, depth: f64, colors: Vec<u8> },
 }
 
 /// A plane made from another one: turned around a line first, then moved
@@ -100,17 +114,19 @@ pub enum Copies {
     Circle { on: On, x: String, y: String, edge: Option<Side>, count: String, angle: String },
     /// Copies in rows along the plane's x and y.
     Row { on: On, count: String, gap: String, count2: String, gap2: String },
+    /// Copies along lines of a sketch, evenly spread. `turn` makes them follow its bends.
+    Path { on: On, sketch: Option<StepId>, curves: Vec<Id>, count: String, turn: bool },
 }
 
 impl Copies {
     pub fn on(&self) -> &On {
         match self {
-            Copies::Mirror { on, .. } | Copies::Circle { on, .. } | Copies::Row { on, .. } => on,
+            Copies::Mirror { on, .. } | Copies::Circle { on, .. } | Copies::Row { on, .. } | Copies::Path { on, .. } => on,
         }
     }
     pub fn on_mut(&mut self) -> &mut On {
         match self {
-            Copies::Mirror { on, .. } | Copies::Circle { on, .. } | Copies::Row { on, .. } => on,
+            Copies::Mirror { on, .. } | Copies::Circle { on, .. } | Copies::Row { on, .. } | Copies::Path { on, .. } => on,
         }
     }
     fn formulas_mut(&mut self) -> Vec<&mut String> {
@@ -118,6 +134,7 @@ impl Copies {
             Copies::Mirror { offset, .. } => vec![offset],
             Copies::Circle { x, y, count, angle, .. } => vec![x, y, count, angle],
             Copies::Row { count, gap, count2, gap2, .. } => vec![count, gap, count2, gap2],
+            Copies::Path { count, .. } => vec![count],
         }
     }
     fn formulas(&self) -> Vec<&String> {
@@ -125,6 +142,7 @@ impl Copies {
             Copies::Mirror { offset, .. } => vec![offset],
             Copies::Circle { x, y, count, angle, .. } => vec![x, y, count, angle],
             Copies::Row { count, gap, count2, gap2, .. } => vec![count, gap, count2, gap2],
+            Copies::Path { count, .. } => vec![count],
         }
     }
     /// How many bodies there are in the end, given the values of the formulas.
@@ -138,6 +156,7 @@ impl Copies {
         let n = match self {
             Copies::Mirror { .. } => 2,
             Copies::Circle { .. } => whole(v[2], 2.0)?,
+            Copies::Path { .. } => whole(v[0], 2.0)?,
             Copies::Row { .. } => whole(v[0], 1.0)? * whole(v[2], 1.0)?,
         };
         if n > MOST_COPIES { Err(format!("That is more than {MOST_COPIES} copies.")) } else { Ok(n) }
@@ -188,6 +207,7 @@ impl Op {
             Op::Combine { inputs, .. } => (inputs.iter_mut().collect(), vec![]),
             Op::Split { input, .. }
             | Op::Sculpt { input, .. }
+            | Op::ByColor { input, .. }
             | Op::Edges { input, .. }
             | Op::Shell { input, .. }
             | Op::Stretch { input, .. } => (vec![input], vec![]),
@@ -196,6 +216,7 @@ impl Op {
                 let edge = if let Hinge::Edge(s) = &mut plane.hinge { Some(&mut s.body) } else { None };
                 (body.into_iter().chain(edge).collect(), step.into_iter().collect())
             }
+            Op::Copies { input, how: Copies::Path { sketch, .. }, .. } => (vec![input], sketch.iter_mut().collect()),
             Op::Copies { input, how, .. } => {
                 let (on, edge) = match how {
                     Copies::Circle { on, edge, .. } => (on, edge.as_mut().map(|s| &mut s.body)),
@@ -210,7 +231,8 @@ impl Op {
                 bodies.extend(body);
                 (bodies, step.into_iter().collect())
             }
-            Op::Mechanism { .. } | Op::Pair { .. } => (vec![], vec![]),
+            Op::Mechanism { .. } | Op::Pair { .. } | Op::Import { .. } | Op::Kept { .. } => (vec![], vec![]),
+            Op::Track { track } => (vec![], [&mut track.profile, &mut track.tab].into_iter().flatten().collect()),
             Op::Sign { sign } => (vec![], sign.art.iter_mut().filter_map(|a| a.source.sketch()).collect()),
             Op::Feature { form, target, .. } => {
                 let (profiles, path) = match form {
@@ -275,6 +297,14 @@ impl Op {
     }
 }
 
+/// Tells one file or sculpt from another.
+pub fn stamp(bytes: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
 /// Settings of one body a step makes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -315,6 +345,20 @@ pub struct Step {
     /// Sculpting is large, so it is saved beside the design instead of in it.
     #[serde(skip)]
     pub layer: Option<Layer>,
+    /// The sculpt from before the original last changed.
+    #[serde(skip)]
+    pub before: Option<Layer>,
+    /// The file that was imported.
+    #[serde(skip)]
+    pub file: Option<FileBytes>,
+}
+
+#[derive(Clone)]
+pub struct FileBytes(pub Arc<Vec<u8>>);
+impl std::fmt::Debug for FileBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "File({} bytes)", self.0.len())
+    }
 }
 
 #[derive(Clone)]
@@ -329,9 +373,9 @@ impl Step {
     /// Bodies this step uses up.
     pub fn inputs(&self) -> Vec<BodyId> {
         match &self.op {
-            Op::Shape { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } => vec![],
+            Op::Shape { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Kept { .. } => vec![],
             Op::Combine { inputs, .. } => inputs.clone(),
-            Op::Split { input, .. } | Op::Sculpt { input, .. } => vec![*input],
+            Op::Split { input, .. } | Op::Sculpt { input, .. } | Op::ByColor { input, .. } => vec![*input],
             op => op.passes().into_iter().collect(),
         }
     }
@@ -359,6 +403,9 @@ pub struct Design {
     /// Named numbers that formulas can use.
     #[serde(default)]
     pub parameters: Names,
+    /// What the numbers of the palette stand for. Empty means the usual colours.
+    #[serde(default)]
+    pub filaments: Vec<Filament>,
 }
 
 impl Design {
@@ -381,7 +428,7 @@ impl Design {
     /// Adds a step at the end of the active part of the timeline.
     pub fn add(&mut self, op: Op, outs: Vec<Out>) -> StepId {
         self.next += 1;
-        let step = Step { id: self.next, suppressed: false, op, outs, layer: None };
+        let step = Step { id: self.next, suppressed: false, op, outs, layer: None, before: None, file: None };
         match &mut self.rollback {
             Some(at) if *at < self.steps.len() => {
                 self.steps.insert(*at, step);
@@ -467,7 +514,16 @@ impl Design {
                     // What was added can stand on its own.
                     (*join, *target) = (Join::New, None);
                 }
-                Op::Shape { .. } | Op::Sign { .. } | Op::Mechanism { .. } => {}
+                Op::Track { track } => {
+                    // It goes on with an ordinary shape.
+                    if track.profile == Some(id) {
+                        track.profile = None;
+                    }
+                    if track.tab == Some(id) {
+                        track.tab = None;
+                    }
+                }
+                Op::Shape { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Import { .. } | Op::Kept { .. } => {}
                 _ => {
                     if s.inputs().iter().any(|i| i.0 == id) {
                         orphans.push(step);
@@ -537,10 +593,20 @@ impl Design {
                 s.outs.resize_with(if sign.inlay.is_some() { 2 } else { 1 }, Out::default);
                 continue;
             }
-            if let Op::Mechanism { mechanism } = &mut s.op {
-                let (new, free) = mechanism.fit_slots();
+            let slots = match &mut s.op {
+                Op::Mechanism { mechanism } => {
+                    let (new, free) = mechanism.fit_slots();
+                    Some((new, free, mechanism.slots.len()))
+                }
+                Op::Track { track } => {
+                    let (new, free) = track.fit_slots();
+                    Some((new, free, track.slots.len()))
+                }
+                _ => None,
+            };
+            if let Some((new, free, count)) = slots {
                 let place = s.outs.iter().find(|o| !o.removed).or(s.outs.first()).map_or(Placement::default(), |o| o.place);
-                s.outs.resize_with(mechanism.slots.len(), Out::default);
+                s.outs.resize_with(count, Out::default);
                 new.into_iter().for_each(|i| s.outs[i] = Out { place, ..Default::default() });
                 free.into_iter().for_each(|i| s.outs[i] = Out { place, removed: true, ..Default::default() });
                 continue;
@@ -581,7 +647,7 @@ impl Design {
     /// Like `extract`, but only fit to be put back into this same design.
     pub fn extract_part(&self, bodies: &[BodyId]) -> Self {
         self.take(bodies, |s| {
-            let sketches = if let Op::Feature { .. } | Op::Sign { .. } = s.op { s.needs() } else { HashSet::new() };
+            let sketches = if let Op::Feature { .. } | Op::Sign { .. } | Op::Copies { how: Copies::Path { .. }, .. } = s.op { s.needs() } else { HashSet::new() };
             s.inputs().iter().map(|b| b.0).chain(sketches).collect()
         })
     }
@@ -631,7 +697,7 @@ impl Design {
                 o.removed |= !bodies.contains(&id) && !used;
             }
         }
-        Self { next: self.next, steps, rollback: None, parameters: self.parameters.clone() }
+        Self { next: self.next, steps, rollback: None, parameters: self.parameters.clone(), filaments: self.filaments.clone() }
     }
 
     /// Adds all of another design, returning its finished bodies.
@@ -666,6 +732,8 @@ impl Design {
             let id = self.add(op, s.outs.clone());
             let new = self.step_mut(id).unwrap();
             new.layer = s.layer.clone();
+            new.before = s.before.clone();
+            new.file = s.file.clone();
             new.suppressed = s.suppressed;
             ids.insert(s.id, id);
         }

@@ -1,18 +1,35 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import type { Color } from "./engine";
+import { show as digits, unit } from "./settings";
 
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const show = (v: number) => String(Number(v.toFixed(3)));
+
+/** Lengths are kept in millimetres, and shown in what was chosen. */
+function useShown(own: string) {
+  const inches = unit.use() === "in" && own === "mm";
+  return { k: inches ? 25.4 : 1, name: inches ? "in" : own, places: inches ? 4 : 3 };
+}
+const MM: Record<string, number> = { mm: 1, cm: 10, m: 1000, in: 25.4, '"': 25.4 };
 
 /** A number that is applied on Return, or on leaving the field. */
 export function NumberField(p: { label: string; unit?: string; value: number; onChange: (v: number) => void }) {
+  const own = p.unit ?? "mm";
+  const { k, name, places } = useShown(own);
+  const show = (v: number) => digits(v / k, places);
   const [typed, setTyped] = useState(show(p.value));
   const dirty = useRef(false);
   const reset = useRef(false);
   useEffect(() => {
     if (!dirty.current) setTyped(show(p.value));
-  }, [p.value]);
+  }, [p.value, k]);
+  function read() {
+    // A length may come with a unit of its own, such as 1.5in.
+    const parts = own === "mm" ? typed.trim().match(/^(.*?)\s*(mm|cm|m|in|")$/) : null;
+    const text = (parts ? parts[1] : typed).trim();
+    return text === "" || reset.current ? NaN : Number(text) * (parts ? MM[parts[2]] : k);
+  }
   function apply() {
-    const value = typed.trim() === "" || reset.current ? NaN : Number(typed);
+    const value = read();
     reset.current = false;
     if (dirty.current && Number.isFinite(value) && show(value) !== show(p.value)) p.onChange(value);
     else setTyped(show(p.value));
@@ -48,7 +65,7 @@ export function NumberField(p: { label: string; unit?: string; value: number; on
           }
         }}
       />
-      <span className="unit">{p.unit ?? "mm"}</span>
+      <span className="unit">{name}</span>
     </label>
   );
 }
@@ -71,22 +88,23 @@ export function TextField(p: { label: string; value: string; multiline?: boolean
 }
 
 export function Slider(p: { label: string; unit: string; min: number; max: number; step: number; value: number; onChange: (v: number) => void }) {
+  const { k, name } = useShown(p.unit);
   return (
     <label className="slider">
       <span>{p.label}</span>
       <output>
-        {Number(p.value.toFixed(1))} {p.unit}
+        {digits(p.value / k, k === 1 ? 1 : 3)} {name}
       </output>
       <input type="range" min={p.min} max={p.max} step={p.step} value={p.value} onChange={(e) => p.onChange(Number(e.target.value))} />
     </label>
   );
 }
 
-export function Swatches(p: { label: string; colors: [string, string][]; value: number | null; onChange: (i: number) => void }) {
+export function Swatches(p: { label: string; colors: Color[]; value: number | null; onChange: (i: number) => void }) {
   return (
     <div className="swatches" role="group" aria-label={p.label}>
-      {p.colors.map(([name, css], i) => (
-        <button key={name} aria-label={name} title={name} aria-pressed={p.value === i} style={{ background: css }} onClick={() => p.onChange(i)} />
+      {p.colors.map(([name, css, loaded], i) => (loaded === false && i !== p.value) || (
+        <button key={i} aria-label={name} title={name} aria-pressed={p.value === i} style={{ background: css }} onClick={() => p.onChange(i)} />
       ))}
     </div>
   );
@@ -102,15 +120,16 @@ export function Check(p: { label: string; on: boolean; onChange: (on: boolean) =
 }
 
 /** A question that must be answered before going on. */
-export function Dialog(p: { title: string; children: ReactNode; onClose: () => void }) {
+export function Dialog(p: { title: string; wide?: boolean; children: ReactNode; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     ref.current!.showModal();
     // The browser would focus the first button, which can be the one that discards work.
-    ref.current!.querySelector<HTMLElement>("input, .primary")?.focus();
+    const first = (what: string) => ref.current!.querySelector<HTMLElement>(what);
+    (first("form input") ?? first(".primary"))?.focus();
   }, []);
   return (
-    <dialog ref={ref} aria-label={p.title} onCancel={p.onClose}>
+    <dialog ref={ref} className={p.wide ? "wide" : undefined} aria-label={p.title} onCancel={p.onClose}>
       <h2>{p.title}</h2>
       {p.children}
     </dialog>
@@ -118,6 +137,11 @@ export function Dialog(p: { title: string; children: ReactNode; onClose: () => v
 }
 
 const ICONS: Record<string, string> = {
+  thread: "M8 3h8v18H8zM6.500 7.500l11-3M6.500 11.500l11-3M6.500 15.500l11-3M6.500 19.500l11-3",
+  screwHole: "M3 5h4l3 4v11M21 5h-4l-3 4v11M10 20h4M7 5h10",
+  path: "M3 19C6 8 14 18 20 5M2 14h4v4H2zM10 10h4v4h-4zM18 3h4v4h-4z",
+  colors: "M4 5h7v14H4zM13 5h7v14h-7zM4 12h7M13 9h7",
+  kept: "M5 5h14v14H5zM9 12h6M12 9v6",
   box: "M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8",
   cylinder: "M5 6c0-3 14-3 14 0v12c0 3-14 3-14 0zM5 6c0 3 14 3 14 0",
   sphere: "M12 4a8 8 0 100 16 8 8 0 000-16M4 12c0 4 16 4 16 0",
@@ -194,6 +218,35 @@ const ICONS: Record<string, string> = {
   rackPinion: "M12 4a6 6 0 100 12 6 6 0 000-12M12 10v.01M3 18h18v3H3z",
   planetary: "M12 3a9 9 0 100 18 9 9 0 000-18M12 9.500a2.500 2.500 0 100 5 2.500 2.500 0 000-5M12 3.500a3 3 0 100 6M6 13a3 3 0 103 5M18 13a3 3 0 11-3 5",
   train: "M7 6a5 5 0 100 10 5 5 0 000-10M17 9a5 5 0 100 10 5 5 0 000-10M7 11v.01M17 14v.01",
+  track: "M7 21L10 3M17 21L14 3M6 17h12M7.500 12h9M8.500 7h7",
+  "track-straight": "M9 3v18M15 3v18",
+  "track-left": "M16 21C16 11 12 7 4 7M10 21c0-5-2-8-6-8",
+  "track-right": "M8 21C8 11 12 7 20 7M14 21c0-5 2-8 6-8",
+  "track-forkLeft": "M10 21V3M16 21V3M10 17c0-5-2-7-7-7",
+  "track-forkRight": "M8 21V3M14 21V3M14 17c0-5 2-7 7-7",
+  "track-y": "M12 21v-6C12 9 9 6 4 4M12 15c0-6 3-9 8-11",
+  "track-threeWay": "M12 21V3M12 17c0-6-3-9-8-11M12 17c0-6 3-9 8-11",
+  "track-siding": "M8 21V3M8 18c0-6 8-6 8-12V3",
+  "track-fan": "M12 21V3M12 19c0-7-7-6-7-13V3M12 19c0-7 7-6 7-13V3",
+  "track-crossover": "M6 21V3M18 21V3M6 19C6 11 18 13 18 5",
+  "track-scissors": "M6 21V3M18 21V3M6 19C6 11 18 13 18 5M18 19C18 11 6 13 6 5",
+  "track-crossCurves": "M12 21V3M3 12h18M12 20c0-5-3-8-8-8M12 4c0 5 3 8 8 8",
+  "track-triangle": "M12 3c0 8-3 12-9 15M12 3c0 8 3 12 9 15M3 18c6-3 12-3 18 0",
+  "track-delta": "M3 6h18M12 21V13M3 6c6 0 9 4 9 10M21 6c-6 0-9 4-9 10",
+  "track-turningLoop": "M12 21v-4c0-4-7-4-7-9a7 5 0 0114 0c0 5-7 5-7 9",
+  "track-shift": "M7 21v-3C7 11 17 13 17 6V3",
+  "track-turntable": "M12 5a7 7 0 100 14 7 7 0 000-14M12 2v20M4 4l3 3M20 4l-3 3",
+  "track-byHand": "M6 20C6 12 9 8 17 5M4 18h4v4H4zM15 3h4v4h-4zM13 15h7M16.500 11.500v7",
+  "track-crossing": "M9 3v18M15 3v18M3 9h18M3 15h18",
+  "track-bridge": "M2 17c5 0 5-8 10-8s5 8 10 8M9 21v-7M15 21v-7",
+  "track-slope": "M3 18C10 18 13 7 21 7M9 21v-4M16 21V10",
+  "track-station": "M3 18h18M5 18v-5h14v5M8 13V6h8v7M6 6h12",
+  "track-buffer": "M3 16h13M17 7v11M20 7v11M17 10h3",
+  "track-loop": "M2 19h8c10-2 9-15 2-15s-8 13 2 15h8",
+  "track-corkscrew": "M2 16c4 0 3-8 6-8s2 8 5 8 2-8 5-8 2 4 4 4",
+  "track-helix": "M5 7c0-4 14-4 14 0S5 11 5 13s14 0 14 2-14 5-14 2M5 7c0 3 14 3 14 0",
+  "track-path": "M3 18C5 8 10 6 12 12s6 4 9-6M2 17h2v2H2zM11 11h2v2h-2zM20 5h2v2h-2z",
+  "track-closedPath": "M6 7c5-5 14-2 14 5s-8 9-13 6S2 11 6 7M5 6h2v2H5zM19 11h2v2h-2zM8 17h2v2H8z",
   play: "M8 5l11 7-11 7z",
   pause: "M8 5v14M16 5v14",
   import: "M12 3v11M8 10l4 4 4-4M4 15v5h16v-5",

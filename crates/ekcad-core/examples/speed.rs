@@ -22,7 +22,7 @@ fn main() {
         let mut m = SculptMesh::new(again);
         println!("  build patches ({:4})      {:8.1} ms", m.patches.len(), ms(t));
         for (radius, tool) in [(3.0, Tool::Draw), (8.0, Tool::Draw), (8.0, Tool::Smooth), (15.0, Tool::Draw)] {
-            let brush = Brush { tool, radius, strength: 0.5, invert: false, color: [0; 4] };
+            let brush = Brush { tool, radius, strength: 0.5, ..Default::default() };
             let (mut times, mut bytes) = (Vec::new(), 0);
             m.take_dirty();
             m.begin_stroke();

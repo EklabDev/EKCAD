@@ -1133,6 +1133,24 @@ impl Mechanism {
     }
 
     /// Adds all of another mechanism, moved by `by`.
+    /// Copies parts with all that sits on them, a little to the side. Returns the new pivots.
+    pub fn duplicate(&mut self, joints: &[u32], links: &[u32], gears: &[u32], by: DVec2) -> Vec<u32> {
+        let mut new = self.clone();
+        let whole: HashSet<u32> = links.iter().copied().chain(self.gears.iter().filter(|g| gears.contains(&g.id)).map(|g| g.link)).collect();
+        new.links.retain(|l| whole.contains(&l.id));
+        let on: HashSet<u32> = joints.iter().copied().chain(new.links.iter().flat_map(|l| l.joints.clone())).collect();
+        new.joints.retain(|j| on.contains(&j.id));
+        new.joints.iter_mut().filter(|j| matches!(j.rail, Some(Rail::Between(a, b)) if !on.contains(&a) || !on.contains(&b))).for_each(|j| j.rail = None);
+        new.gears.retain(|g| whole.contains(&g.link));
+        let left: HashSet<u32> = new.gears.iter().map(|g| g.id).collect();
+        new.meshes.retain(|m| left.contains(&m.0) && left.contains(&m.1));
+        new.drives.retain(|d| match d.on {
+            DriveOn::Turn(l) => whole.contains(&l),
+            DriveOn::Slide(j) => on.contains(&j),
+        });
+        if new.joints.is_empty() { vec![] } else { self.insert(&new, by) }
+    }
+
     pub fn insert(&mut self, other: &Mechanism, by: DVec2) -> Vec<u32> {
         let shift = self.next;
         let names: HashSet<String> = self.joints.iter().map(|j| j.name.clone()).chain(self.links.iter().map(|l| l.name.clone())).chain(self.gears.iter().map(|g| g.name.clone())).collect();

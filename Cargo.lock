@@ -894,7 +894,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "ekcad"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "ekcad-core",
  "ekcad-view",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "ekcad-core"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "cadrum",
@@ -919,6 +919,7 @@ dependencies = [
  "image",
  "manifold3d",
  "rayon",
+ "roxmltree",
  "rustybuzz",
  "serde",
  "serde_json",
@@ -930,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "ekcad-view"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "ekcad-core",

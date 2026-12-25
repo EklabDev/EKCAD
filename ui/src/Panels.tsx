@@ -1,8 +1,11 @@
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { type BodyId, type Catalog, type Cut, type Row, same, send, showParts, type State, type StepRow, type What } from "./engine";
 import { clamp, Icon, NumberField, Swatches, TextField } from "./fields";
+import { Amounts, ImportInfo, LineUp } from "./Finish";
 import { PairPanel } from "./Pair";
-import { EDITABLE, FeatureButtons, Parameters } from "./Sketch";
+import { ColorDepth, SculptInfo } from "./Sculpt";
+import { hintKey, sizes } from "./settings";
+import { EDITABLE, FeatureButtons } from "./Sketch";
 
 type Props = { state: State; catalog: Catalog };
 
@@ -44,7 +47,7 @@ export function Library({ state, catalog, color }: Props & { color: number }) {
       </section>
       <section>
         <h2>Mirror and patterns</h2>
-        <FeatureButtons kinds={["mirror", "circular", "row"]} color={color} />
+        <FeatureButtons kinds={["mirror", "circular", "row", "path"]} color={color} />
       </section>
       <section>
         <h2>Work planes</h2>
@@ -107,17 +110,19 @@ function Tile({ what, icon, name, color }: { what: What; icon: string; name: str
   );
 }
 
-export function Objects({ state, catalog }: Props) {
+type OnMenu = (x: number, y: number) => void;
+
+export function Objects({ state, catalog, onMenu }: Props & { onMenu: OnMenu }) {
   return (
     <section className="objects">
       <h2>
         Objects
-        {state.bodies.length > 1 && <button title="Command-A" onClick={() => send({ type: "selectAll" })}>Select all</button>}
+        {state.bodies.length > 1 && <button title={`Select all${hintKey("selectAll")}`} onClick={() => send({ type: "selectAll" })}>Select all</button>}
       </h2>
       {state.bodies.length === 0 && state.sketches.length === 0 && state.planes.length === 0 && <p className="hint">Nothing here yet. Drag a shape into the view.</p>}
       <ul>
         {state.bodies.map((b) => (
-          <Body key={b.id.join()} row={b} state={state} catalog={catalog} />
+          <Body key={b.id.join()} row={b} state={state} catalog={catalog} onMenu={onMenu} />
         ))}
         {state.sketches.map((s) => (
           <SketchItem key={s.id} sketch={s} />
@@ -185,14 +190,24 @@ function Eye({ hidden, onClick }: { hidden: boolean; onClick: () => void }) {
   );
 }
 
-function Body({ row, state, catalog }: { row: Row } & Props) {
+function Body({ row, state, catalog, onMenu }: { row: Row; onMenu: OnMenu } & Props) {
   const [open, setOpen] = useState(false);
   const [naming, setNaming] = useState(false);
   const selected = state.selection.some((s) => same(s, row.id));
   const flag = (name: "hidden" | "locked", on: boolean) => send({ type: "setFlag", ids: [row.id], flag: name, on });
   return (
     <li>
-      <div className="row" data-selected={selected} data-hidden={row.hidden}>
+      <div
+        className="row"
+        data-selected={selected}
+        data-hidden={row.hidden}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (state.feature) return;
+          if (!selected) send({ type: "select", ids: [row.id], extend: false });
+          onMenu(e.clientX, e.clientY);
+        }}
+      >
         <button
           className="fold"
           aria-label={open ? "Hide members" : "Show members"}
@@ -228,7 +243,7 @@ function Body({ row, state, catalog }: { row: Row } & Props) {
       {open && (
         <ul>
           {row.children.map((c) => (
-            <Body key={c.id.join()} row={c} state={state} catalog={catalog} />
+            <Body key={c.id.join()} row={c} state={state} catalog={catalog} onMenu={onMenu} />
           ))}
         </ul>
       )}
@@ -256,14 +271,14 @@ function Rename({ name, onChange, onDone }: { name: string; onChange: (name: str
   );
 }
 
-const findRow = (rows: Row[], id: BodyId): Row | undefined => {
+export const findRow = (rows: Row[], id: BodyId): Row | undefined => {
   for (const r of rows) {
     const found = same(r.id, id) ? r : findRow(r.children, id);
     if (found) return found;
   }
 };
 
-export function Properties(p: Props & { color: number; setColor: (c: number) => void; onSculpt: () => void; onSavePart: () => void }) {
+export function Properties(p: Props & { color: number; setColor: (c: number) => void; onSculpt: () => void; onSavePart: () => void; onFilaments: () => void }) {
   const { state, catalog } = p;
   const ids = state.selection;
   const d = state.details;
@@ -276,7 +291,10 @@ export function Properties(p: Props & { color: number; setColor: (c: number) => 
 
   const colors = (
     <section>
-      <h2>Color</h2>
+      <h2 className="with">
+        Color
+        <button title="Names, colors, and which ones are in the printer" onClick={p.onFilaments}>Filaments</button>
+      </h2>
       <Swatches
         label="Color"
         colors={catalog.colors}
@@ -306,11 +324,10 @@ export function Properties(p: Props & { color: number; setColor: (c: number) => 
       <>
         {state.canPaste && (
           <section>
-            <button className="wide first" title="Command-V" onClick={() => send({ type: "paste" })}>Paste</button>
+            <button className="wide first" title={`Paste${hintKey("paste")}`} onClick={() => send({ type: "paste" })}>Paste</button>
           </section>
         )}
         {colors}
-        <Parameters state={state} />
       </>
     );
 
@@ -338,10 +355,21 @@ export function Properties(p: Props & { color: number; setColor: (c: number) => 
             </select>
           </div>
         )}
+        {single && d?.shape?.kind === "screwHole" && (
+          <label className="choice">
+            Head
+            <select value={d.shape.text} onChange={(e) => send({ type: "setText", id: single, text: e.target.value, font: d.shape!.font })}>
+              <option value="countersunk">Countersunk, for a flat head</option>
+              <option value="counterbore">Counterbored, for a cylinder head</option>
+              <option value="plain">Plain, the screw slides through</option>
+              <option value="tight">Tight, the screw bites into it</option>
+            </select>
+          </label>
+        )}
         {single && d && d.fields.length > 0 && (
           <div className="numbers" key={single.join()}>
             {d.fields.map(([field, label, value]) => (
-              <NumberField key={field} label={label} unit={label === "Sides" ? "" : "mm"} value={value} onChange={(v) => send({ type: "setShape", id: single, field, value: v })} />
+              <NumberField key={field} label={label} unit={label === "Sides" || label.endsWith(" M") ? "" : "mm"} value={value} onChange={(v) => send({ type: "setShape", id: single, field, value: v })} />
             ))}
           </div>
         )}
@@ -360,8 +388,14 @@ export function Properties(p: Props & { color: number; setColor: (c: number) => 
         {single && d?.madeBy && (
           <button className="wide" onClick={() => send({ type: "editStep", step: single[0] })}>Edit {d.madeBy}</button>
         )}
+        {single && d?.shape?.kind === "screwHole" && <p className="hint">Put its top on a surface, then group it with the body to cut it in.</p>}
+        {single && d?.depth != null && <ColorDepth step={single[0]} depth={d.depth} />}
         {single && d?.cut && <CutFields cut={d.cut} onChange={(cut) => send({ type: "setCut", step: single[0], cut })} />}
       </section>
+
+      {single && d?.sculpt && <SculptInfo info={d.sculpt} />}
+      {single && d?.import && <ImportInfo step={single[0]} name={d.import[0]} scale={d.import[1]} />}
+      {ids.length > 1 && <LineUp count={ids.length} />}
 
       {d?.pair && <PairPanel key={d.pair.step} {...d.pair} />}
 
@@ -394,8 +428,9 @@ export function Properties(p: Props & { color: number; setColor: (c: number) => 
               <p className="hint">Or drag a handle in the view. A side handle moves only that side.</p>
             </>
           )}
-          <p className="hint">Size {d.size.map((v) => Number(v.toFixed(2))).join(" × ")} mm</p>
-          <button className="wide" title="Drop (D)" onClick={() => send({ type: "drop" })}>Drop onto work plane</button>
+          <p className="hint">Size {sizes(d.size)}</p>
+          {d.volume != null && d.area != null && <Amounts volume={d.volume} area={d.area} />}
+          <button className="wide" title={`Drop${hintKey("drop")}`} onClick={() => send({ type: "drop" })}>Drop onto work plane</button>
         </section>
       )}
 
@@ -406,17 +441,18 @@ export function Properties(p: Props & { color: number; setColor: (c: number) => 
         <div className="actions">
           {ids.length > 1 && (
             <>
-              <button title="Command-G" onClick={() => send({ type: "combine", kind: "group" })}>Group</button>
+              <button title={`Group${hintKey("group")}`} onClick={() => send({ type: "combine", kind: "group" })}>Group</button>
               <button title="Keeps the first body you selected, minus the others" onClick={() => send({ type: "combine", kind: "subtract" })}>Subtract</button>
               <button onClick={() => send({ type: "combine", kind: "intersect" })}>Intersect</button>
             </>
           )}
-          {d?.combine && <button title="Shift-Command-G" onClick={() => send({ type: "ungroup" })}>Ungroup</button>}
-          <button title="Command-C" onClick={() => send({ type: "copy" })}>Copy</button>
-          <button title="Command-V" disabled={!state.canPaste} onClick={() => send({ type: "paste" })}>Paste</button>
-          <button title="Command-D" onClick={() => send({ type: "duplicate" })}>Duplicate</button>
+          {d?.combine && <button title={`Ungroup${hintKey("ungroup")}`} onClick={() => send({ type: "ungroup" })}>Ungroup</button>}
+          <button title={`Copy${hintKey("copy")}`} onClick={() => send({ type: "copy" })}>Copy</button>
+          <button title={`Paste${hintKey("paste")}`} disabled={!state.canPaste} onClick={() => send({ type: "paste" })}>Paste</button>
+          <button title={`Duplicate${hintKey("duplicate")}`} onClick={() => send({ type: "duplicate" })}>Duplicate</button>
           {single && <button aria-pressed={splitting} onClick={() => setSplitting(!splitting)}>Split</button>}
           {single && <button onClick={p.onSculpt}>Sculpt</button>}
+          {single && <button title="A body of its own for every color, for printing in parts" onClick={() => send({ type: "byColor", depth: 1.5 })}>Split colors</button>}
           <button onClick={p.onSavePart}>Save as part</button>
           <button onClick={() => send({ type: "delete" })}>Delete</button>
         </div>
@@ -524,14 +560,12 @@ function Marker({ count, at, disabled }: { count: number; at: number; disabled: 
 }
 
 /** Every step in order. Drag to reorder, click to select what a step made. */
-export function Timeline({ state }: { state: State }) {
+export function Timeline({ state, busy, onMenu }: { state: State; busy: boolean; onMenu: (x: number, y: number, step: number) => void }) {
   const [drag, setDrag] = useState<{ id: number; x: number; to: number | null } | null>(null);
   const moved = useRef(false);
   const picked = state.selection.length > 0 ? state.selection[0][0] : null;
   const [failed, setFailed] = useState<number | null>(null);
   const current = state.steps.find((s) => s.id === (picked ?? failed));
-  // The panel on the right finishes what is open.
-  const busy = state.sketch !== null || state.feature !== null || state.sign !== null || state.mechanism !== null;
   const at = state.rollback ?? state.steps.length;
   const select = (s: StepRow) => {
     setFailed(s.id);
@@ -561,8 +595,9 @@ export function Timeline({ state }: { state: State }) {
               data-problem={s.problem !== null}
               data-note={s.note !== null}
               data-off={s.suppressed || !s.active}
+              onContextMenu={(e) => (e.preventDefault(), onMenu(e.clientX, e.clientY, s.id))}
               onPointerDown={(e) => {
-                if (e.button !== 0) return;
+                if (e.button !== 0 || e.ctrlKey) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
                 moved.current = false;
                 setDrag({ id: s.id, x: e.clientX, to: null });

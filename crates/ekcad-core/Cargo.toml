@@ -1,6 +1,6 @@
 [package]
 name = "ekcad-core"
-version = "0.0.1"
+version = "1.0.0"
 edition = "2024"
 
 [dependencies]
@@ -13,6 +13,7 @@ rustybuzz = "0.20"
 usvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "svgz"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 manifold3d = "0.5"
+roxmltree = "0.21"
 bytemuck.workspace = true
 rayon.workspace = true
 cadrum = { version = "0.9", default-features = false }
