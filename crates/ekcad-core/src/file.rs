@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -133,7 +133,9 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
     let header: Header = serde_json::from_slice(&json).map_err(|e| bad(&e))?;
     let mut design = header.design;
     for s in &mut design.steps {
-        if matches!(&s.op, Op::Import { .. }) || matches!(&s.op, Op::Sketch { sketch, .. } if sketch.picture.is_some()) {
+        if matches!(&s.op, Op::Import { .. }) || matches!(&s.op, Op::Sketch { sketch, .. } if sketch.picture.is_some())
+            || matches!(&s.op, Op::Object { object } if object.picture().is_some())
+        {
             s.file = Some(FileBytes(Arc::new(read(&format!("import/{}", s.id))?)));
         }
         if let Op::Sculpt { .. } | Op::Kept { .. } = s.op {

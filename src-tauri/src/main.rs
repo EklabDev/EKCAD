@@ -71,6 +71,18 @@ fn catalog() -> Catalog {
     ekcad_view::engine::catalog()
 }
 
+/// Whose EKCAD is, and what others made that is inside it.
+#[tauri::command(async)]
+fn licenses() -> [(&'static str, &'static str); 5] {
+    [
+        ("EKCAD", include_str!("../../LICENSE.md")),
+        ("Parts made by others", include_str!("../../licenses/included-parts.txt")),
+        ("Open CASCADE: LGPL 2.1", include_str!("../../licenses/OpenCASCADE-LGPL-2.1.txt")),
+        ("Open CASCADE: exception", include_str!("../../licenses/OpenCASCADE-exception.txt")),
+        ("Using another Open CASCADE", include_str!("../../licenses/changing-the-kernel.md")),
+    ]
+}
+
 /// Shows the folder with saved parts in the Finder.
 #[tauri::command]
 fn show_parts(app: tauri::AppHandle) -> Result<(), String> {
@@ -112,7 +124,7 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![send, state, outlines, pose, look, tracks, ratios, catalog, show_parts])
+        .invoke_handler(tauri::generate_handler![send, state, outlines, pose, look, tracks, ratios, catalog, licenses, show_parts])
         .setup(|app| {
             let window = app.get_webview_window("main").expect("the main window is in tauri.conf.json");
             let engine = app.state::<Engine>().inner().clone();

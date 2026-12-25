@@ -11,6 +11,8 @@ export type Action = {
   /** Other words someone may look for. */
   words?: string;
   in: Where[];
+  /** Search finds it everywhere, though its key only works in those. */
+  everywhere?: boolean;
   off?: boolean;
   /** Also while a field is being typed in. */
   typing?: boolean;

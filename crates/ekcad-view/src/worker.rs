@@ -389,6 +389,7 @@ pub fn body_name(design: &Design, id: BodyId) -> String {
             text.filter(|t| !t.is_empty()).map_or("Sign".into(), |t| format!("Sign \"{}\"", t.replace('\n', " ").chars().take(40).collect::<String>()))
         }
         Op::Track { track } => track.slots.get(id.1 as usize).copied().flatten().map_or("Track".into(), |s| track.slot_name(s)),
+        Op::Object { object } => object.piece_name(id.1 as usize, &design.parameters).into(),
         Op::Pair { pair } => pair.name(id.1 as usize).into(),
         Op::Sculpt { input, .. } => format!("{} sculpt", body_name(design, *input)),
         Op::Import { name, .. } => if step.outs.len() > 1 { format!("{name} {}", id.1 + 1) } else { name.clone() },

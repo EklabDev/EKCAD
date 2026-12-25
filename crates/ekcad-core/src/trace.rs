@@ -31,7 +31,13 @@ pub fn dots(bytes: &[u8], most: u32) -> Result<(usize, usize, Vec<[u8; 4]>), Str
 pub fn picture(path: &Path, colors: usize, backdrop: bool) -> Result<Import, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let bad = |e: &dyn std::fmt::Display| format!("{name} could not be read: {e}");
-    let mut reader = image::ImageReader::open(path).map_err(|e| bad(&e))?.with_guessed_format().map_err(|e| bad(&e))?;
+    picture_in(&std::fs::read(path).map_err(|e| bad(&e))?, &name, colors, backdrop)
+}
+
+/// The same for a picture that is already in memory.
+pub fn picture_in(bytes: &[u8], name: &str, colors: usize, backdrop: bool) -> Result<Import, String> {
+    let bad = |e: &dyn std::fmt::Display| format!("{name} could not be read: {e}");
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| bad(&e))?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(1 << 30);
     reader.limits(limits);

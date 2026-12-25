@@ -12,7 +12,7 @@ export function shared<T>(value: T) {
 }
 
 /** The same, but still there after a restart. What cannot be right is left out. */
-function kept<T>(name: string, start: T, check: (v: any) => boolean) {
+export function kept<T>(name: string, start: T, check: (v: any) => boolean) {
   let first = start;
   try {
     const v = JSON.parse(localStorage.getItem(name) ?? "null");

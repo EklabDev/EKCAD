@@ -1,6 +1,6 @@
 # EKCAD 1.1 and 1.2 plan
 
-Reviewed on 2026-12-25, with your decisions in it. Nothing here is built yet. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+Reviewed on 2026-12-25, with your decisions in it. Stage 8 is built, the rest is not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
 
 ## 1. What is in it
 
@@ -14,6 +14,8 @@ Reviewed on 2026-12-25, with your decisions in it. Nothing here is built yet. It
 | 13. AI (MCP) | Let AI apps see and change the open design | An AI app makes a keycap set and a case from a written request, and each change can be undone |
 | **1.1 is released here** | | |
 | 14. Heads (version 1.2) | Kigurumi and furry heads | An anime full-face head in your size prints in parts, closes with its hinge, and can be worn |
+
+**Stage 8 was finished on 2026-12-25.** The test object is a storage box, under "Made to size" in Build. Until stage 9 the pinned plugins are Mechanism and Track.
 
 Stages 9 to 13 can be reordered. Each one ends with something you can use.
 
@@ -31,6 +33,8 @@ Reasons for this order:
 | MB-3 | A mode opened from More takes the last place while it is open, so you always see where you are | Must |
 | MB-4 | Pin and reorder in the Plugins window. Command search finds every mode | Must |
 
+Below 1000 px of window width, Fit and Reset view leave the bar to keep it on one line. The view has its own buttons for them.
+
 Pinned places do not move on their own. A bar that reorders itself by recent use makes you look for the button each time.
 
 ## 3. Shared settings for parametric objects
@@ -41,6 +45,8 @@ Pinned places do not move on their own. A bar that reorders itself by recent use
 | PO-2 | Presets: ready-made, and your own saved ones | Must |
 | PO-3 | Number fields take formulas and named sizes, as elsewhere | Must |
 | PO-4 | The result is a normal body: color, cut, sculpt and export work on it | Must |
+
+A saved preset keeps numbers, not formulas, because another design may not have the same named sizes. A picture is kept in the design.
 
 ## 4. Keyboard plugin
 
@@ -200,6 +206,8 @@ Editing boards or switch wiring, making keycap molds, hair and wigs as models, a
 | LC-1 | License and owner shown in the app, and kept in the DMG | Must |
 | LC-2 | The licenses of the included parts are in the app and the DMG. The solid kernel (OpenCASCADE) is LGPL 2.1, which asks for its notice and for a way to build EKCAD with a changed kernel | Must |
 | LC-3 | No GPL code inside EKCAD. That is why keycaps are built anew, and OpenSCAD stays a separate app | Must |
+
+EKCAD was linked against a kernel in another folder, and that works. Compiling a changed OpenCASCADE from its source has not been tried.
 
 ## 13. Sources
 

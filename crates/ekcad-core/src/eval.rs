@@ -206,6 +206,10 @@ impl Evaluator {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_pair(step, pair)))
                     .unwrap_or_else(|_| Err("These gears failed inside the geometry code.".into()))
                     .map(|m| Made { key, base, ..m })
+            } else if let Op::Object { object } = &step.op {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_object(step, object, &values)))
+                    .unwrap_or_else(|_| Err(format!("This {} failed inside the geometry code.", object.name().to_lowercase())))
+                    .map(|m| Made { key, base, ..m })
             } else {
                 // The kernel may fail hard on odd input. Never take the app down with it.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(step, &inputs, &values, &out.sketches, layout.as_ref())))
@@ -662,6 +666,17 @@ fn make_pair(step: &Step, pair: &crate::pairs::Pair) -> Result<Made, String> {
     Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: vec![], note, sign: None, track: None })
 }
 
+fn make_object(step: &Step, object: &crate::object::Object, values: &[f64]) -> Result<Made, String> {
+    let given = object.given(values, step.file.as_ref().map(|f| f.0.as_slice()))?;
+    let (parts, notes) = (given.maker.build)(&given)?;
+    let parts = parts.into_iter().enumerate().map(|(i, p)| match step.outs.get(i) {
+        Some(o) => p.painted(o.color, &o.faces).map(Arc::new),
+        None => Ok(Arc::new(p)),
+    });
+    let note = Some(notes.join(" ")).filter(|n| !n.is_empty());
+    Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: vec![], note, sign: None, track: None })
+}
+
 fn copies(step: &Step, body: &Body, join: bool, layout: &Layout) -> Result2 {
     let home = body.place.inverse();
     let mut list: Vec<Placed> = match layout {
@@ -721,7 +736,7 @@ fn make_new(step: &Step, inputs: &[Body], values: &[f64], sketches: &HashMap<Ste
             });
             Ok((parts.collect::<Result<_, _>>()?, note))
         }
-        Op::Sketch { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } => Err("This makes no body of its own.".into()),
+        Op::Sketch { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Object { .. } => Err("This makes no body of its own.".into()),
         Op::Stretch { by, shift, .. } => Ok((vec![finish(inputs[0].part.stretched(*by, *shift)?, 0)?], None)),
         Op::Feature { form, join, .. } => {
             let plane = form.profiles().first().and_then(|p| sketches.get(&p.sketch)).map(|d| d.plane).unwrap_or_default();

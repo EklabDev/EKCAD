@@ -108,6 +108,7 @@ pub(super) fn kind_of(op: &Op) -> &'static str {
         Op::Copies { how: Copies::Circle { .. }, .. } => "circular",
         Op::Copies { how: Copies::Row { .. }, .. } => "row",
         Op::Copies { how: Copies::Path { .. }, .. } => "path",
+        Op::Object { .. } => "object",
         Op::Import { .. } => "import",
         Op::ByColor { .. } => "colors",
         Op::Kept { .. } => "sculpt",

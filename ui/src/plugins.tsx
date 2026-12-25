@@ -6,7 +6,7 @@ import { importInto } from "./files";
 import { FlatView } from "./FlatView";
 import type { Item } from "./Menu";
 import { MechPanel, mechPicked, MechTools } from "./Mechanism";
-import { shared } from "./settings";
+import { kept, shared } from "./settings";
 import { SignPanel, signPicked, SignTools, wholeArt } from "./Sign";
 import { TrackOverlay, TrackPanel, trackPicked, trackPoint, TrackTools } from "./Track";
 
@@ -274,27 +274,58 @@ const sign: Plugin = {
   },
 };
 
-/** In the order of their buttons. Build, Sketch and Sculpt belong to the app. */
 export const PLUGINS: Plugin[] = [mechanism, track, sign];
 
 export const openPlugin = (state: State) => PLUGINS.find((p) => p.isOpen(state));
 
-// ---- Switching them off ----
+// ---- Which of them there are, and where ----
 
-const KEPT = "ekcad.plugins.off";
-const off = shared<string[]>(
-  (() => {
-    try {
-      const kept = JSON.parse(localStorage.getItem(KEPT) ?? "[]");
-      return Array.isArray(kept) ? kept.filter((k) => PLUGINS.some((p) => p.key === k)) : [];
-    } catch {
-      return [];
-    }
-  })(),
-);
+const known = (v: unknown) => Array.isArray(v) && v.every((k) => typeof k === "string");
+const off = kept<string[]>("ekcad.plugins.off", [], known);
 export const usePluginsOff = off.use;
+
+/** Build, Sketch and Sculpt always have their place in the bar. These are left. */
+export const PLACES = 2;
+const bar = kept<{ order: string[]; pins: string[] }>("ekcad.modes", { order: [], pins: ["mechanism", "track"] }, (v) => known(v.order) && known(v.pins));
+
+/** All plugins in the chosen order. New ones come last. */
+const ordered = () => {
+  const { order } = bar.get();
+  const at = (p: Plugin) => (order.includes(p.key) ? order.indexOf(p.key) : order.length + PLUGINS.indexOf(p));
+  return [...PLUGINS].sort((a, b) => at(a) - at(b));
+};
+const isOn = (p: Plugin) => !off.get().includes(p.key);
+
+/** The plugins in the bar and those behind More. One that is open without a place takes the last. */
+export function useModes(open?: Plugin) {
+  bar.use();
+  off.use();
+  const all = ordered();
+  let shown = all.filter((p) => bar.get().pins.includes(p.key) && isOn(p)).slice(0, PLACES);
+  if (open && !shown.includes(open)) shown = [...shown.slice(0, PLACES - 1), open];
+  return { all, shown, more: all.filter((p) => isOn(p) && !shown.includes(p)) };
+}
+
+export function usePins() {
+  const { pins } = bar.use();
+  const taken = PLUGINS.filter((p) => pins.includes(p.key) && isOn(p)).length;
+  return { pinned: (p: Plugin) => pins.includes(p.key) && isOn(p), free: taken < PLACES };
+}
+export function pin(key: string, on: boolean) {
+  const { order, pins } = bar.get();
+  bar.set({ order, pins: pins.filter((k) => k !== key).concat(on ? [key] : []) });
+}
+/** Moves a plugin one place up or down. */
+export function shift(key: string, by: 1 | -1) {
+  const order = ordered().map((p) => p.key);
+  const from = order.indexOf(key);
+  const to = from + by;
+  if (to < 0 || to >= order.length) return;
+  [order[from], order[to]] = [order[to], order[from]];
+  bar.set({ ...bar.get(), order });
+}
 export function switchPlugin(key: string, on: boolean) {
-  const next = off.get().filter((k) => k !== key).concat(on ? [] : [key]);
-  off.set(next);
-  localStorage.setItem(KEPT, JSON.stringify(next));
+  // Its place is free for another one.
+  if (!on) pin(key, false);
+  off.set(off.get().filter((k) => k !== key).concat(on ? [] : [key]));
 }

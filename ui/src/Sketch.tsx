@@ -260,7 +260,7 @@ function Setting(p: { label: string; unit?: string; value: string; onChange: (v:
 }
 
 /** A size that can be a number or a formula. It is applied while typing. */
-export function Formula(p: { label: string; unit: string; value: string; result?: string | null; autoFocus?: boolean; onChange: (v: string) => void; onEnter?: () => void }) {
+export function Formula(p: { label: string; unit: string; value: string; result?: string | null; problem?: string | null; autoFocus?: boolean; onChange: (v: string) => void; onEnter?: () => void }) {
   const [typed, setTyped] = useState(p.value);
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -292,7 +292,7 @@ export function Formula(p: { label: string; unit: string; value: string; result?
         }}
       />
       <span className="unit">{p.unit}</span>
-      {p.result != null && <small className="result">= {p.result}</small>}
+      {p.problem ? <small className="result warning">{p.problem}</small> : p.result != null && <small className="result">= {p.result}</small>}
     </label>
   );
 }
@@ -339,7 +339,9 @@ export const FEATURES: Record<string, [name: string, about: string]> = {
   row: ["Rectangular pattern", "Copies in rows and columns"],
   path: ["Along a path", "Copies along a line you have drawn"],
 };
-export const EDITABLE = [...Object.keys(FEATURES), "sketch", "sign", "mechanism", "track", "bevel", "worm"];
+const EDITABLE = [...Object.keys(FEATURES), "sketch", "sign", "mechanism", "track", "bevel", "worm"];
+/** Whether a step can be opened again. */
+export const canEdit = (kind: string) => EDITABLE.includes(kind) || kind.startsWith("object-");
 
 export function FeatureButtons({ kinds, color }: { kinds: string[]; color: number }) {
   return (

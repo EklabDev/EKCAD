@@ -5,7 +5,8 @@ A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQU
 - **Build:** drag and drop shapes, holes, threads, bevel and worm gears, patterns, measuring, section view
 - **Sketch:** constraints, sizes and formulas, tracing a picture, and the features that make solids
 - **Sculpt:** brushes, protected areas, painting, even remesh and fewer triangles
-- **Mechanism, Track, Sign:** plugins that can be switched off in the app
+- **Made to size:** objects made from a list of settings, with presets (new since 1.0)
+- **Mechanism, Track, Sign:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
 
 It imports STL, 3MF, OBJ, STEP, SVG, DXF and pictures, and exports STL, 3MF, GLB and STEP.
 
@@ -28,6 +29,8 @@ cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 
 [GitHub Actions](.github/workflows/release.yml) then tests and builds the app and puts a DMG on the tag's release page. It stops if the tag and the version differ. The app is not notarized, so macOS blocks the first start until you click "Open Anyway" in System Settings > Privacy & Security.
 
+If an included part changed, run `python3 scripts/licenses.py` after a release build and commit `licenses/`. The release stops if that list is out of date.
+
 ## Layout
 
 | Folder | What it holds |
@@ -37,14 +40,20 @@ cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 | `src-tauri` | The Mac app shell |
 | `vendor/cadrum` | cadrum 0.9.3, with uneven stretching added (`transform_stretch`) |
 | `ui` | Panels and toolbars (React) |
+| `licenses` | Licenses of the included parts, shown in the app and kept in the DMG |
+| `scripts` | Makes the list of included licenses |
 
 Raise `RECIPE` in `crates/ekcad-core/src/eval.rs` whenever the same step starts to give a different shape. Otherwise existing files keep showing their old saved result.
 
-The app keeps your library parts, track systems, track pieces and the recovery copy in `~/Library/Application Support/com.eklab.ekcad`.
+The app keeps your library parts, track systems, track pieces, presets and the recovery copy in `~/Library/Application Support/com.eklab.ekcad`.
 
 ## Adding a plugin
 
 Add an entry to `PLUGINS` in `ui/src/plugins.tsx` with its tools, columns, right-click menu and keys. What it makes is a step kind in `crates/ekcad-core`, and what it does while open is a module in `crates/ekcad-view/src/engine`.
+
+## Adding an object with settings
+
+Write a `Maker` like `crates/ekcad-core/src/storage_box.rs`: its settings, its ready-made presets, the names of its bodies and a function that builds them. Add it to `MAKERS` in `object.rs`, and give it an icon in `ui/src/fields.tsx`. The settings panel, presets, formulas, undo and saving then work without more code.
 
 Mesh data never enters the web page. The page sends small commands and shows the state it gets back.
 
@@ -54,4 +63,4 @@ Copyright 2026 Edward Wong and EKLAB, who own EKCAD.
 
 EKCAD is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). It is free for personal and other noncommercial use. **Business use needs written approval from EKLAB or Edward Wong.**
 
-Parts made by others keep their own licenses, among them OpenCASCADE (LGPL 2.1 with an exception) and cadrum (MIT).
+Parts made by others keep their own licenses, among them OpenCASCADE (LGPL 2.1 with an exception) and cadrum (MIT). All are in [licenses](licenses), with [how to build EKCAD with a changed kernel](licenses/changing-the-kernel.md). In the app they are under Settings > License.

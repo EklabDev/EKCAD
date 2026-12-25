@@ -2,18 +2,18 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { draw, make, type Row, send, type State, type Tool, useCatalog, useEngine } from "./engine";
+import { draw, licenses, make, type Row, send, type State, type Tool, useCatalog, useEngine } from "./engine";
 import { clamp, Dialog } from "./fields";
 import { importInto, importShapes } from "./files";
 import { ExportDialog, FilamentDialog, MeasureCard, Printer, PrintCheck, SectionCard, Units } from "./Finish";
 import { type Column, Columns } from "./Columns";
 import { type Item, Menu, type OpenMenu } from "./Menu";
 import { findRow, Library, Objects, Properties, Timeline } from "./Panels";
-import { openPlugin, PLUGINS, switchPlugin, usePluginsOff } from "./plugins";
+import { openPlugin, pin, PLACES, PLUGINS, shift, switchPlugin, useModes, usePins, usePluginsOff } from "./plugins";
 import { type Action, Search, Shortcuts, type Where } from "./Search";
 import { BRUSHES, type BrushState, COLORING, MASKING, MASKS, SculptPanel, SculptTools, type Symmetry } from "./Sculpt";
 import { hintKey, keyOf, length, output, ownKeys, pressed, pretty, spools, unit } from "./settings";
-import { ChoosePlane, DRAWING, EDITABLE, FeaturePanel, FEATURES, Overlay, Parameters, SketchPanel, SketchTools } from "./Sketch";
+import { ChoosePlane, canEdit, DRAWING, FeaturePanel, FEATURES, Overlay, Parameters, SketchPanel, SketchTools } from "./Sketch";
 import { ViewCube } from "./ViewCube";
 import { Viewport } from "./Viewport";
 
@@ -30,7 +30,7 @@ export function App() {
   return state && catalog ? <Main state={state} catalog={catalog} /> : null;
 }
 
-type Ask = { kind: "unsaved"; then: () => void } | { kind: "part" | "plugins" | "settings" | "shortcuts" | "search" | "export" | "filaments" } | null;
+type Ask = { kind: "unsaved"; then: () => void } | { kind: "part" | "plugins" | "settings" | "shortcuts" | "licenses" | "search" | "export" | "filaments" } | null;
 
 function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<ReturnType<typeof useCatalog>> }) {
   // The names and colors of the design's own filaments.
@@ -49,6 +49,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   const { sculpting, busy, sketch, feature } = state;
   const plugin = openPlugin(state);
   const pluginsOff = usePluginsOff();
+  const modes = useModes(plugin);
   const building = !sculpting && !sketch && !plugin && state.mode !== "sketch";
   const name = title(state.path);
 
@@ -205,7 +206,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
       y,
       title: s.name,
       items: [
-        ...(EDITABLE.includes(s.kind) ? [{ label: "Edit", run: () => send({ type: "editStep", step: id }) }] : []),
+        ...(canEdit(s.kind) ? [{ label: "Edit", run: () => send({ type: "editStep", step: id }) }] : []),
         { label: s.suppressed ? "Turn on" : "Turn off", run: () => send({ type: "suppress", step: id, on: !s.suppressed }) },
         { label: "Show the design up to here", run: () => send({ type: "rollback", at: at + 1 === state.steps.length ? null : at + 1 }) },
         null,
@@ -266,6 +267,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     { id: "filaments", name: "Your filaments", group: "App", words: "colors palette spools", in: any, run: () => setAsk({ kind: "filaments" }) },
     { id: "settings", name: "Settings", group: "App", words: "units inches printer bed", in: any, run: () => setAsk({ kind: "settings" }) },
     { id: "shortcuts", name: "Shortcuts", group: "App", words: "keys keyboard", in: any, run: () => setAsk({ kind: "shortcuts" }) },
+    { id: "licenses", name: "License and included parts", group: "App", words: "about owner copyright version open source", in: any, run: () => setAsk({ kind: "licenses" }) },
     { id: "plugins", name: "Plugins", group: "App", words: "modes", in: any, run: () => setAsk({ kind: "plugins" }) },
 
     { id: "copy", name: "Copy", group: "Edit", in: ["build", "sketch"], off: sketch ? sketch.picked === 0 : none, run: () => (sketch ? draw({ do: "copy" }) : send({ type: "copy" })) },
@@ -283,11 +285,14 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     { id: "part", name: "Save as part", group: "Edit", words: "library", in: ["build"], off: none, run: () => setAsk({ kind: "part" }) },
     { id: "plane", name: "Work on a face", group: "Work planes", in: ["build"], run: () => send({ type: "mode", mode: state.mode === "plane" ? "select" : "plane" }) },
     { id: "bed", name: "Work on the bed again", group: "Work planes", in: ["build"], off: !state.customPlane, run: () => send({ type: "resetPlane" }) },
-    { id: "sketch", name: "New sketch", group: "Modes", words: "draw", in: ["build"], run: () => send({ type: "mode", mode: "sketch" }) },
-    { id: "sculpt", name: "Sculpt", group: "Modes", words: "brush clay paint", in: ["build"], off: state.selection.length !== 1, run: () => send({ type: "sculpt", triangles: detail }) },
-    ...PLUGINS.filter((p) => !pluginsOff.includes(p.key)).map((p): Action => ({ id: `mode.${p.key}`, name: p.name, group: "Modes", words: p.about.toLowerCase(), in: ["build"], run: () => p.open(ownStep(p.steps)) })),
+    { id: "build", name: "Build", group: "Modes", words: "shapes finish", in: [], everywhere: true, off: building && !feature, run: toBuild },
+    { id: "sketch", name: "New sketch", group: "Modes", words: "draw", in: ["build"], everywhere: true, off: !!sketch, run: () => send({ type: "mode", mode: "sketch" }) },
+    { id: "sculpt", name: "Sculpt", group: "Modes", words: "brush clay paint", in: ["build"], everywhere: true, off: sculpting || state.selection.length !== 1 || !!sketch || !!feature, run: () => send({ type: "sculpt", triangles: detail }) },
+    // Opening one that is off switches it on.
+    ...PLUGINS.map((p): Action => ({ id: `mode.${p.key}`, name: p.name, group: "Modes", words: p.about.toLowerCase(), in: ["build"], everywhere: true, off: p === plugin, run: () => p.open(ownStep(p.steps)) })),
     ...catalog.shapes.map(([kind, name]): Action => ({ id: `shape.${kind}`, name: `Add ${name.toLowerCase()}`, group: "Shapes", in: ["build"], run: () => send({ type: "add", what: { shape: kind }, at: null, color }) })),
     ...(["bevel", "worm"] as const).map((pair): Action => ({ id: `shape.${pair}`, name: `Add ${pair} gears`, group: "Shapes", in: ["build"], run: () => send({ type: "add", what: { pair }, at: null, color }) })),
+    ...catalog.objects.map(([object, name, about]): Action => ({ id: `object.${object}`, name: `Add ${name.toLowerCase()}`, group: "Shapes", words: about.toLowerCase(), in: ["build"], run: () => send({ type: "add", what: { object }, at: null, color }) })),
     ...Object.entries(FEATURES).map(([kind, [name, about]]): Action => ({ id: `feature.${kind}`, name, group: "Features", words: about.toLowerCase(), in: ["build"], run: () => make1(kind) })),
 
     ...DRAWING.map(([tool, name]): Action => ({ id: `draw.${tool}`, name, group: "Drawing", in: ["sketch"], run: () => draw({ do: "tool", tool: tool as Tool }) })),
@@ -418,7 +423,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
           >
             Sketch
           </button>
-          {PLUGINS.filter((p) => p === plugin || !pluginsOff.includes(p.key)).map((p) => (
+          {modes.shown.map((p) => (
             <button key={p.key} aria-pressed={p === plugin} title={p.about} onClick={() => p !== plugin && p.open(ownStep(p.steps))}>
               {p.name}
             </button>
@@ -431,8 +436,26 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
           >
             Sculpt
           </button>
+          {modes.more.length > 0 && (
+            <button
+              className="more"
+              aria-haspopup="menu"
+              title="More modes"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setMenu({
+                  x: r.left,
+                  y: r.bottom + 4,
+                  title: "More modes",
+                  items: [...modes.more.map((p) => ({ label: p.name, run: () => p.open(ownStep(p.steps)) })), null, { label: "Choose what is in the bar", run: () => setAsk({ kind: "plugins" }) }],
+                });
+              }}
+            >
+              More
+            </button>
+          )}
         </div>
-        <button className="icon" aria-label="Plugins" title="Plugins: switch modes on and off" onClick={() => setAsk({ kind: "plugins" })}>
+        <button className="icon" aria-label="Plugins" title="Plugins: choose the modes in the bar" onClick={() => setAsk({ kind: "plugins" })}>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h3.200a1.800 1.800 0 113.600 0H13v3.200a1.800 1.800 0 100 3.600V14H3z" /></svg>
         </button>
         <button className="icon" aria-label="Find a command" title={`Find a command${hintKey("search")}`} onClick={() => setAsk({ kind: "search" })}>
@@ -441,8 +464,8 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         <button className="icon" aria-label="Settings" title={`Settings${hintKey("settings")}`} onClick={() => setAsk({ kind: "settings" })}>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.500h6M12 4.500h2M10 2.500a2 2 0 100 4 2 2 0 000-4M2 11.500h2M8 11.500h6M6 9.500a2 2 0 100 4 2 2 0 000-4" /></svg>
         </button>
-        <button title={`Fit${hintKey("fit")}`} onClick={() => send({ type: "fit" })}>Fit</button>
-        <button onClick={() => send({ type: "resetView" })}>Reset view</button>
+        <button className="spare" title={`Fit${hintKey("fit")}`} onClick={() => send({ type: "fit" })}>Fit</button>
+        <button className="spare" onClick={() => send({ type: "resetView" })}>Reset view</button>
         <span className="space" />
         <button title={`STL, 3MF, GLB or STEP, with a check for printing${hintKey("export")}`} onClick={() => setAsk({ kind: "export" })}>Export</button>
         <button className="primary" onClick={() => void toBambu()}>Open in Bambu Studio</button>
@@ -546,7 +569,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
       {ask?.kind === "part" && <PartDialog onClose={() => setAsk(null)} />}
       {ask?.kind === "export" && <ExportDialog state={state} name={name} onClose={() => setAsk(null)} />}
       {ask?.kind === "filaments" && <FilamentDialog filaments={state.filaments} onClose={() => setAsk(null)} />}
-      {ask?.kind === "search" && <Search actions={actions.filter((a) => a.in.includes(where))} onClose={() => setAsk(null)} />}
+      {ask?.kind === "search" && <Search actions={actions.filter((a) => a.everywhere || a.in.includes(where))} onClose={() => setAsk(null)} />}
       {ask?.kind === "shortcuts" && <Shortcuts actions={actions} onClose={() => setAsk(null)} />}
       {ask?.kind === "settings" && (
         <Dialog title="Settings" onClose={() => setAsk(null)}>
@@ -554,15 +577,19 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
           <Units />
           <h3>Printer</h3>
           <Printer />
-          <div className="answers">
+          <div className="actions">
             <button onClick={() => setAsk({ kind: "shortcuts" })}>Shortcuts</button>
             <button onClick={() => setAsk({ kind: "filaments" })}>Filaments</button>
             <button onClick={() => setAsk({ kind: "plugins" })}>Plugins</button>
+            <button onClick={() => setAsk({ kind: "licenses" })}>License</button>
+          </div>
+          <div className="answers">
             <span className="space" />
             <button className="primary" onClick={() => setAsk(null)}>Done</button>
           </div>
         </Dialog>
       )}
+      {ask?.kind === "licenses" && <LicenseDialog onClose={() => setAsk(null)} />}
       {ask?.kind === "plugins" && <PluginDialog state={state} onClose={() => setAsk(null)} />}
       {menu && <Menu {...menu} {...(menu.items.length > 0 ? {} : menuItems())} onClose={() => setMenu(null)} />}
     </div>
@@ -578,35 +605,77 @@ const CORE = [
 /** Which modes there are. The three core ones always stay. */
 function PluginDialog({ state, onClose }: { state: State; onClose: () => void }) {
   const off = usePluginsOff();
+  const { all } = useModes();
+  const { pinned, free } = usePins();
   return (
     <Dialog title="Plugins" onClose={onClose}>
       <ul className="plugins">
         {CORE.map(([name, about]) => (
           <li key={name}>
             <span>{name}<small>{about}</small></span>
-            <em>Always on</em>
+            <em>Always in the bar</em>
           </li>
         ))}
-        {PLUGINS.map((p) => {
+        {all.map((p, i) => {
           const own = state.steps.filter((s) => p.steps.includes(s.kind)).length;
+          const on = !off.includes(p.key);
           return (
             <li key={p.key}>
               <label>
-                <span>{p.name}<small>{p.about}{own > 0 && `. ${own === 1 ? "1 step" : `${own} steps`} in this design`}</small></span>
                 <input
                   type="checkbox"
-                  checked={!off.includes(p.key)}
+                  checked={on}
                   onChange={(e) => {
                     if (!e.target.checked && p.isOpen(state)) p.close();
                     switchPlugin(p.key, e.target.checked);
                   }}
                 />
+                <span>{p.name}<small>{p.about}{own > 0 && `. ${own === 1 ? "1 step" : `${own} steps`} in this design`}</small></span>
               </label>
+              <button
+                aria-pressed={pinned(p)}
+                disabled={!on || (!pinned(p) && !free)}
+                title={!on ? "Switch it on first" : pinned(p) ? "Move it behind More" : free ? "Give it a place in the bar" : "Both places are taken. Unpin another one first."}
+                onClick={() => pin(p.key, !pinned(p))}
+              >
+                {pinned(p) ? "Pinned" : "Pin"}
+              </button>
+              <span className="order">
+                <button aria-label={`Move ${p.name} up`} disabled={i === 0} onClick={() => shift(p.key, -1)}>↑</button>
+                <button aria-label={`Move ${p.name} down`} disabled={i === all.length - 1} onClick={() => shift(p.key, 1)}>↓</button>
+              </span>
             </li>
           );
         })}
       </ul>
+      <p>The bar has {PLACES} places for pinned plugins, in this order. The others are behind More.</p>
       <p>A design keeps everything in it when a plugin is off. Editing a step of a plugin switches that plugin on again.</p>
+      <div className="answers">
+        <span className="space" />
+        <button className="primary" onClick={onClose}>Done</button>
+      </div>
+    </Dialog>
+  );
+}
+
+/** Whose EKCAD is, and the licenses of everything in it. */
+function LicenseDialog({ onClose }: { onClose: () => void }) {
+  const [all, setAll] = useState<[string, string][]>([]);
+  const [at, setAt] = useState(0);
+  useEffect(() => void licenses().then(setAll), []);
+  return (
+    <Dialog title="License" wide onClose={onClose}>
+      <p>
+        EKCAD is copyright 2026 Edward Wong and EKLAB, who own it. It is free for personal and other noncommercial use. Business use needs written approval from EKLAB or Edward Wong.
+      </p>
+      <p>It makes solids with Open CASCADE Technology, which is under the LGPL 2.1. You may use EKCAD with a changed version of it.</p>
+      <label className="choice">
+        Full text
+        <select value={at} onChange={(e) => setAt(Number(e.target.value))}>
+          {all.map(([name], i) => <option key={name} value={i}>{name}</option>)}
+        </select>
+      </label>
+      <pre className="license" key={at} tabIndex={0} aria-label={all[at]?.[0]}>{all[at]?.[1]}</pre>
       <div className="answers">
         <span className="space" />
         <button className="primary" onClick={onClose}>Done</button>

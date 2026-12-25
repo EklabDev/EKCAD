@@ -9,6 +9,7 @@ use crate::geom::{Combine, Cut, EdgeRef, FaceRef, Placement};
 use crate::mesh::SculptMesh;
 use crate::shape::Shape;
 use crate::mechanism::Mechanism;
+use crate::object::Object;
 use crate::pairs::Pair;
 use crate::track::Track;
 use crate::sign::{Sign, Source};
@@ -28,6 +29,8 @@ pub struct BodyId(pub StepId, pub u8);
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Op {
     Shape { shape: Shape },
+    /// Made from settings that its maker describes.
+    Object { object: Object },
     Combine { kind: Combine, inputs: Vec<BodyId> },
     Split { input: BodyId, cut: Cut },
     Sculpt {
@@ -203,7 +206,7 @@ impl Op {
     /// Every body and every sketch this step refers to.
     fn refs(&mut self) -> (Vec<&mut BodyId>, Vec<&mut StepId>) {
         match self {
-            Op::Shape { .. } => (vec![], vec![]),
+            Op::Shape { .. } | Op::Object { .. } => (vec![], vec![]),
             Op::Combine { inputs, .. } => (inputs.iter_mut().collect(), vec![]),
             Op::Split { input, .. }
             | Op::Sculpt { input, .. }
@@ -261,6 +264,7 @@ impl Op {
             Op::Shell { thickness, .. } => vec![thickness],
             Op::Plane { plane, .. } => vec![&plane.offset, &plane.angle],
             Op::Copies { how, .. } => how.formulas(),
+            Op::Object { object } => object.formulas(),
             _ => vec![],
         }
     }
@@ -274,6 +278,7 @@ impl Op {
             Op::Shell { thickness, .. } => vec![thickness],
             Op::Plane { plane, .. } => vec![&mut plane.offset, &mut plane.angle],
             Op::Copies { how, .. } => how.formulas_mut(),
+            Op::Object { object } => object.formulas_mut(),
             _ => vec![],
         }
     }
@@ -373,7 +378,7 @@ impl Step {
     /// Bodies this step uses up.
     pub fn inputs(&self) -> Vec<BodyId> {
         match &self.op {
-            Op::Shape { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Kept { .. } => vec![],
+            Op::Shape { .. } | Op::Object { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Kept { .. } => vec![],
             Op::Combine { inputs, .. } => inputs.clone(),
             Op::Split { input, .. } | Op::Sculpt { input, .. } | Op::ByColor { input, .. } => vec![*input],
             op => op.passes().into_iter().collect(),
@@ -523,7 +528,7 @@ impl Design {
                         track.tab = None;
                     }
                 }
-                Op::Shape { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Import { .. } | Op::Kept { .. } => {}
+                Op::Shape { .. } | Op::Object { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Import { .. } | Op::Kept { .. } => {}
                 _ => {
                     if s.inputs().iter().any(|i| i.0 == id) {
                         orphans.push(step);
@@ -591,6 +596,17 @@ impl Design {
         for s in &mut self.steps {
             if let Op::Sign { sign } = &s.op {
                 s.outs.resize_with(if sign.inlay.is_some() { 2 } else { 1 }, Out::default);
+                continue;
+            }
+            if let Op::Object { object } = &s.op {
+                // While a number makes no sense, everything stays as it was.
+                let Some(count) = object.pieces(&names).map(|p| p.len()) else { continue };
+                let place = s.outs.iter().find(|o| !o.removed).or(s.outs.first()).map_or(Placement::default(), |o| o.place);
+                s.outs.resize_with(count, || Out { place, ..Default::default() });
+                // If only a piece was left that is gone now, the rest comes back.
+                if s.outs.iter().all(|o| o.removed) {
+                    s.outs.iter_mut().for_each(|o| o.removed = false);
+                }
                 continue;
             }
             let slots = match &mut s.op {

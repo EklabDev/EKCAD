@@ -263,6 +263,7 @@ const ICONS: Record<string, string> = {
   keyhole: "M12 11a4.500 4.500 0 100 9 4.500 4.500 0 000-9M10 11.500V5a2 2 0 014 0v6.500",
   magnet: "M6 4v8a6 6 0 0012 0V4h-4v8a2 2 0 01-4 0V4zM6 8h4M14 8h4",
   ring: "M9 7a5 5 0 100 10 5 5 0 000-10M9 10.500a1.500 1.500 0 100 3 1.500 1.500 0 000-3M14 12h7",
+  "object-storageBox": "M4 9h16v11H4zM12 9v11M4 14.500h16M3 5h18v4H3z",
   part: "M4 7h16v13H4zM8 7V4h8v3M4 12h16",
 };
 export function Icon({ name }: { name: string }) {

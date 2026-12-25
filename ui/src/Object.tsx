@@ -1,0 +1,116 @@
+import { useState } from "react";
+import { type Catalog, gestureFor, type ObjectEdit, type ObjectState, send, type Setting, type Value } from "./engine";
+import { Check, Swatches, TextField } from "./fields";
+import { askPicture } from "./files";
+import { Formula } from "./Sketch";
+
+/** All settings of an object, as its maker describes them. */
+export function ObjectPanel({ object, catalog }: { object: ObjectState; catalog: Catalog }) {
+  const { step, settings } = object;
+  const edit = (action: ObjectEdit, gesture = 0) => send({ type: "object", step, action, gesture });
+  const groups = [...new Set(settings.map((s) => s.group))];
+  return (
+    <section className="object">
+      <h2>{object.name}</h2>
+      <Presets object={object} edit={edit} />
+      {groups.map((group) => (
+        <div key={group} role="group" aria-label={group}>
+          <h3>{group}</h3>
+          {settings.filter((s) => s.group === group).map((s) => (
+            <Field
+              key={s.key}
+              setting={s}
+              catalog={catalog}
+              onChange={(value, typing) => edit({ do: "set", key: s.key, value }, typing ? gestureFor(`object ${step} ${s.key}`) : 0)}
+              onPicture={(path) => edit({ do: "picture", key: s.key, path })}
+            />
+          ))}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function Field({ setting: s, catalog, onChange, onPicture }: { setting: Setting; catalog: Catalog; onChange: (v: Value, typing?: boolean) => void; onPicture: (path: string) => void }) {
+  const { kind, value } = s;
+  switch (kind.type) {
+    case "number":
+      return <Formula label={s.name} unit={kind.unit} value={String(value ?? "")} result={s.result} problem={s.problem} onChange={(v) => onChange(v, true)} />;
+    case "choice":
+      return (
+        <label className="choice">
+          {s.name}
+          <select value={String(value)} onChange={(e) => onChange(e.target.value)}>
+            {kind.options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select>
+        </label>
+      );
+    case "switch":
+      return <Check label={s.name} on={value === true} onChange={onChange} />;
+    case "text":
+      return (
+        <div className="text">
+          <span className="label">{s.name}</span>
+          <TextField label={s.name} value={String(value ?? "")} multiline={kind.lines} onChange={onChange} />
+        </div>
+      );
+    case "color":
+      return (
+        <div className="text">
+          <span className="label">{s.name}</span>
+          <Swatches label={s.name} colors={catalog.colors} value={typeof value === "number" ? value : null} onChange={onChange} />
+        </div>
+      );
+    case "picture":
+      return (
+        <div className="text">
+          <span className="label">{s.name}</span>
+          <button title="A PNG or JPG" onClick={async () => { const path = await askPicture(); if (path) onPicture(path); }}>
+            {value && typeof value === "object" ? value.name : "Choose a picture"}
+          </button>
+        </div>
+      );
+  }
+}
+
+/** Ready-made settings, and the user's own. */
+function Presets({ object: { name, presets, own }, edit }: { object: ObjectState; edit: (action: ObjectEdit) => void }) {
+  const [saving, setSaving] = useState(false);
+  const [used, setUsed] = useState("");
+  const mine = used.startsWith("own ") && own.includes(used.slice(4)) ? used.slice(4) : null;
+  return (
+    <div className="presets">
+      <select
+        aria-label={`Presets for ${name.toLowerCase()}`}
+        value={mine ? used : ""}
+        onChange={(e) => {
+          const [kind, ...rest] = e.target.value.split(" ");
+          setUsed(e.target.value);
+          edit({ do: "preset", name: rest.join(" "), own: kind === "own" });
+        }}
+      >
+        <option value="" disabled>Use a preset</option>
+        {presets.length > 0 && <optgroup label="Ready-made">{presets.map((p) => <option key={p} value={`made ${p}`}>{p}</option>)}</optgroup>}
+        {own.length > 0 && <optgroup label="Your own">{own.map((p) => <option key={p} value={`own ${p}`}>{p}</option>)}</optgroup>}
+      </select>
+      {mine ? (
+        <button title={`Remove the preset ${mine}`} onClick={() => (edit({ do: "removePreset", name: mine }), setUsed(""))}>Remove</button>
+      ) : (
+        <button aria-expanded={saving} title="Keep these settings as a preset" onClick={() => setSaving(!saving)}>Save</button>
+      )}
+      {saving && !mine && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const typed = String(new FormData(e.currentTarget).get("name")).trim();
+            if (typed) edit({ do: "savePreset", name: typed });
+            setSaving(false);
+          }}
+        >
+          <input type="text" name="name" aria-label="Name of the preset" placeholder="Name of the preset" maxLength={80} autoFocus onKeyDown={(e) => e.key === "Escape" && setSaving(false)} />
+          <button className="primary">Save</button>
+        </form>
+      )}
+    </div>
+  );
+}

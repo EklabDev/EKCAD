@@ -26,6 +26,7 @@ mod features;
 mod finishing;
 mod looking;
 mod moving;
+mod objects;
 mod planes;
 mod signing;
 mod sketching;
@@ -34,6 +35,7 @@ pub use features::Make;
 pub use looking::{Facing, Menu};
 pub use moving::{Bench, Hold, MechEdit, MechState, Now, Track};
 pub use crate::worker::Output;
+pub use objects::{ObjectEdit, ObjectState, SettingState};
 pub use finishing::{Measured, Section, SectionState};
 use finishing::{Backdrop, Spot, Touch};
 pub use signing::{Outlines, SignEdit};
@@ -85,6 +87,8 @@ pub enum What {
     Shape(Kind),
     /// Two gears that belong together.
     Pair(PairKind),
+    /// Something made from settings, by the key of its maker.
+    Object(String),
     Part(String),
 }
 
@@ -139,6 +143,9 @@ pub enum Command {
     SetShape { id: BodyId, field: String, value: f64 },
     /// Changes a pair of gears. Changes with the same gesture are undone together.
     SetPair { step: StepId, pair: Pair, gesture: u64 },
+    /// Changes the settings of an object. Changes with the same gesture,
+    /// unless it is 0, are undone together.
+    Object { step: StepId, action: ObjectEdit, gesture: u64 },
     SetText { id: BodyId, text: String, font: String },
     SetPosition { axis: usize, value: f64 },
     SetRotation { axis: usize, value: f64 },
@@ -255,6 +262,8 @@ pub struct Catalog {
     shapes: Vec<(Kind, &'static str)>,
     fonts: Vec<String>,
     colors: Vec<(&'static str, String)>,
+    /// Key, name and description of everything that is made from settings.
+    objects: Vec<[&'static str; 3]>,
 }
 
 pub fn catalog() -> Catalog {
@@ -262,6 +271,7 @@ pub fn catalog() -> Catalog {
         shapes: Kind::ALL.iter().map(|k| (*k, k.name())).collect(),
         fonts: ekcad_core::font::names(),
         colors: PALETTE.iter().map(|(n, c)| (*n, format!("rgb({} {} {})", c[0], c[1], c[2]))).collect(),
+        objects: ekcad_core::object::MAKERS.iter().map(|m| [m.key, m.name, m.about]).collect(),
     }
 }
 
@@ -315,6 +325,8 @@ pub struct Details {
     pub made_by: Option<String>,
     /// The pair of gears, if nothing else is selected.
     pub pair: Option<PairState>,
+    /// The object with settings, if nothing else is selected.
+    pub object: Option<ObjectState>,
     /// In mm³ and mm².
     pub volume: Option<f64>,
     pub area: Option<f64>,
@@ -541,6 +553,8 @@ pub struct Engine {
     signing: Option<Signing>,
     moving: Option<Moving>,
     tracking: Option<Tracking>,
+    /// The user's own presets, by the key of the maker.
+    presets: HashMap<String, Vec<String>>,
     /// The user's own track systems and pieces.
     track_files: (Vec<String>, Vec<String>),
     mover: Mover,
@@ -655,6 +669,7 @@ impl Engine {
             signing: None,
             moving: None,
             tracking: None,
+            presets: HashMap::new(),
             track_files: Default::default(),
             mover,
             asks: 0,
@@ -980,6 +995,7 @@ impl Engine {
                 }
             }),
             C::SetPair { step, pair, gesture } => self.set_pair(step, pair, gesture),
+            C::Object { step, action, gesture } => self.set_object(step, action, gesture),
             C::SetText { id, text, font } => self.change(|d, _| {
                 if let Some(Op::Shape { shape }) = d.step_mut(id.0).map(|s| &mut s.op) {
                     (shape.text, shape.font) = (text, font);
@@ -1116,8 +1132,8 @@ impl Engine {
                     self.open_step(step)
                 }
                 // It is changed in the panel for whatever is selected.
-                Some(Op::Pair { .. }) => {
-                    self.selection = (0..2).map(|i| BodyId(step, i)).filter(|b| self.design.out(*b).is_some_and(|o| !o.removed)).collect();
+                Some(Op::Pair { .. } | Op::Object { .. }) => {
+                    self.selection = (0..=u8::MAX).map(|i| BodyId(step, i)).filter(|b| self.design.out(*b).is_some_and(|o| !o.removed)).collect();
                 }
                 _ => {}
             },
@@ -1394,6 +1410,7 @@ impl Engine {
             .collect();
         names.sort_by_key(|n| n.to_lowercase());
         self.state.library = names;
+        self.list_presets();
     }
 
     fn part_path(&self, name: &str) -> Option<PathBuf> {
@@ -1757,6 +1774,7 @@ impl Engine {
                 let step = d.add(Op::Pair { pair: Pair::new(kind) }, outs.into());
                 *s = vec![BodyId(step, 0), BodyId(step, 1)];
             }),
+            What::Object(maker) => self.add_object(&maker, place, color),
             What::Part(name) => match self.part_path(&name) {
                 Some(path) => self.job(Job::Load { path, why: Loading::Part(place) }),
                 None => self.state.warning = Some(format!("There is no part called {name}.")),
@@ -2573,6 +2591,7 @@ impl Engine {
                 Op::Combine { kind: Combine::Intersect, .. } => "intersect".into(),
                 Op::Split { .. } => "split".into(),
                 Op::Sculpt { .. } => "sculpt".into(),
+                Op::Object { object } => format!("object-{}", object.maker),
                 op => kind_of(op).into(),
             },
             name: match &s.op {
@@ -2594,6 +2613,7 @@ impl Engine {
                 // Its bodies have names of their own.
                 Op::Mechanism { .. } => "Mechanism".into(),
                 Op::Track { .. } => "Track".into(),
+                Op::Object { object } => object.name().into(),
                 Op::Pair { pair } => match pair.kind {
                     PairKind::Bevel => "Bevel gears",
                     PairKind::Worm => "Worm and wheel",
@@ -2622,11 +2642,15 @@ impl Engine {
             d.position = [b[0][1], b[1][1], b[2][0]].map(tidy);
             d.size = [0, 1, 2].map(|k| tidy(b[k][2] - b[k][0]));
         }
-        if let Some(BodyId(step, _)) = self.selection.first().copied().filter(|f| self.selection.iter().all(|s| s.0 == f.0))
-            && let Some(Op::Pair { pair }) = self.design.step(step).map(|s| &s.op)
-        {
-            let facts = if pair.check().is_ok() { pair.facts() } else { vec![] };
-            d.pair = Some(PairState { step, pair: *pair, facts });
+        if let Some(BodyId(step, _)) = self.selection.first().copied().filter(|f| self.selection.iter().all(|s| s.0 == f.0)) {
+            match self.design.step(step).map(|s| &s.op) {
+                Some(Op::Pair { pair }) => {
+                    let facts = if pair.check().is_ok() { pair.facts() } else { vec![] };
+                    d.pair = Some(PairState { step, pair: *pair, facts });
+                }
+                Some(Op::Object { object }) => d.object = Some(self.object_state(step, object)),
+                _ => {}
+            }
         }
         let [id] = self.selection[..] else { return b.map(|_| d) };
         if let Some(i) = self.item(id) {
@@ -2649,7 +2673,7 @@ impl Engine {
             Op::ByColor { depth, .. } => d.depth = Some(*depth),
             Op::Import { name, scale, .. } => d.import = Some((name.clone(), *scale)),
             Op::Kept { .. } => {}
-            Op::Stretch { .. } | Op::Pair { .. } => {}
+            Op::Stretch { .. } | Op::Pair { .. } | Op::Object { .. } => {}
             op => d.made_by = Some(kind_of(op).into()),
         }
         if let Some(i) = self.item(id) {

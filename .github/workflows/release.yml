@@ -46,6 +46,9 @@ jobs:
       - name: Test
         run: cargo test --release --locked --workspace --no-fail-fast
 
+      - name: Check the licenses of included parts
+        run: python3 scripts/licenses.py --check
+
       - name: Build the app
         run: npx tauri build --bundles app,dmg -- --locked
 

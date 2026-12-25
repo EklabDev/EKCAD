@@ -17,6 +17,9 @@ export async function choosePicture() {
   if (path) draw({ do: "picture", path });
 }
 
+/** Asks for a PNG or JPG. */
+export const askPicture = () => open({ filters: [{ name: "Pictures", extensions: PICTURES }] });
+
 export async function importShapes() {
   const path = await open({ filters: [{ name: "3D shapes", extensions: ["stl", "obj", "3mf", "step", "stp"] }] });
   if (path) send({ type: "bring", path });

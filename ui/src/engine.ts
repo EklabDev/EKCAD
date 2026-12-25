@@ -40,7 +40,7 @@ export type Make =
   | { do: "target"; id: BodyId }
   | { do: "choose"; field: string; value: string }
   | { do: "finish" | "cancel" };
-export type What = { shape: string } | { pair: PairKind } | { part: string };
+export type What = { shape: string } | { pair: PairKind } | { object: string } | { part: string };
 export type PairKind = "bevel" | "worm";
 type Bore = { shape: BoreShape; size: number };
 /** Two gears whose shafts are not parallel. */
@@ -62,6 +62,23 @@ export type Pair = {
   turn: number;
   flat: boolean;
 };
+/** What a setting is set to. Numbers are formulas, choices are keys. */
+export type Value = string | boolean | number | { name: string; stamp: number };
+export type SettingKind =
+  | { type: "number"; least: number; most: number; unit: string; whole: boolean }
+  | { type: "choice"; options: [key: string, name: string][] }
+  | { type: "switch" }
+  | { type: "text"; longest: number; lines: boolean }
+  | { type: "color"; pieces: string[] }
+  | { type: "picture" };
+export type Setting = { key: string; name: string; group: string; kind: SettingKind; value: Value | null; result: string | null; problem: string | null };
+/** Something made from settings. Only those that matter now are here. */
+export type ObjectState = { step: number; maker: string; name: string; settings: Setting[]; presets: string[]; own: string[] };
+export type ObjectEdit =
+  | { do: "set"; key: string; value: Value }
+  | { do: "picture"; key: string; path: string }
+  | { do: "preset"; name: string; own: boolean }
+  | { do: "savePreset" | "removePreset"; name: string };
 export type PairState = { step: number; pair: Pair; facts: [string, string][] };
 
 /** Artwork (0 for the plate), one of its shapes, and a part of what is left of that. */
@@ -418,6 +435,7 @@ export type Command =
   | { type: "savePart"; name: string }
   | { type: "setShape"; id: BodyId; field: string; value: number }
   | { type: "setPair"; step: number; pair: Pair; gesture: number }
+  | { type: "object"; step: number; action: ObjectEdit; gesture: number }
   | { type: "setText"; id: BodyId; text: string; font: string }
   | { type: "setPosition" | "setRotation"; axis: number; value: number }
   | { type: "setScale"; value: number }
@@ -506,6 +524,7 @@ export type Details = {
   triangles: number;
   madeBy: string | null;
   pair: PairState | null;
+  object: ObjectState | null;
   volume: number | null;
   area: number | null;
   sculpt: { step: number; paused: boolean; behind: boolean; earlier: boolean; lost: number } | null;
@@ -589,7 +608,7 @@ export type State = {
   sketches: { id: number; name: string; hidden: boolean }[];
   parameters: [name: string, formula: string, value: string][];
 };
-export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[] };
+export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[]; objects: [key: string, name: string, about: string][] };
 /** A color that is not in the printer is only offered where it is used already. */
 export type Color = [name: string, css: string, loaded?: boolean];
 
@@ -667,4 +686,5 @@ export function useCatalog(): Catalog | null {
   return catalog;
 }
 
+export const licenses = () => invoke<[name: string, text: string][]>("licenses");
 export const showParts = () => void invoke("show_parts");

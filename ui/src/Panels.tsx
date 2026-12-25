@@ -2,10 +2,11 @@ import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "
 import { type BodyId, type Catalog, type Cut, type Row, same, send, showParts, type State, type StepRow, type What } from "./engine";
 import { clamp, Icon, NumberField, Swatches, TextField } from "./fields";
 import { Amounts, ImportInfo, LineUp } from "./Finish";
+import { ObjectPanel } from "./Object";
 import { PairPanel } from "./Pair";
 import { ColorDepth, SculptInfo } from "./Sculpt";
 import { hintKey, sizes } from "./settings";
-import { EDITABLE, FeatureButtons } from "./Sketch";
+import { canEdit, FeatureButtons } from "./Sketch";
 
 type Props = { state: State; catalog: Catalog };
 
@@ -28,6 +29,14 @@ export function Library({ state, catalog, color }: Props & { color: number }) {
           ))}
         </div>
         <p className="hint">Drag into the view, or click to add.</p>
+      </section>
+      <section>
+        <h2>Made to size</h2>
+        <div className="tiles two">
+          {catalog.objects.map(([key, name]) => (
+            <Tile key={key} what={{ object: key }} icon={`object-${key}`} name={name} color={color} />
+          ))}
+        </div>
       </section>
       <section>
         <h2>Gear pairs</h2>
@@ -393,6 +402,7 @@ export function Properties(p: Props & { color: number; setColor: (c: number) => 
         {single && d?.cut && <CutFields cut={d.cut} onChange={(cut) => send({ type: "setCut", step: single[0], cut })} />}
       </section>
 
+      {d?.object && <ObjectPanel key={`object ${d.object.step}`} object={d.object} catalog={catalog} />}
       {single && d?.sculpt && <SculptInfo info={d.sculpt} />}
       {single && d?.import && <ImportInfo step={single[0]} name={d.import[0]} scale={d.import[1]} />}
       {ids.length > 1 && <LineUp count={ids.length} />}
@@ -614,7 +624,7 @@ export function Timeline({ state, busy, onMenu }: { state: State; busy: boolean;
               }}
               onPointerCancel={() => setDrag(null)}
               onClick={() => !moved.current && select(s)}
-              onDoubleClick={() => EDITABLE.includes(s.kind) && send({ type: "editStep", step: s.id })}
+              onDoubleClick={() => canEdit(s.kind) && send({ type: "editStep", step: s.id })}
             >
               <Icon name={s.kind} />
             </button>
@@ -626,7 +636,7 @@ export function Timeline({ state, busy, onMenu }: { state: State; busy: boolean;
       <div className="about">{text}</div>
       {current && !busy && (
         <div className="tools">
-          {EDITABLE.includes(current.kind) && <button onClick={() => send({ type: "editStep", step: current.id })}>Edit</button>}
+          {canEdit(current.kind) && <button onClick={() => send({ type: "editStep", step: current.id })}>Edit</button>}
           <button onClick={() => send({ type: "suppress", step: current.id, on: !current.suppressed })}>{current.suppressed ? "Turn on" : "Turn off"}</button>
           <button title="Remove this step. What it was made from comes back." onClick={() => send({ type: "removeStep", step: current.id })}>Remove step</button>
         </div>

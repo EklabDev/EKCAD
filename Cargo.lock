@@ -936,6 +936,7 @@ dependencies = [
  "bytemuck",
  "ekcad-core",
  "glam",
+ "image",
  "png",
  "pollster",
  "serde",
