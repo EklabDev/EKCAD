@@ -21,6 +21,13 @@ cargo run --release -p ekcad-core --example speed
 cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 ```
 
+## Release
+
+1. Set the new version in `src-tauri/tauri.conf.json` and the three `Cargo.toml` files, and commit.
+2. Tag it and push the tag: `git tag 1.1 && git push origin 1.1`.
+
+[GitHub Actions](.github/workflows/release.yml) then tests and builds the app and puts a DMG on the tag's release page. It stops if the tag and the version differ. The app is not notarized, so macOS blocks the first start until you click "Open Anyway" in System Settings > Privacy & Security.
+
 ## Layout
 
 | Folder | What it holds |
