@@ -6,7 +6,8 @@ A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQU
 - **Sketch:** constraints, sizes and formulas, tracing a picture, and the features that make solids
 - **Sculpt:** brushes, protected areas, painting, even remesh and fewer triangles
 - **Made to size:** objects made from a list of settings, with presets (new since 1.0)
-- **Mechanism, Track, Sign:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
+- **Keyboard:** keycaps in eight profiles, for one key or a whole ISO or ANSI set, from a KiCad board or a Keyboard Layout Editor file, with a clicker and a fit strip (new since 1.0)
+- **Keyboard, Mechanism, Track, Sign:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
 
 It imports STL, 3MF, OBJ, STEP, SVG, DXF and pictures, and exports STL, 3MF, GLB and STEP.
 
@@ -53,7 +54,7 @@ Add an entry to `PLUGINS` in `ui/src/plugins.tsx` with its tools, columns, right
 
 ## Adding an object with settings
 
-Write a `Maker` like `crates/ekcad-core/src/storage_box.rs`: its settings, its ready-made presets, the names of its bodies and a function that builds them. Add it to `MAKERS` in `object.rs`, and give it an icon in `ui/src/fields.tsx`. The settings panel, presets, formulas, undo and saving then work without more code.
+Write a `Maker` like `crates/ekcad-core/src/storage_box.rs`: its settings, its ready-made presets, the names of its bodies and a function that builds them. Add it to `MAKERS` in `object.rs`, say in `place` whether Build or Keyboard offers it, and give it an icon in `ui/src/fields.tsx`. The settings panel, presets, formulas, undo and saving then work without more code.
 
 Mesh data never enters the web page. The page sends small commands and shows the state it gets back.
 

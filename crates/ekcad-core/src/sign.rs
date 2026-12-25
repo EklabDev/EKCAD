@@ -162,7 +162,7 @@ pub struct Paint {
 }
 
 /// Outlines as text: a start and then steps, in 1/10,000 mm.
-mod packed {
+pub(crate) mod packed {
     use super::Loops;
     use glam::DVec2;
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};

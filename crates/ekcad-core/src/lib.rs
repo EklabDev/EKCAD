@@ -4,6 +4,7 @@
 pub mod bring;
 pub mod brush;
 pub mod by_color;
+pub mod clicker;
 pub mod color;
 pub mod design;
 pub mod edit;
@@ -16,6 +17,10 @@ pub mod font;
 pub mod formula;
 pub mod geom;
 pub mod import;
+pub mod keycap;
+pub mod keyset;
+pub mod kit;
+pub mod layouts;
 pub mod mechanism;
 pub mod mesh;
 pub mod motion;

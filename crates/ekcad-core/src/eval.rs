@@ -210,6 +210,8 @@ impl Evaluator {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_object(step, object, &values)))
                     .unwrap_or_else(|_| Err(format!("This {} failed inside the geometry code.", object.name().to_lowercase())))
                     .map(|m| Made { key, base, ..m })
+            } else if let Op::Keys { keys } = &step.op {
+                make_keys(step, keys, &values).map(|m| Made { key, base, ..m })
             } else {
                 // The kernel may fail hard on odd input. Never take the app down with it.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(step, &inputs, &values, &out.sketches, layout.as_ref())))
@@ -677,6 +679,18 @@ fn make_object(step: &Step, object: &crate::object::Object, values: &[f64]) -> R
     Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: vec![], note, sign: None, track: None })
 }
 
+fn make_keys(step: &Step, keys: &crate::keyset::KeySet, values: &[f64]) -> Result<Made, String> {
+    let made = crate::keyset::build(keys, values)?;
+    let parts = made.parts.into_iter().zip(&step.outs).map(|(p, o)| match (&p.geom, o.color.is_some() || !o.faces.is_empty()) {
+        (_, false) => Ok(p),
+        (crate::geom::Geom::Mesh(m), _) => Part::mesh(m.clone(), o.color).map(Arc::new),
+        (crate::geom::Geom::Solid(s), _) => Part::solid(s.lock().unwrap().clone(), o.color, &o.faces).map(Arc::new),
+        _ => Ok(p),
+    });
+    let note = Some(made.notes.join(" ")).filter(|n| !n.is_empty());
+    Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: made.spots, note, sign: None, track: None })
+}
+
 fn copies(step: &Step, body: &Body, join: bool, layout: &Layout) -> Result2 {
     let home = body.place.inverse();
     let mut list: Vec<Placed> = match layout {
@@ -736,7 +750,7 @@ fn make_new(step: &Step, inputs: &[Body], values: &[f64], sketches: &HashMap<Ste
             });
             Ok((parts.collect::<Result<_, _>>()?, note))
         }
-        Op::Sketch { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Object { .. } => Err("This makes no body of its own.".into()),
+        Op::Sketch { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Object { .. } | Op::Keys { .. } => Err("This makes no body of its own.".into()),
         Op::Stretch { by, shift, .. } => Ok((vec![finish(inputs[0].part.stretched(*by, *shift)?, 0)?], None)),
         Op::Feature { form, join, .. } => {
             let plane = form.profiles().first().and_then(|p| sketches.get(&p.sketch)).map(|d| d.plane).unwrap_or_default();

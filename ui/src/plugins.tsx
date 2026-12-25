@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 import { BenchView, type MechTool } from "./BenchView";
 import type { Column } from "./Columns";
-import { type Catalog, gestureFor, mech, newGesture, type OwnTrack, rail, sign as edit, type State, type TrackKind } from "./engine";
+import { type Catalog, gestureFor, keys, mech, newGesture, type OwnTrack, rail, sign as edit, type State, type TrackKind } from "./engine";
 import { importInto } from "./files";
 import { FlatView } from "./FlatView";
+import { keyPicked, KeysView, KeyTools, nudge, SetPanel } from "./Keyboard";
 import type { Item } from "./Menu";
 import { MechPanel, mechPicked, MechTools } from "./Mechanism";
 import { kept, shared } from "./settings";
@@ -44,6 +45,67 @@ export type Plugin = {
 
 const some = (key: string, p: { title: string; panel: ReactNode } | null): Column[] => (p ? [{ key, ...p }] : []);
 const count = (n: number, one: string, many: string) => (n === 1 ? one : `${n} ${many}`);
+
+// ---- Keyboard ----
+
+const keyboard: Plugin = {
+  key: "keyboard",
+  name: "Keyboard",
+  about: "Keycaps for one key or for a whole keyboard",
+  steps: ["keys"],
+  isOpen: (s) => s.keys !== null,
+  open: (step) => keys({ do: "open", step }),
+  close: () => keys({ do: "close" }),
+  tools: ({ state, catalog }) => <KeyTools state={state} k={state.keys!} catalog={catalog} />,
+  columns: ({ state, catalog }) => [
+    ...some("picked", keyPicked(state.keys!, catalog)),
+    { key: "whole", title: "Whole set", panel: <SetPanel k={state.keys!} catalog={catalog} /> },
+  ],
+  beside: ({ state, catalog, onMenu }) => <KeysView k={state.keys!} colors={catalog.colors} onMenu={onMenu} />,
+  hint: "Click a key. Hold Shift for more, or drag a box around several.",
+  menu: (state) => {
+    const { keys: all, picked } = state.keys!;
+    const same = (field: "row" | "size") => {
+      const first = all.find((k) => k.id === picked[0])!;
+      keys({ do: "pick", keys: all.filter((k) => String(k[field]) === String(first[field])).map((k) => k.id), extend: false });
+    };
+    if (picked.length === 0)
+      return {
+        items: [
+          { label: "Select all keys", keys: "⌘A", off: all.length === 0, run: () => keys({ do: "pick", keys: all.map((k) => k.id), extend: false }) },
+          null,
+          { label: "Done", run: () => keys({ do: "close" }) },
+        ],
+      };
+    return {
+      title: count(picked.length, "Key", "keys"),
+      items: [
+        { label: "Duplicate", keys: "⌘D", run: () => keys({ do: "duplicate", keys: picked }) },
+        { label: "Delete", keys: "⌫", run: () => keys({ do: "remove", keys: picked }) },
+        null,
+        { label: "Select the same row", run: () => same("row") },
+        { label: "Select the same size", run: () => same("size") },
+      ],
+    };
+  },
+  keys: (key, e, state) => {
+    const k = state.keys!;
+    const by = ({ arrowleft: [-0.25, 0], arrowright: [0.25, 0], arrowup: [0, 0.25], arrowdown: [0, -0.25] } as Record<string, [number, number]>)[key];
+    if (key === "cmd+a") {
+      e.preventDefault();
+      keys({ do: "pick", keys: k.keys.map((c) => c.id), extend: false });
+    } else if (key === "escape") k.picked.length > 0 ? keys({ do: "pick", keys: [], extend: false }) : keys({ do: "close" });
+    else if (k.picked.length === 0) return;
+    else if (key === "cmd+d") {
+      e.preventDefault();
+      keys({ do: "duplicate", keys: k.picked });
+    } else if (key === "backspace" || key === "delete") keys({ do: "remove", keys: k.picked });
+    else if (by) {
+      e.preventDefault();
+      nudge(k, e.shiftKey ? [by[0] * 4, by[1] * 4] : by);
+    }
+  },
+};
 
 // ---- Mechanism ----
 
@@ -274,7 +336,7 @@ const sign: Plugin = {
   },
 };
 
-export const PLUGINS: Plugin[] = [mechanism, track, sign];
+export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign];
 
 export const openPlugin = (state: State) => PLUGINS.find((p) => p.isOpen(state));
 
@@ -286,7 +348,7 @@ export const usePluginsOff = off.use;
 
 /** Build, Sketch and Sculpt always have their place in the bar. These are left. */
 export const PLACES = 2;
-const bar = kept<{ order: string[]; pins: string[] }>("ekcad.modes", { order: [], pins: ["mechanism", "track"] }, (v) => known(v.order) && known(v.pins));
+const bar = kept<{ order: string[]; pins: string[] }>("ekcad.modes", { order: [], pins: ["keyboard", "mechanism"] }, (v) => known(v.order) && known(v.pins));
 
 /** All plugins in the chosen order. New ones come last. */
 const ordered = () => {

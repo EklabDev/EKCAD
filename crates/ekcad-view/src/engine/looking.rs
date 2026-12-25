@@ -89,6 +89,8 @@ impl Engine {
             self.menu_mechanism(at);
         } else if self.tracking.is_some() {
             self.menu_track(at);
+        } else if self.keying.is_some() {
+            self.menu_keys(at);
         } else if !self.shaping() {
             match self.pick(at) {
                 Some((id, ..)) if self.selection.contains(&id) => {}

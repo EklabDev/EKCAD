@@ -113,7 +113,7 @@ pub struct Placed {
 }
 
 // Colours travel through the solid kernel as a palette number in the red channel.
-fn to_kernel(c: u8) -> Color {
+pub(crate) fn to_kernel(c: u8) -> Color {
     Color { r: c as f32 / 255.0, g: 0.0, b: 0.0 }
 }
 pub(crate) fn from_kernel(c: Option<&Color>) -> u8 {

@@ -62,8 +62,9 @@ impl Engine {
         });
     }
 
-    pub(super) fn set_object(&mut self, step: StepId, action: ObjectEdit, gesture: u64) {
-        let Some(Op::Object { object }) = self.design.step(step).map(|s| &s.op) else { return };
+    /// The object after an edit, with the picture that came with it. There is
+    /// none if the edit was about something else, or does not work.
+    pub(super) fn changed_object(&mut self, object: &Object, action: ObjectEdit) -> Option<(Object, Option<FileBytes>)> {
         let mut new = object.clone();
         let mut file = None;
         let done = match action {
@@ -81,28 +82,42 @@ impl Engine {
             }
             ObjectEdit::SavePreset { name } => {
                 let (maker, values) = (new.maker.clone(), new.preset(&self.design.parameters));
-                return self.save_preset(&maker, name.trim(), &values);
+                self.save_preset(&maker, name.trim(), &values);
+                return None;
             }
             ObjectEdit::RemovePreset { name } => {
                 if let Some(Err(e)) = self.preset_path(&new.maker, &name).map(std::fs::remove_file) {
                     self.state.warning = Some(format!("{name} could not be removed: {e}"));
                 }
-                return self.list_presets();
+                self.list_presets();
+                return None;
             }
         };
         if let Err(e) = done {
             self.state.warning = Some(e);
-            return;
+            return None;
         }
+        Some((new, file))
+    }
+
+    pub(super) fn set_object(&mut self, step: StepId, action: ObjectEdit, gesture: u64) {
+        let Some(object) = self.design.step(step).and_then(|s| s.op.object()).cloned() else { return };
+        let Some((new, file)) = self.changed_object(&object, action) else { return };
         let put = |d: &mut Design| {
             let Some(s) = d.step_mut(step) else { return };
-            let Op::Object { object } = &mut s.op else { return };
+            let whole_set = matches!(s.op, Op::Keys { .. });
+            let Some(object) = s.op.object_mut() else { return };
             // A color that is chosen here counts, even if the body was painted before.
             let changed = |s: &&Setting| object.values.get(&s.key) != new.values.get(&s.key);
             let colors: Vec<_> = new.shown().filter(changed).filter_map(|s| if let Kind::Color { pieces } = &s.kind { Some(pieces) } else { None }).collect();
             *object = new;
             s.file = file.or(s.file.take());
-            if !colors.is_empty() {
+            if whole_set && !colors.is_empty() {
+                for o in &mut s.outs {
+                    o.color = None;
+                    o.faces.clear();
+                }
+            } else if !colors.is_empty() {
                 let Op::Object { object } = &d.step(step).unwrap().op else { return };
                 let names = object.pieces(&d.parameters).unwrap_or_default();
                 for (name, out) in names.iter().zip(&mut d.step_mut(step).unwrap().outs) {

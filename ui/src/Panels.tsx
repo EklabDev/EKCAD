@@ -33,7 +33,7 @@ export function Library({ state, catalog, color }: Props & { color: number }) {
       <section>
         <h2>Made to size</h2>
         <div className="tiles two">
-          {catalog.objects.map(([key, name]) => (
+          {catalog.objects.filter((o) => o[3] === "build").map(([key, name]) => (
             <Tile key={key} what={{ object: key }} icon={`object-${key}`} name={name} color={color} />
           ))}
         </div>

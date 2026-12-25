@@ -1,6 +1,6 @@
 # EKCAD 1.1 and 1.2 plan
 
-Reviewed on 2026-12-25, with your decisions in it. Stage 8 is built, the rest is not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+Reviewed on 2026-12-25, with your decisions in it. Stages 8 and 9 are built, the rest is not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
 
 ## 1. What is in it
 
@@ -15,7 +15,7 @@ Reviewed on 2026-12-25, with your decisions in it. Stage 8 is built, the rest is
 | **1.1 is released here** | | |
 | 14. Heads (version 1.2) | Kigurumi and furry heads | An anime full-face head in your size prints in parts, closes with its hinge, and can be worn |
 
-**Stage 8 was finished on 2026-12-25.** The test object is a storage box, under "Made to size" in Build. Until stage 9 the pinned plugins are Mechanism and Track.
+**Stage 8 was finished on 2026-12-25.** The test object is a storage box, under "Made to size" in Build. The pinned plugins are Keyboard and Mechanism.
 
 Stages 9 to 13 can be reordered. Each one ends with something you can use.
 
@@ -70,6 +70,15 @@ KeyV2 is GPL-3 and takes 14 seconds for one cap with your installed OpenSCAD (me
 | KC-7 | Clicker preset: one to four keys with a small case | Must |
 | KC-8 | Fit test: a strip of stems with rising clearance, to find what suits your printer | Must |
 | KC-10 | Artisan caps: sculpt or put a model on top while the stem stays exact | Should |
+
+**Built in stage 9 on 2026-12-25.** What to know about it:
+
+- **Shapes.** SA uses its published rows and size. The heights of Cherry, OEM, DSA and XDA and the size of DCS are published too. The tilts of Cherry, OEM and MT3, and most of ASA, are estimates.
+- **Stems.** The Cherry MX cross and the 2U stabilizer distance are published sizes. The sizes for Choc, Alps and the clicker's switch opening are not confirmed. Print a fit strip before a set, the same way up as the caps.
+- **Not printed yet.** The full ISO set and the set for the 30-key steno board were sliced with Bambu Studio (X1C, 0.2 mm, tree supports). No cap was tried on a switch.
+- **Supports.** Caps are hollow, so they need supports inside when they stand upright. A full set does not fit on one plate: use Arrange in Bambu Studio.
+- **Artisan caps.** Turn on "Stem as its own body" under Making. Then sculpt the cap, or group a model with it, and the stem stays exact.
+- **Solids.** Caps are fine meshes unless "Exact solids" is on. An exact cap takes seconds to over a minute, and is made again each time the design is opened. A set has at most 128 keys.
 
 ### Board and case
 

@@ -26,6 +26,7 @@ pub fn maker() -> Maker {
         key: "storageBox",
         name: "Storage box",
         about: "With compartments, a lid and a label",
+        place: "build",
         settings: vec![
             Setting::length(size, "width", "Width", "80", [10.0, 500.0]),
             Setting::length(size, "depth", "Depth", "60", [10.0, 500.0]),

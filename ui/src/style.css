@@ -214,6 +214,17 @@ section .check { margin-top: 10px; }
 }
 .objects.mount { margin-top: 14px; }
 
+/* Keyboard mode. */
+.keys g { cursor: pointer; }
+.keys .cap { stroke: #14161a; stroke-width: 1; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.keys .top { fill: rgb(255 255 255 / 0.14); stroke: rgb(0 0 0 / 0.12); stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
+.keys text, .keys .homing { pointer-events: none; user-select: none; -webkit-user-select: none; font-weight: 600; }
+.keys .homing { fill: rgb(0 0 0 / 0.45); }
+.keys g:hover .cap { stroke: #ffc48c; stroke-width: 2; }
+.keys g[data-overlap="true"] .cap { stroke: #eb283c; stroke-width: 3; }
+.keys g[data-picked="true"] .cap { stroke: var(--accent); stroke-width: 3; }
+.stack.keyed { margin-top: 8px; }
+
 /* Mechanism mode. */
 .bench > svg { cursor: default; }
 .bench[data-tool="bar"] > svg, .bench[data-tool="pivot"] > svg, .bench[data-tool="gear"] > svg { cursor: crosshair; }

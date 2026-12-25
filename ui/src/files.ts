@@ -20,6 +20,12 @@ export async function choosePicture() {
 /** Asks for a PNG or JPG. */
 export const askPicture = () => open({ filters: [{ name: "Pictures", extensions: PICTURES }] });
 
+/** Asks for a drawing. */
+export const askDrawing = () => open({ filters: [{ name: "Drawings", extensions: DRAWINGS }] });
+
+/** Asks for a keyboard: a KiCad board, or a file from Keyboard Layout Editor. */
+export const askLayout = () => open({ filters: [{ name: "Boards and layouts", extensions: ["kicad_pcb", "json", "txt"] }] });
+
 export async function importShapes() {
   const path = await open({ filters: [{ name: "3D shapes", extensions: ["stl", "obj", "3mf", "step", "stp"] }] });
   if (path) send({ type: "bring", path });

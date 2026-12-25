@@ -5,9 +5,9 @@ import { askPicture } from "./files";
 import { Formula } from "./Sketch";
 
 /** All settings of an object, as its maker describes them. */
-export function ObjectPanel({ object, catalog }: { object: ObjectState; catalog: Catalog }) {
+export function ObjectPanel({ object, catalog, onEdit }: { object: ObjectState; catalog: Catalog; onEdit?: (action: ObjectEdit, gesture: number) => void }) {
   const { step, settings } = object;
-  const edit = (action: ObjectEdit, gesture = 0) => send({ type: "object", step, action, gesture });
+  const edit = (action: ObjectEdit, gesture = 0) => onEdit ? onEdit(action, gesture) : send({ type: "object", step, action, gesture });
   const groups = [...new Set(settings.map((s) => s.group))];
   return (
     <section className="object">
@@ -42,6 +42,15 @@ function Field({ setting: s, catalog, onChange, onPicture }: { setting: Setting;
           {s.name}
           <select value={String(value)} onChange={(e) => onChange(e.target.value)}>
             {kind.options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select>
+        </label>
+      );
+    case "font":
+      return (
+        <label className="choice">
+          {s.name}
+          <select value={String(value)} onChange={(e) => onChange(e.target.value)}>
+            {[...new Set([String(value), ...catalog.fonts])].map((f) => <option key={f}>{f}</option>)}
           </select>
         </label>
       );

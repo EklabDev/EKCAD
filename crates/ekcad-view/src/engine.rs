@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 mod features;
 mod finishing;
+mod keying;
 mod looking;
 mod moving;
 mod objects;
@@ -33,6 +34,8 @@ mod sketching;
 mod tracking;
 pub use features::Make;
 pub use looking::{Facing, Menu};
+pub use keying::{KeyEdit, KeyRowState, KeyState};
+use keying::Keying;
 pub use moving::{Bench, Hold, MechEdit, MechState, Now, Track};
 pub use crate::worker::Output;
 pub use objects::{ObjectEdit, ObjectState, SettingState};
@@ -179,6 +182,8 @@ pub enum Command {
     Mechanism { action: MechEdit, gesture: u64 },
     /// The same for the track that is open.
     Track { action: TrackEdit, gesture: u64 },
+    /// The same for the set of keycaps that is open.
+    Keys { action: KeyEdit, gesture: u64 },
     SetSketch { step: StepId, name: Option<String>, hidden: Option<bool> },
     SetParameter { old: Option<String>, name: String, formula: String },
     RemoveParameter { name: String },
@@ -263,7 +268,10 @@ pub struct Catalog {
     fonts: Vec<String>,
     colors: Vec<(&'static str, String)>,
     /// Key, name and description of everything that is made from settings.
-    objects: Vec<[&'static str; 3]>,
+    /// The last one is the mode that offers it.
+    objects: Vec<[&'static str; 4]>,
+    /// Sizes and languages of ready-made keyboards.
+    keyboards: [Vec<(&'static str, &'static str)>; 2],
 }
 
 pub fn catalog() -> Catalog {
@@ -271,7 +279,8 @@ pub fn catalog() -> Catalog {
         shapes: Kind::ALL.iter().map(|k| (*k, k.name())).collect(),
         fonts: ekcad_core::font::names(),
         colors: PALETTE.iter().map(|(n, c)| (*n, format!("rgb({} {} {})", c[0], c[1], c[2]))).collect(),
-        objects: ekcad_core::object::MAKERS.iter().map(|m| [m.key, m.name, m.about]).collect(),
+        objects: ekcad_core::object::MAKERS.iter().filter(|m| !m.place.is_empty()).map(|m| [m.key, m.name, m.about, m.place]).collect(),
+        keyboards: [ekcad_core::layouts::SIZES.into(), ekcad_core::layouts::LANGUAGES.into()],
     }
 }
 
@@ -396,6 +405,7 @@ pub struct State {
     pub flat: Flat,
     pub mechanism: Option<MechState>,
     pub track: Option<TrackState>,
+    pub keys: Option<KeyState>,
     /// Where the mechanism is while it runs.
     #[serde(skip)]
     pub bench: Bench,
@@ -553,6 +563,7 @@ pub struct Engine {
     signing: Option<Signing>,
     moving: Option<Moving>,
     tracking: Option<Tracking>,
+    keying: Option<Keying>,
     /// The user's own presets, by the key of the maker.
     presets: HashMap<String, Vec<String>>,
     /// The user's own track systems and pieces.
@@ -669,6 +680,7 @@ impl Engine {
             signing: None,
             moving: None,
             tracking: None,
+            keying: None,
             presets: HashMap::new(),
             track_files: Default::default(),
             mover,
@@ -762,6 +774,7 @@ impl Engine {
                 self.signing.iter_mut().for_each(|s| s.follow = true);
                 self.moving.iter_mut().for_each(|s| s.follow = true);
                 self.tracking.iter_mut().for_each(|s| s.follow = true);
+                self.keying.iter_mut().for_each(|s| s.follow = true);
                 if self.moving.is_some() { self.fit_mechanism() } else { self.fit() }
             }
             C::Turn { yaw, pitch } => self.turn_to(yaw, pitch),
@@ -860,11 +873,13 @@ impl Engine {
             C::Sign { action, .. } if self.signing.is_none() && !matches!(action, SignEdit::Open { .. }) => {}
             C::Mechanism { action, .. } if self.moving.is_none() && !matches!(action, MechEdit::Open { .. }) => {}
             C::Track { action, .. } if self.tracking.is_none() && !matches!(action, TrackEdit::Open { .. }) => {}
+            C::Keys { action, .. } if self.keying.is_none() && !matches!(action, KeyEdit::Open { .. }) => {}
             C::Sign { action, gesture } => {
                 self.leave_sculpt();
                 self.finish_open();
                 self.close_mechanism();
                 self.close_track();
+                self.close_keys();
                 self.sign_with(action, gesture);
             }
             C::Mechanism { action, gesture } => {
@@ -872,6 +887,7 @@ impl Engine {
                 self.finish_open();
                 self.close_sign();
                 self.close_track();
+                self.close_keys();
                 self.mech_with(action, gesture);
             }
             C::Track { action, gesture } => {
@@ -879,13 +895,23 @@ impl Engine {
                 self.finish_open();
                 self.close_sign();
                 self.close_mechanism();
+                self.close_keys();
                 self.track_with(action, gesture);
+            }
+            C::Keys { action, gesture } => {
+                self.leave_sculpt();
+                self.finish_open();
+                self.close_sign();
+                self.close_mechanism();
+                self.close_track();
+                self.key_with(action, gesture);
             }
             C::Make { action } => {
                 self.leave_sculpt();
                 self.close_sign();
                 self.close_mechanism();
                 self.close_track();
+                self.close_keys();
                 self.make(action);
             }
             C::SetParameter { old, name, formula } => self.set_parameters(|d| d.set_parameter(old.as_deref(), &name, &formula)),
@@ -897,6 +923,7 @@ impl Engine {
                 self.close_sign();
                 self.close_mechanism();
                 self.close_track();
+                self.close_keys();
                 self.edit(other);
             }
         }
@@ -1128,6 +1155,7 @@ impl Engine {
                 Some(Op::Sign { .. }) => self.open_sign(Some(step)),
                 Some(Op::Mechanism { .. }) => self.open_mechanism(Some(step)),
                 Some(Op::Track { .. }) => self.open_track(Some(step)),
+                Some(Op::Keys { .. }) => self.open_keys(Some(step)),
                 Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. }) => {
                     self.open_step(step)
                 }
@@ -1307,6 +1335,7 @@ impl Engine {
         self.signing = None;
         self.moving = None;
         self.tracking = None;
+        self.keying = None;
         self.begin_next = None;
         self.drag = None;
         self.pending = None;
@@ -1462,6 +1491,7 @@ impl Engine {
                 self.follow_bodies();
                 self.mark_sign();
                 self.track_made();
+                self.keys_made();
             }
             Done::Stopped { rev } => {
                 if rev == self.rev && self.shown_rev != rev {
@@ -2006,6 +2036,9 @@ impl Engine {
         if let Some(step) = self.tracking.as_ref().and_then(|t| t.step) {
             return i.id.0 == step;
         }
+        if let Some(step) = self.keys_step() {
+            return i.id.0 == step;
+        }
         // An open mechanism draws its parts itself.
         if let Some(m) = &self.moving {
             return m.step.is_none() && !i.hidden && !i.used;
@@ -2044,6 +2077,8 @@ impl Engine {
                     self.press_mechanism(at, shift)
                 } else if self.tracking.is_some() {
                     self.press_track(at, shift)
+                } else if self.keying.is_some() {
+                    self.press_keys(at, shift)
                 } else if self.shaping() {
                     self.press_feature(at)
                 } else {
@@ -2291,6 +2326,9 @@ impl Engine {
         if self.tracking.is_some() {
             return self.hover_track(at);
         }
+        if self.keying.is_some() {
+            return;
+        }
         if self.open.is_some() {
             return self.hover_feature(at);
         }
@@ -2492,6 +2530,7 @@ impl Engine {
         self.signing.iter_mut().for_each(|s| s.follow = false);
         self.moving.iter_mut().for_each(|s| s.follow = false);
         self.tracking.iter_mut().for_each(|s| s.follow = false);
+        self.keying.iter_mut().for_each(|s| s.follow = false);
     }
 
     fn fit(&mut self) {
@@ -2530,6 +2569,7 @@ impl Engine {
             flat: self.flat(),
             mechanism: self.mech_state(),
             track: self.track_state(),
+            keys: self.key_state(),
             bench: self.bench.clone(),
             feature: self.feature_state(),
             sketches: self.sketch_rows(),
@@ -2614,6 +2654,7 @@ impl Engine {
                 Op::Mechanism { .. } => "Mechanism".into(),
                 Op::Track { .. } => "Track".into(),
                 Op::Object { object } => object.name().into(),
+                Op::Keys { keys } => keys.name.clone(),
                 Op::Pair { pair } => match pair.kind {
                     PairKind::Bevel => "Bevel gears",
                     PairKind::Worm => "Worm and wheel",
@@ -2866,6 +2907,7 @@ impl Engine {
             && self.signing.is_none()
             && self.moving.is_none()
             && self.tracking.is_none()
+            && self.keying.is_none()
             && self.open.is_none()
             && self.state.mode == Mode::Select
             && self.pending.is_none()

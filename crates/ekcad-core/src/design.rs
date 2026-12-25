@@ -9,6 +9,7 @@ use crate::geom::{Combine, Cut, EdgeRef, FaceRef, Placement};
 use crate::mesh::SculptMesh;
 use crate::shape::Shape;
 use crate::mechanism::Mechanism;
+use crate::keyset::{KeySet, STEMS};
 use crate::object::Object;
 use crate::pairs::Pair;
 use crate::track::Track;
@@ -31,6 +32,8 @@ pub enum Op {
     Shape { shape: Shape },
     /// Made from settings that its maker describes.
     Object { object: Object },
+    /// Keycaps, one body for each key.
+    Keys { keys: KeySet },
     Combine { kind: Combine, inputs: Vec<BodyId> },
     Split { input: BodyId, cut: Cut },
     Sculpt {
@@ -206,7 +209,7 @@ impl Op {
     /// Every body and every sketch this step refers to.
     fn refs(&mut self) -> (Vec<&mut BodyId>, Vec<&mut StepId>) {
         match self {
-            Op::Shape { .. } | Op::Object { .. } => (vec![], vec![]),
+            Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } => (vec![], vec![]),
             Op::Combine { inputs, .. } => (inputs.iter_mut().collect(), vec![]),
             Op::Split { input, .. }
             | Op::Sculpt { input, .. }
@@ -257,6 +260,20 @@ impl Op {
         }
     }
 
+    /// The settings of an object, or those of a whole set of keys.
+    pub fn object(&self) -> Option<&Object> {
+        match self {
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } => Some(object),
+            _ => None,
+        }
+    }
+    pub fn object_mut(&mut self) -> Option<&mut Object> {
+        match self {
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } => Some(object),
+            _ => None,
+        }
+    }
+
     pub fn formulas(&self) -> Vec<&String> {
         match self {
             Op::Feature { form, .. } => form.formulas(),
@@ -264,7 +281,7 @@ impl Op {
             Op::Shell { thickness, .. } => vec![thickness],
             Op::Plane { plane, .. } => vec![&plane.offset, &plane.angle],
             Op::Copies { how, .. } => how.formulas(),
-            Op::Object { object } => object.formulas(),
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } => object.formulas(),
             _ => vec![],
         }
     }
@@ -278,7 +295,7 @@ impl Op {
             Op::Shell { thickness, .. } => vec![thickness],
             Op::Plane { plane, .. } => vec![&mut plane.offset, &mut plane.angle],
             Op::Copies { how, .. } => how.formulas_mut(),
-            Op::Object { object } => object.formulas_mut(),
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } => object.formulas_mut(),
             _ => vec![],
         }
     }
@@ -378,7 +395,7 @@ impl Step {
     /// Bodies this step uses up.
     pub fn inputs(&self) -> Vec<BodyId> {
         match &self.op {
-            Op::Shape { .. } | Op::Object { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Kept { .. } => vec![],
+            Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Kept { .. } => vec![],
             Op::Combine { inputs, .. } => inputs.clone(),
             Op::Split { input, .. } | Op::Sculpt { input, .. } | Op::ByColor { input, .. } => vec![*input],
             op => op.passes().into_iter().collect(),
@@ -528,7 +545,7 @@ impl Design {
                         track.tab = None;
                     }
                 }
-                Op::Shape { .. } | Op::Object { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Import { .. } | Op::Kept { .. } => {}
+                Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Import { .. } | Op::Kept { .. } => {}
                 _ => {
                     if s.inputs().iter().any(|i| i.0 == id) {
                         orphans.push(step);
@@ -596,6 +613,20 @@ impl Design {
         for s in &mut self.steps {
             if let Op::Sign { sign } = &s.op {
                 s.outs.resize_with(if sign.inlay.is_some() { 2 } else { 1 }, Out::default);
+                continue;
+            }
+            if let Op::Keys { keys } = &mut s.op {
+                let place = s.outs.iter().find(|o| !o.removed).or(s.outs.first()).map_or(Placement::default(), |o| o.place);
+                // A cap that was deleted leaves the set.
+                keys.keys.retain(|k| k.fresh || s.outs.get(k.id as usize).is_none_or(|o| !o.removed));
+                let slots = keys.slots();
+                s.outs.resize_with(slots.len(), || Out { place, ..Default::default() });
+                for k in &mut keys.keys {
+                    if std::mem::take(&mut k.fresh) {
+                        [k.id as usize, k.id as usize + STEMS].into_iter().for_each(|i| _ = s.outs.get_mut(i).map(|o| *o = Out { place, ..Default::default() }));
+                    }
+                }
+                s.outs.iter_mut().zip(slots).filter(|(_, wanted)| !wanted).for_each(|(o, _)| *o = Out { place, removed: true, ..Default::default() });
                 continue;
             }
             if let Op::Object { object } = &s.op {

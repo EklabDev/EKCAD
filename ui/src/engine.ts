@@ -70,7 +70,8 @@ export type SettingKind =
   | { type: "switch" }
   | { type: "text"; longest: number; lines: boolean }
   | { type: "color"; pieces: string[] }
-  | { type: "picture" };
+  | { type: "picture" }
+  | { type: "font" };
 export type Setting = { key: string; name: string; group: string; kind: SettingKind; value: Value | null; result: string | null; problem: string | null };
 /** Something made from settings. Only those that matter now are here. */
 export type ObjectState = { step: number; maker: string; name: string; settings: Setting[]; presets: string[]; own: string[] };
@@ -79,6 +80,42 @@ export type ObjectEdit =
   | { do: "picture"; key: string; path: string }
   | { do: "preset"; name: string; own: boolean }
   | { do: "savePreset" | "removePreset"; name: string };
+export type KeyRow = "function" | "number" | "top" | "home" | "bottom" | "space";
+export type KeyOutline = "plain" | "isoEnter" | "stepped";
+/** A key of a set. Places and sizes are in units, with y to the back. */
+export type KeyCap = {
+  id: number;
+  at: [x: number, y: number];
+  size: [width: number, depth: number];
+  turn: number;
+  row: KeyRow;
+  outline: KeyOutline;
+  homing: "none" | "bar" | "dot";
+  dish: "cylinder" | "sphere" | "flat" | "arched" | null;
+  main: string;
+  shift: string;
+  alt: string;
+  front: string;
+  artName: string | null;
+  artFront: boolean;
+  second: boolean;
+  color: number | null;
+  ink: number | null;
+};
+export type KeyChange = Partial<Omit<KeyCap, "id" | "artName">> & { art?: null };
+export type KeyState = { step: number | null; name: string; keys: KeyCap[]; picked: number[]; style: ObjectState; overlap: number[] };
+export type KeyEdit =
+  | { do: "open"; step: number | null }
+  | { do: "close" }
+  | { do: "ready"; plan: { size: string; iso: boolean; language: string; stepped: boolean } }
+  | { do: "import"; path: string }
+  | { do: "add"; size: [number, number]; outline: KeyOutline }
+  | { do: "set"; keys: number[]; change: KeyChange }
+  | { do: "art"; keys: number[]; path: string }
+  | { do: "move"; keys: number[]; by: [number, number] }
+  | { do: "duplicate" | "remove"; keys: number[] }
+  | { do: "pick"; keys: number[]; extend: boolean }
+  | { do: "style"; action: ObjectEdit };
 export type PairState = { step: number; pair: Pair; facts: [string, string][] };
 
 /** Artwork (0 for the plate), one of its shapes, and a part of what is left of that. */
@@ -405,6 +442,7 @@ export type TrackEdit =
 
 export type Command =
   | { type: "track"; action: TrackEdit; gesture: number }
+  | { type: "keys"; action: KeyEdit; gesture: number }
   | { type: "mechanism"; action: MechEdit; gesture: number }
   | { type: "sign"; action: SignEdit; gesture: number }
   | { type: "area"; window: number[]; origin: number[]; size: number[]; scale: number }
@@ -605,10 +643,11 @@ export type State = {
   sign: SignState | null;
   mechanism: MechState | null;
   track: TrackState | null;
+  keys: KeyState | null;
   sketches: { id: number; name: string; hidden: boolean }[];
   parameters: [name: string, formula: string, value: string][];
 };
-export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[]; objects: [key: string, name: string, about: string][] };
+export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[]; objects: [key: string, name: string, about: string, place: string][]; keyboards: [sizes: [string, string][], languages: [string, string][]] };
 /** A color that is not in the printer is only offered where it is used already. */
 export type Color = [name: string, css: string, loaded?: boolean];
 
@@ -622,6 +661,8 @@ export const outlines = () => invoke<Outlines>("outlines");
 export const mech = (action: MechEdit, gesture = 0) => send({ type: "mechanism", action, gesture });
 /** The same for the track that is open. */
 export const rail = (action: TrackEdit, gesture = 0) => send({ type: "track", action, gesture });
+/** The same for the set of keycaps that is open. */
+export const keys = (action: KeyEdit, gesture = 0) => send({ type: "keys", action, gesture });
 export const look = () => invoke<[yaw: number, pitch: number]>("look");
 export const pose = () => invoke<Now>("pose");
 export const tracks = () => invoke<Track[]>("tracks");

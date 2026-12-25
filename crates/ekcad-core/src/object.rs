@@ -37,6 +37,8 @@ pub enum Kind {
     /// The pieces that have this color, or all of them if there are none here.
     Color { pieces: Vec<String> },
     Picture,
+    /// The name of a font on this Mac.
+    Font,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -58,6 +60,12 @@ impl Setting {
     }
     pub fn length(group: &str, key: &str, name: &str, start: &str, [least, most]: [f64; 2]) -> Self {
         Self::new(group, key, name, Kind::Number { least, most, unit: "mm".into(), whole: false }, Some(start.into()))
+    }
+    pub fn angle(group: &str, key: &str, name: &str, start: &str, [least, most]: [f64; 2]) -> Self {
+        Self::new(group, key, name, Kind::Number { least, most, unit: "°".into(), whole: false }, Some(start.into()))
+    }
+    pub fn font(group: &str, key: &str, name: &str, start: &str) -> Self {
+        Self::new(group, key, name, Kind::Font, Some(start.into()))
     }
     pub fn count(group: &str, key: &str, name: &str, start: &str, [least, most]: [f64; 2]) -> Self {
         Self::new(group, key, name, Kind::Number { least, most, unit: String::new(), whole: true }, Some(start.into()))
@@ -92,6 +100,7 @@ impl Setting {
             (Kind::Number { .. }, Value::Text(t)) => t.len() <= 500,
             (Kind::Choice { options }, Value::Text(t)) => options.iter().any(|o| o.0 == *t),
             (Kind::Switch, Value::On(_)) | (Kind::Color { .. }, Value::Color(_)) | (Kind::Picture, Value::Picture { .. }) => true,
+            (Kind::Font, Value::Text(t)) => t.len() <= 200,
             (Kind::Text { longest, lines }, Value::Text(t)) => t.chars().count() <= *longest && (*lines || !t.contains('\n')),
             _ => false,
         }
@@ -127,6 +136,8 @@ pub struct Maker {
     pub key: &'static str,
     pub name: &'static str,
     pub about: &'static str,
+    /// The mode that offers it: "build", the key of a plugin, or nothing.
+    pub place: &'static str,
     pub settings: Vec<Setting>,
     pub presets: Vec<Preset>,
     /// The names of the bodies it makes with these settings.
@@ -135,7 +146,7 @@ pub struct Maker {
     pub build: fn(&Given) -> Result<(Vec<Part>, Vec<String>), String>,
 }
 
-pub static MAKERS: LazyLock<Vec<Maker>> = LazyLock::new(|| vec![crate::storage_box::maker()]);
+pub static MAKERS: LazyLock<Vec<Maker>> = LazyLock::new(|| vec![crate::storage_box::maker(), crate::keyset::maker(), crate::clicker::clicker(), crate::clicker::fit_strip()]);
 
 /// An object in a design: which maker it has, and all its settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
