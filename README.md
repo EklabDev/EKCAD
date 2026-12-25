@@ -47,3 +47,11 @@ The app keeps your library parts, track systems, track pieces and the recovery c
 Add an entry to `PLUGINS` in `ui/src/plugins.tsx` with its tools, columns, right-click menu and keys. What it makes is a step kind in `crates/ekcad-core`, and what it does while open is a module in `crates/ekcad-view/src/engine`.
 
 Mesh data never enters the web page. The page sends small commands and shows the state it gets back.
+
+## License
+
+Copyright 2026 Edward Wong and EKLAB, who own EKCAD.
+
+EKCAD is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). It is free for personal and other noncommercial use. **Business use needs written approval from EKLAB or Edward Wong.**
+
+Parts made by others keep their own licenses, among them OpenCASCADE (LGPL 2.1 with an exception) and cadrum (MIT).

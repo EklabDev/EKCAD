@@ -1,0 +1,211 @@
+# EKCAD 1.1 and 1.2 plan
+
+Reviewed on 2026-12-25, with your decisions in it. Nothing here is built yet. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+
+## 1. What is in it
+
+| Stage | Contents | Done when |
+|---|---|---|
+| 8. Foundation | Shorter mode bar, one shared settings panel for parametric objects, license inside the app | Five modes at most show in the bar, and a test object with settings works from the panel, a file and undo |
+| 9. Keycaps | Keyboard plugin, part 1 | A full 105-key ISO set and the set for the 30-key steno board export and slice, and one printed cap fits a switch |
+| 10. Keyboard case | Keyboard plugin, part 2: board import, plate, case, tilt | The KisledG6 board gets a tilted case, and the printed case takes the real board |
+| 11. Lithophane | Flat and curved, white and color | A flat color picture and a curved white one print and look right against a light |
+| 12. SCAD | Run a folder of SCAD files with a settings panel | KeyV2 opens from its folder, and changing a setting or the text beside the view changes the result |
+| 13. AI (MCP) | Let AI apps see and change the open design | An AI app makes a keycap set and a case from a written request, and each change can be undone |
+| **1.1 is released here** | | |
+| 14. Heads (version 1.2) | Kigurumi and furry heads | An anime full-face head in your size prints in parts, closes with its hinge, and can be worn |
+
+Stages 9 to 13 can be reordered. Each one ends with something you can use.
+
+Reasons for this order:
+
+- The shared settings panel comes first, because four of the five ideas are "an object with many settings". Built once, it also gives the AI a list of what it can set.
+- Heads come last. They are the largest and least certain part, and they use Sculpt, splitting and the AI connection.
+
+## 2. Mode bar
+
+| ID | Requirement | Priority |
+|---|---|---|
+| MB-1 | At most five modes in the bar, on one line, then "More" with the rest | Must |
+| MB-2 | Build, Sketch and Sculpt always stay. The other two places are plugins you pin | Must |
+| MB-3 | A mode opened from More takes the last place while it is open, so you always see where you are | Must |
+| MB-4 | Pin and reorder in the Plugins window. Command search finds every mode | Must |
+
+Pinned places do not move on their own. A bar that reorders itself by recent use makes you look for the button each time.
+
+## 3. Shared settings for parametric objects
+
+| ID | Requirement | Priority |
+|---|---|---|
+| PO-1 | An object describes its settings: name, group, kind (number, choice, switch, text, color, picture), limits and unit. One panel shows them all | Must |
+| PO-2 | Presets: ready-made, and your own saved ones | Must |
+| PO-3 | Number fields take formulas and named sizes, as elsewhere | Must |
+| PO-4 | The result is a normal body: color, cut, sculpt and export work on it | Must |
+
+## 4. Keyboard plugin
+
+### Keycaps
+
+KeyV2 is GPL-3 and takes 14 seconds for one cap with your installed OpenSCAD (measured). So the plan is to build keycaps ourselves, as real solids, with the same settings under the same names. No KeyV2 code is copied. KeyV2 itself still works through the SCAD plugin.
+
+| ID | Requirement | Priority |
+|---|---|---|
+| KC-1 | Profiles: Cherry MX (Cherry profile) and SA first, then OEM, DSA, DCS, XDA, ASA, MT3. The shapes are matched to measurements, not guaranteed identical | Must |
+| KC-2 | Settings as in KeyV2: key size, top size, height, tilt, skew, wall, top thickness, corner radius, dish type and depth | Must |
+| KC-3 | Stems: Cherry MX, box, Choc, Alps, with adjustable fit. Stabilizer stems for 2u and wider | Must |
+| KC-4 | Legends: any Mac font or an SVG, on top or front, engraved, raised, or as a second color flush with the surface | Must |
+| KC-5 | Homing bar or dots, spacebar with outward dish | Must |
+| KC-12 | **Size in U:** pick 1, 1.25, 1.5, 1.75, 2, 2.25, 2.75, 3, 6, 6.25, 6.5 or 7, or type any other. 1U is the normal key. Tall 2U keys for the number pad | Must |
+| KC-13 | **Row:** pick the row and the cap gets that row's height and tilt for its profile. In a set, the row comes from the key's place and can be changed. Flat profiles such as DSA and XDA are the same in every row | Must |
+| KC-11 | ISO Enter in its true shape, and stepped caps lock | Must |
+| KC-14 | **Full ISO keyboard:** a ready 105-key set with every size, row, stabilizer, homing bar and legend in place: function row, ISO Enter, short left Shift with the extra key beside it, arrows, navigation keys and number pad. Smaller sets from it: TKL, 75%, 65% and 60%. ANSI too | Must |
+| KC-15 | Legends for other languages: UK first, then German, French, Spanish and Nordic | Should |
+| KC-6 | Any other set from a layout: from your board file, from a KLE file, or built by clicking | Must |
+| KC-7 | Clicker preset: one to four keys with a small case | Must |
+| KC-8 | Fit test: a strip of stems with rising clearance, to find what suits your printer | Must |
+| KC-10 | Artisan caps: sculpt or put a model on top while the stem stays exact | Should |
+
+### Board and case
+
+| ID | Requirement | Priority |
+|---|---|---|
+| KB-1 | Import a KiCad board: outline, thickness, holes, and the position and rotation of every switch, controller and connector | Must |
+| KB-2 | Import Gerber and drill files: outline and holes. Switches are found from their hole pattern and you confirm them | Must |
+| KB-3 | Draw or edit the outline: around the board with an even margin, or your own sketch | Must |
+| KB-4 | Plate with switch cutouts (14 mm, adjustable) and stabilizer cutouts | Must |
+| KB-5 | Case: wall, floor, corner radius, edge style, height, space under the board | Must |
+| KB-6 | **Tilt:** typing angle by a wedge-shaped case or by feet, with front height shown | Must |
+| KB-7 | Mounting: standoffs at the board's screw holes, or a tray with a lip. Screw, heat-set insert or snap | Must |
+| KB-8 | Openings for USB and reset, placed from the board and movable | Must |
+| KB-9 | Split a case larger than the bed, with pegs and a hidden seam | Must |
+| KB-10 | Warn where parts, screws or caps touch, using the caps from this design | Must |
+| KB-11 | Gasket and top mounting | Should |
+| KB-12 | Split keyboards: left and right halves, mirrored, with tenting | Should |
+
+Checked with your boards (read only): the 30-key steno board and KisledG6 both contain a complete outline, and all 28 and 18 switches with their positions. The KiCad file is the better source, because **a Gerber file does not say what a switch is**. Your present steno case is 262 mm wide, wider than a 256 mm bed, so KB-9 matters from the start.
+
+## 5. Lithophane plugin
+
+| ID | Requirement | Priority |
+|---|---|---|
+| LI-1 | From a PNG or JPG: crop, brightness, contrast, invert, smooth, with a preview lit from behind | Must |
+| LI-2 | Shapes: flat, curved (part of a cylinder), double curved (part of a sphere), wavy | Must |
+| LI-3 | Thinnest and thickest point, size, frame, and a base plate or foot to stand on | Must |
+| LI-4 | White only: brightness becomes thickness, corrected for the filament | Must |
+| LI-5 | Color: thin cyan, magenta and yellow layers under a white relief. Dark comes from the white thickness, with black as an option | Must |
+| LI-6 | Every color is a separate body with its filament, so Bambu Studio needs no color matching | Must |
+| LI-7 | Calibration card to measure your filaments, and one saved value per filament | Must |
+
+Color works best **flat**. Lying on the bed, each color is a few layers and needs few filament changes. A curved one is printed standing, so the printer changes filament on nearly every layer. That is possible, but slow and wasteful. EKCAD says so once when you choose it.
+
+## 6. SCAD plugin
+
+| ID | Requirement | Priority |
+|---|---|---|
+| OS-1 | Choose a folder and a main file. Other files it uses are found | Must |
+| OS-2 | Settings panel made from the file's Customizer comments: groups, sliders, choices, text | Must |
+| OS-3 | Runs in the background, can be stopped, and keeps the last good result. Errors show the file and line | Must |
+| OS-4 | Runs again when a file changes, in EKCAD or in your own editor | Must |
+| OS-5 | The files are kept with the design, so it opens on another Mac | Must |
+| OS-7 | The code in a pane on the right, beside the 3D view: colored text, line numbers, errors marked on their line, a list of the files. Saving runs it | Must |
+| OS-8 | Needs a current OpenSCAD. A 2021 version is not used, and EKCAD says where to get a new one | Must |
+
+It uses the OpenSCAD app on your Mac instead of a copy inside EKCAD. That keeps every library working and keeps OpenSCAD's GPL license out of our code. The result is a mesh: it can be sculpted, cut and painted, but has no edges to fillet.
+
+Your OpenSCAD is from 2021 and made for Intel Macs. It is retired: EKCAD will only use the newer versions with the fast engine. Those are published as test versions, for example `OpenSCAD-2026.12.25.dmg` on files.openscad.org. Installing it replaces the old app, and is the first step of stage 12.
+
+The settings panel and the code show the same file. Moving a slider does not rewrite your code. "Write into the file" does that when you want it.
+
+Only the shape is taken over. Colors are added in EKCAD.
+
+A SCAD file can only read files, not run programs, but it can read any file you can. EKCAD asks before running a folder it has not seen.
+
+## 7. AI connection (MCP)
+
+EKCAD becomes a server that AI apps can connect to. EKCAD itself contains no AI and needs no key.
+
+| ID | Requirement | Priority |
+|---|---|---|
+| AI-1 | Works on the design that is open, and you see each change happen | Must |
+| AI-2 | Off until you switch it on. Reachable only from this Mac, with a secret key | Must |
+| AI-3 | About 20 clear tools instead of every internal command: look at the design, take a picture, add and change objects, sketch, combine, measure, check the print, export | Must |
+| AI-4 | Every change is a normal step with undo. "Undo what the AI did" takes back one whole request | Must |
+| AI-5 | Ask before saving over a file, exporting or deleting | Must |
+| AI-6 | Pictures of the view from any side, so the AI can check its own work | Must |
+| AI-7 | Every parametric object is available without extra work, through PO-1 | Must |
+
+It fits well: the app already runs on a list of commands, and the official Rust kit for MCP is actively updated. What an AI app sees of your design goes to that app's company. The switch says so.
+
+## 8. Head plugin (version 1.2)
+
+| ID | Requirement | Priority |
+|---|---|---|
+| HD-1 | Two families: anime character and furry | Must |
+| HD-2 | Your measurements first: head circumference, width, depth, chin to crown, eye distance, glasses. The inside is made to fit them, with padding | Must |
+| HD-3 | Face settings: face width, cheeks, chin, forehead, nose, eye shape, size, tilt, height and spacing, mouth shape and position, ears | Must |
+| HD-4 | A shelf of ready parts to pick by picture: face shapes, eyes, mouths, ears | Must |
+| HD-5 | Coverage: full first, then 3/4 and half face | Must |
+| HD-6 | Opening: a hinge between front and back first, then a lift-off back. Closed by magnets, latches or screws on the seam | Must |
+| HD-7 | Reference picture, front and side, lying over the model. Drag marks for eyes, mouth and chin, and the settings follow | Must |
+| HD-8 | Eye openings with a rim for mesh, separate iris parts, and a view from inside showing what you can see | Must |
+| HD-9 | Openings for air, and a warning if they are too small or if the head cannot be taken off quickly | Must |
+| HD-10 | Even wall, cut into parts for your bed, with pegs and numbers | Must |
+| HD-11 | Furry: muzzle length, width and angle, nose, teeth, ears, cheek shape, thicker muzzle wall | Must |
+| HD-13 | **Sculpt only the outside.** The inside, the seam, the hinge, the closing and the eye rims are fixed, and no brush can move them. A brush also stops where the wall would become too thin. Sculpting stays when a setting changes | Must |
+| HD-14 | Suggest settings from the picture, through a connected AI app. You see the suggestion over the picture before it is used | Must |
+| HD-15 | Wig line and attachment points for hair | Must |
+
+**About choosing settings from a picture.** I do not expect a reliable automatic result, because one drawing does not show depth and face finders are made for real faces. HD-7 is the dependable way: you place about ten marks and the face follows. HD-14 uses the AI connection from stage 13: the AI looks at the picture, proposes settings, and compares its result with the picture. So it needs an AI app that can see pictures, and its quality depends on that app. HD-7 works without one.
+
+**The fixed inside.** A head is two surfaces: the inside, made from your measurements, and the outside, which you shape. Sculpt works on the outside only. The wall between them is checked after every stroke, so padding, hinge and fit stay as they were set.
+
+**Base models.** Many head bases sold online forbid changes, so none are used. The bases are made for EKCAD. My first ones will be plain. How good they look depends on your corrections, or on a base you own.
+
+## 9. Risks
+
+You accepted these on 2026-12-25.
+
+| Risk | What to do |
+|---|---|
+| Faces look wrong | One plain anime base first. Continue only when you like it |
+| Air, sight and heat in a head | Checks in HD-8 and HD-9 are guidance, not a guarantee. Try it with somebody present |
+| Keycap stems too tight or loose | Fit strip first (KC-8) |
+| Dished caps with legends are slow as solids | Test this first in stage 9. Otherwise use fine meshes for the preview |
+| Litho colors differ from the picture | Calibration card. Color stays best effort |
+| AI suggestions for a face are poor | The marks of HD-7 always work, and a suggestion can be thrown away |
+| Nothing has been printed yet, not even from 1.0 | Print one keycap and one small case part during stages 9 and 10 |
+
+## 10. Not in 1.1
+
+Editing boards or switch wiring, making keycap molds, hair and wigs as models, an AI inside EKCAD, writing SCAD files from an EKCAD design, downloading plugins.
+
+## 11. Decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| P1 | Releases | 1.1 after stage 13. Heads are version 1.2 |
+| P2 | First profiles | Cherry MX and SA |
+| P3 | First case mounting | Standoffs and screws |
+| P4 | Pinned at first | Keyboard and Mechanism |
+| P5 | Color lithophane | Bambu PLA Basic cyan, magenta, yellow and white |
+| P6 | First AI app | Claude |
+| P7 | First head | Anime, full face, with hinge |
+| P8 | License | Free for personal use. Business use needs written approval from Edward Wong or EKLAB. See [LICENSE.md](LICENSE.md) |
+| P9 | Removed | Print position for caps, lamp cylinder and filament change count for lithophanes, SCAD colors, AI setup button, AI without a window, moving jaw |
+
+## 12. License
+
+| ID | Requirement | Priority |
+|---|---|---|
+| LC-1 | License and owner shown in the app, and kept in the DMG | Must |
+| LC-2 | The licenses of the included parts are in the app and the DMG. The solid kernel (OpenCASCADE) is LGPL 2.1, which asks for its notice and for a way to build EKCAD with a changed kernel | Must |
+| LC-3 | No GPL code inside EKCAD. That is why keycaps are built anew, and OpenSCAD stays a separate app | Must |
+
+## 13. Sources
+
+- KeyV2 settings and license: <https://github.com/rsheldiii/KeyV2>
+- OpenSCAD Customizer format: <https://files.openscad.org/documentation/manual/Customizer.html>. Test versions: <https://openscad.org/downloads>
+- Gerber reader for Rust: <https://docs.rs/crate/gerber_parser/0.5.0>
+- MCP kit for Rust: <https://github.com/modelcontextprotocol/rust-sdk>
+- Color lithophanes (vendor guides, rules of thumb): <https://qidi3d.com/blogs/print-lab/multi-material-color-lithophane-printing-guide>, <https://www.elegoo.com/blogs/3d-printer-user-guide/print-your-first-full-color-translucent-lithophane-with-cmyk-filament>
+- Kigurumi masks: <https://kig.wiki/start/mask-basics/>, <https://kig.wiki/diy-mask/open-source-resources/>. No reliable size chart was found, so heads start from your measurements
