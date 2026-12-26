@@ -12,7 +12,7 @@ Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, whi
 | 11. Lithophane | Flat and curved, white and color | A flat color picture and a curved white one print and look right against a light |
 | 12. SCAD | Run a folder of SCAD files with a settings panel | KeyV2 opens from its folder, and changing a setting or the text beside the view changes the result |
 | 13. AI (MCP) | Let AI apps see and change the open design | An AI app makes a keycap set and a case from a written request, and each change can be undone |
-| **1.1 is released here** | | |
+| **1.1.0 was released here on 2026-12-26** | | |
 | 14. Heads (version 1.2) | Kigurumi and furry heads | An anime full-face head in your size prints in parts, closes with its hinge, and can be worn |
 
 **Stage 8 was finished on 2026-12-25.** The test object is a storage box, under "Made to size" in Build. The pinned plugins are Keyboard and Mechanism.

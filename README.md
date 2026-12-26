@@ -1,15 +1,15 @@
 # EKCAD
 
-A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan, results and known limits. Version 1.0 has every Must and Should item:
+A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan, results and known limits. Version 1.1 has every Must and Should item of 1.0, and five new things:
 
 - **Build:** drag and drop shapes, holes, threads, bevel and worm gears, patterns, measuring, section view
 - **Sketch:** constraints, sizes and formulas, tracing a picture, and the features that make solids
 - **Sculpt:** brushes, protected areas, painting, even remesh and fewer triangles
-- **Made to size:** objects made from a list of settings, with presets (new since 1.0)
-- **Keyboard:** keycaps in eight profiles, for one key or a whole ISO or ANSI set, from a KiCad board or a Keyboard Layout Editor file, with a clicker and a fit strip. A tilted case with a plate around your own board, from a KiCad file or from Gerber and drill files (new since 1.0)
-- **Lithophane:** pictures that show when light comes through them, in white or in color, flat, curved, double curved or wavy, with a frame, a foot or a stand, a preview lit from behind, and a card to measure your filaments (new since 1.0)
-- **SCAD:** shapes from OpenSCAD files, with a settings panel, the code beside the view, and a new result when a file changes. Needs a current [OpenSCAD](https://openscad.org/downloads.html#snapshots) on the Mac (new since 1.0)
-- **AI:** AI apps on this Mac, such as Claude, can work in the open design over MCP. Off until you switch it on (new since 1.0)
+- **Made to size:** objects made from a list of settings, with presets (new in 1.1)
+- **Keyboard:** keycaps in eight profiles, for one key or a whole ISO or ANSI set, from a KiCad board or a Keyboard Layout Editor file, with a clicker and a fit strip. A tilted case with a plate around your own board, from a KiCad file or from Gerber and drill files (new in 1.1)
+- **Lithophane:** pictures that show when light comes through them, in white or in color, flat, curved, double curved or wavy, with a frame, a foot or a stand, a preview lit from behind, and a card to measure your filaments (new in 1.1)
+- **SCAD:** shapes from OpenSCAD files, with a settings panel, the code beside the view, and a new result when a file changes. Needs a current [OpenSCAD](https://openscad.org/downloads.html#snapshots) on the Mac (new in 1.1)
+- **AI:** AI apps on this Mac, such as Claude, can work in the open design over MCP. Off until you switch it on (new in 1.1)
 - **Keyboard, Lithophane, Mechanism, SCAD, Sign, Track:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
 
 It imports STL, 3MF, OBJ, STEP, SVG, DXF and pictures, and boards from KiCad and Gerber files for the Keyboard plugin, and exports STL, 3MF, GLB and STEP.
