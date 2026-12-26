@@ -325,7 +325,7 @@ impl Engine {
                 }
             }),
             Make::Toggle { field, on } => self.shape(|op| match (op, field.as_str()) {
-                (Op::Feature { form: Form::Extrude { flip, .. }, .. }, "flip") => *flip = on,
+                (Op::Feature { form: Form::Extrude { flip, both, .. }, .. }, "flip") => (*flip, *both) = (on, false),
                 (Op::Feature { form: Form::Extrude { through, .. }, .. }, "through") => *through = on,
                 (Op::Feature { form: Form::Loft { smooth, .. }, .. }, "smooth") => *smooth = on,
                 (Op::Copies { join, .. }, "join") => *join = on,
@@ -407,7 +407,7 @@ impl Engine {
         }
         let zero = || "0".to_string();
         let form = match kind {
-            "extrude" => Some(Form::Extrude { profiles: vec![], distance: "10".into(), back: zero(), taper: zero(), flip: false, through: false }),
+            "extrude" => Some(Form::Extrude { profiles: vec![], distance: "10".into(), back: zero(), taper: zero(), flip: false, through: false, both: false }),
             "revolve" => Some(Form::Revolve { profiles: vec![], axis: None, angle: "360".into() }),
             "sweep" => Some(Form::Sweep { profiles: vec![], path: None, curves: vec![] }),
             "loft" => Some(Form::Loft { profiles: vec![], smooth: false }),

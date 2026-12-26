@@ -315,7 +315,7 @@ fn profile(e: &Evaluated, sketch: StepId, at: &[DVec2]) -> Profile {
     Profile { sketch, regions: at.iter().map(|p| o.mark(o.pick(*p).unwrap())).collect() }
 }
 fn extrude(profile: Profile, distance: &str) -> Make {
-    Make::Extrude { profiles: vec![profile], distance: distance.into(), back: "0".into(), taper: "0".into(), flip: false, through: false }
+    Make::Extrude { profiles: vec![profile], distance: distance.into(), back: "0".into(), taper: "0".into(), flip: false, through: false, both: false }
 }
 fn feature(d: &mut Design, form: Make, join: Join, target: Option<BodyId>) -> BodyId {
     BodyId(d.add(Op::Feature { form, join, target }, vec![Out::default()]), 0)
@@ -493,6 +493,7 @@ fn revolve_sweep_loft_taper_and_shell() {
         taper: taper.into(),
         flip: false,
         through: false,
+        both: false,
     };
     let out = feature(&mut d, lean("45", "0"), Join::New, None);
     let both = feature(&mut d, lean("-20", "3"), Join::New, None);

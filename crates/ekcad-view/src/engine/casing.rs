@@ -130,13 +130,24 @@ impl Engine {
         }
     }
 
+    /// Works on a case without opening it, or makes one. Says which one it is.
+    pub(super) fn with_case(&mut self, step: Option<StepId>, work: impl FnOnce(&mut Self)) -> Option<StepId> {
+        let mine = std::mem::replace(&mut self.casing, step.map(|step| Casing { step, camera: self.camera, caps: true, follow: false, next: vec![], put: None }));
+        let (camera, mode, cut) = (self.camera, self.state.mode, self.cut.take());
+        work(self);
+        let made = self.case_step();
+        self.casing = mine;
+        (self.camera, self.state.mode, self.cut) = (camera, mode, cut);
+        made
+    }
+
     /// The case was rebuilt.
     pub(super) fn case_made(&mut self) {
         if self.casing.as_ref().is_some_and(|k| k.follow) && self.case().is_some() && self.drag.is_none() {
             self.fit();
         }
         if let Some(flat) = self.casing.as_mut().and_then(|c| c.put.take()) {
-            self.place_caps(flat, false);
+            self.place_caps(flat, false, &[]);
         }
         let next = self.casing.as_mut().map(|c| std::mem::take(&mut c.next));
         next.into_iter().flatten().for_each(|action| self.case_with(action, 0));
@@ -163,7 +174,7 @@ impl Engine {
         self.gesture = (gesture, self.rev);
     }
 
-    fn edit_case(&mut self, gesture: u64, edit: impl FnOnce(&mut Case) -> Result<(), String>) {
+    pub(super) fn edit_case(&mut self, gesture: u64, edit: impl FnOnce(&mut Case) -> Result<(), String>) {
         let Some(mut new) = self.case().map(|c| c.1.clone()) else { return };
         match edit(&mut new) {
             Ok(()) => self.put_case(gesture, new),
@@ -308,7 +319,7 @@ impl Engine {
             E::DrawOutline => self.draw_outline(),
             E::MakeCaps => self.make_caps(),
             E::ShowCaps { on } => self.casing.iter_mut().for_each(|c| c.caps = on),
-            E::PlaceCaps { flat } => self.place_caps(flat, true),
+            E::PlaceCaps { flat } => self.place_caps(flat, true, &[]),
             E::Restore => {
                 let Some(step) = self.case_step() else { return };
                 self.change(|d, _| d.step_mut(step).iter_mut().for_each(|s| s.outs.iter_mut().for_each(|o| o.removed = false)));
@@ -383,7 +394,7 @@ impl Engine {
     }
 
     /// Where a set stands when its caps are on the switches of the open case.
-    fn cap_place(&self, keys: &KeySet) -> Option<Placement> {
+    pub(super) fn cap_place(&self, keys: &KeySet) -> Option<Placement> {
         let (step, case) = self.case()?;
         let facts = self.shown.cases.get(&step)?;
         let values = keys.style.formulas().into_iter().map(|f| evaluate(f, &self.design.parameters)).collect::<Result<Vec<_>, _>>().ok()?;
@@ -394,7 +405,7 @@ impl Engine {
     }
 
     /// Where a set lies flat in front of the open case.
-    fn flat_place(&self, keys: &KeySet) -> Option<Placement> {
+    pub(super) fn flat_place(&self, keys: &KeySet) -> Option<Placement> {
         let (step, _) = self.case()?;
         let front = self.shown.cases.get(&step)?.outer.iter().flatten().map(|p| p.y).fold(f64::MAX, f64::min);
         let values = keys.style.formulas().into_iter().map(|f| evaluate(f, &self.design.parameters)).collect::<Result<Vec<_>, _>>().ok()?;
@@ -403,12 +414,13 @@ impl Engine {
         (front < f64::MAX && back > f64::MIN).then(|| own.then(&Placement::at(glam::DVec3::Y * (front - 10.0 - back))))
     }
 
-    fn is_apart(&self) -> bool {
+    pub(super) fn is_apart(&self) -> bool {
         self.case().is_some_and(|c| c.1.style.values.get("show") == Some(&"apart".into()))
     }
 
     /// By itself this is a step for undo. Otherwise it belongs to the last one.
-    fn place_caps(&mut self, flat: bool, alone: bool) {
+    /// `away` are the numbers of caps that stay where they are.
+    pub(super) fn place_caps(&mut self, flat: bool, alone: bool, away: &[usize]) {
         let Some((step, Some(caps))) = self.case().map(|c| (c.0, c.1.caps)) else { return };
         // Caps can only be on a case that is put together. Where it stands is
         // known once it was rebuilt.
@@ -427,11 +439,12 @@ impl Engine {
             }
             return;
         };
-        let put = |d: &mut Design| d.step_mut(caps).iter_mut().for_each(|s| s.outs.iter_mut().for_each(|o| o.place = place));
+        let picked = |i: usize| !away.contains(&i);
+        let put = |d: &mut Design| d.step_mut(caps).iter_mut().for_each(|s| s.outs.iter_mut().enumerate().filter(|o| picked(o.0)).for_each(|o| o.1.place = place));
         if alone {
             self.change(|d, _| put(d));
             self.casing.iter_mut().for_each(|c| c.caps = true);
-        } else {
+        } else if self.design.step(caps).is_some_and(|s| s.outs.iter().enumerate().any(|(i, o)| picked(i) && o.place != place)) {
             put(&mut self.design);
             self.touch();
         }

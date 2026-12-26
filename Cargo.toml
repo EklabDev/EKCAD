@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 exclude = ["vendor"]
-members = ["crates/ekcad-core", "crates/ekcad-view", "src-tauri"]
+members = ["crates/ekcad-core", "crates/ekcad-view", "crates/ekcad-ai", "src-tauri"]
 
 # The solid kernel binding, with stretching along one axis added.
 [patch.crates-io]

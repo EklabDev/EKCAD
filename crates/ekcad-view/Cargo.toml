@@ -15,6 +15,7 @@ wgpu = { version = "31", default-features = false, features = ["metal", "wgsl", 
 serde = { version = "1", features = ["derive"] }
 pollster = "0.4"
 png = "0.18"
+schemars = "1"
 
 [dev-dependencies]
 tempfile = "3"

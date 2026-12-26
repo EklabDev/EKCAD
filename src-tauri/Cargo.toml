@@ -11,6 +11,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 ekcad-view = { path = "../crates/ekcad-view" }
 ekcad-core = { path = "../crates/ekcad-core" }
+ekcad-ai = { path = "../crates/ekcad-ai" }
+serde = { version = "1", features = ["derive"] }
 glam.workspace = true
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-dialog = "2"

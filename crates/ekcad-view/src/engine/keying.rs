@@ -175,6 +175,15 @@ impl Engine {
         }
     }
 
+    /// Edits a set, or makes one, without opening it. Says which set it is.
+    pub(super) fn with_keys(&mut self, step: Option<StepId>, edit: impl FnOnce(&mut KeySet) -> Result<(), String>) -> Option<StepId> {
+        let mine = self.keying.replace(Keying { step, draft: KeySet::default(), camera: self.camera, follow: false });
+        self.edit_keys(0, |s| edit(s).map(|()| vec![]));
+        let made = self.keys_step();
+        self.keying = mine;
+        made
+    }
+
     pub(super) fn key_with(&mut self, action: KeyEdit, gesture: u64) {
         use KeyEdit as E;
         self.state.notice = None;
@@ -352,7 +361,7 @@ fn whole_size(size: DVec2, outline: Outline) -> DVec2 {
     }
 }
 
-fn changed(old: &Key, change: &Map<String, Value>) -> Result<Key, String> {
+pub(super) fn changed(old: &Key, change: &Map<String, Value>) -> Result<Key, String> {
     let wrong = |_| "This key cannot be set to that.".to_string();
     let mut all = serde_json::to_value(Key { art: None, ..old.clone() }).map_err(wrong)?;
     let fields = all.as_object_mut().unwrap();

@@ -236,7 +236,7 @@ fn bodies(d: &Design, step: StepId) -> Vec<BodyId> {
 /// Checks that it is a picture before the design takes it in.
 fn read_picture(path: &Path) -> Result<(Value, Vec<u8>), String> {
     let name = file_name(path);
-    let bytes = std::fs::read(path).map_err(|e| format!("{name} could not be read: {e}"))?;
+    let bytes = ekcad_core::file::read_plain(path, 1_000_000_000)?;
     ekcad_core::trace::dots(&bytes, 16)?;
     Ok((Value::Picture { name, stamp: stamp(&bytes) }, bytes))
 }

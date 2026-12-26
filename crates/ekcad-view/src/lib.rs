@@ -6,5 +6,7 @@ pub mod camera;
 pub mod engine;
 pub mod gpu;
 mod handles;
+pub mod link;
 mod runner;
+pub mod tools;
 mod worker;

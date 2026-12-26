@@ -580,6 +580,7 @@ export type Command =
   | { type: "case"; action: CaseEdit; gesture: number }
   | { type: "light"; action: LightEdit; gesture: number }
   | { type: "scad"; action: ScadEdit; gesture: number }
+  | { type: "ai"; action: AiEdit }
   | { type: "mechanism"; action: MechEdit; gesture: number }
   | { type: "sign"; action: SignEdit; gesture: number }
   | { type: "area"; window: number[]; origin: number[]; size: number[]; scale: number }
@@ -743,6 +744,30 @@ export type FeatureState = {
   note: string | null;
   ready: boolean;
 };
+/** The connection for AI apps. */
+export type AiEdit = { do: "switch"; on: boolean } | { do: "answer"; id: number; yes: boolean } | { do: "undo"; request: number };
+export type AiQuestion = { id: number; client: string; title: string; lines: string[]; yes: string; warning: string | null };
+export type AiRequest = {
+  id: number;
+  client: string;
+  what: string;
+  changes: number;
+  /** Changes by the person since then. */
+  others: number;
+  /** The call that runs now belongs to it. */
+  open: boolean;
+  /** Its oldest changes are too far back for undo. */
+  cut: boolean;
+};
+export type AiState = {
+  on: boolean;
+  trouble: string | null;
+  working: { client: string; title: string } | null;
+  question: AiQuestion | null;
+  /** The newest first. */
+  requests: AiRequest[];
+  apps: string[];
+};
 export type State = {
   sculpting: boolean;
   triangles: number;
@@ -776,6 +801,7 @@ export type State = {
   details: Details | null;
   library: string[];
   sketch: SketchState | null;
+  ai: AiState;
   feature: FeatureState | null;
   sign: SignState | null;
   mechanism: MechState | null;
@@ -879,5 +905,7 @@ export function useCatalog(): Catalog | null {
   return catalog;
 }
 
+/** The program that an AI app starts, and whether it may not stay where it is. */
+export const aiSetup = () => invoke<{ program: string; moves: boolean }>("ai_setup");
 export const licenses = () => invoke<[name: string, text: string][]>("licenses");
 export const showParts = () => void invoke("show_parts");

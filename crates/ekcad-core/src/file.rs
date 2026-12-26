@@ -41,6 +41,19 @@ enum Kind {
     Mesh,
 }
 
+/// Reads a whole file. Something else at that place, such as a pipe that never
+/// ends, is refused before it is opened.
+pub fn read_plain(path: &Path, most: u64) -> Result<Vec<u8>, String> {
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    let bad = |e: std::io::Error| format!("{name} could not be read: {e}");
+    if !std::fs::metadata(path).map_err(bad)?.is_file() {
+        return Err(format!("{name} is not a file."));
+    }
+    let mut bytes = vec![];
+    File::open(path).map_err(bad)?.take(most + 1).read_to_end(&mut bytes).map_err(bad)?;
+    if bytes.len() as u64 > most { Err(format!("{name} is too large.")) } else { Ok(bytes) }
+}
+
 /// Writes `path` completely or not at all.
 pub fn write_whole(path: &Path, write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>) -> std::io::Result<()> {
     let mut partial = path.as_os_str().to_owned();

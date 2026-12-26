@@ -1,6 +1,6 @@
 # EKCAD 1.1 and 1.2 plan
 
-Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 12 are built, the rest is not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, which is all of version 1.1. Heads, version 1.2, are not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
 
 ## 1. What is in it
 
@@ -180,6 +180,18 @@ EKCAD becomes a server that AI apps can connect to. EKCAD itself contains no AI 
 | AI-7 | Every parametric object is available without extra work, through PO-1 | Must |
 
 It fits well: the app already runs on a list of commands, and the official Rust kit for MCP is actively updated. What an AI app sees of your design goes to that app's company. The switch says so.
+
+**Built in stage 13 on 2026-12-26.** What to know about it:
+
+- Checked with Claude Code. From a written request it made a 65% ISO keycap set with UK labels and a case around it with a USB-C cutout, and one click took all of it back. From another it drew a wall hook, checked it for printing and exported it after a yes.
+- There are 27 tools. They cover shapes, objects, sketches, solids, keycaps and cases. There are none for Mechanism, Track, Sign, Sculpt and SCAD.
+- One call of a tool is one undo step. If something in it does not work, the whole call is taken back, and the AI is told why.
+- EKCAD asks before every save and export, and before deleting anything the AI did not make for the same request. Importing a file does not need a question.
+- While you draw a sketch, sculpt or are in the middle of a step, the AI can look but not change anything.
+- Sizes in sketches, solids and objects follow your named sizes later. The sizes of plain shapes, and places, get the value of that moment, and the AI is told so.
+- A question waits in a small bar while you type or drag. The Stop button ends the call and switches the connection off.
+- Each AI app has to be connected once. The AI window shows the text for Claude Code and Claude Desktop. The text names the place of the app, so do it again if you move EKCAD.
+- Only one open EKCAD can have the connection at a time.
 
 ## 8. Head plugin (version 1.2)
 

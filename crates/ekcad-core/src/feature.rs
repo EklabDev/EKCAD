@@ -42,6 +42,9 @@ pub enum Form {
         flip: bool,
         /// All the way through the body, whatever its size.
         through: bool,
+        /// With `through`: to both sides of the sketch.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        both: bool,
     },
     Revolve {
         profiles: Vec<Profile>,
@@ -156,8 +159,8 @@ pub fn build(form: &Form, values: &[f64], d: &Drawings, reach: f64) -> Result<Ve
     let frame = |s: StepId| d.get(&s).map(|d| home.then(&d.plane)).ok_or("The sketch this step needs is missing or turned off.".to_string());
     let mut out = Vec::new();
     match form {
-        Form::Extrude { flip, through, .. } => {
-            let (front, back, taper) = if *through { (reach, 0.0, values[0]) } else { (values[0], values[1], values[2]) };
+        Form::Extrude { flip, through, both, .. } => {
+            let (front, back, taper) = if *through { (reach, if *both { reach } else { 0.0 }, values[0]) } else { (values[0], values[1], values[2]) };
             if back < 0.0 || front + back <= 0.0 && !(front < 0.0 && back == 0.0) {
                 return Err("The distance must not be 0.".into());
             }

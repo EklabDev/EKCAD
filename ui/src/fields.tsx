@@ -136,7 +136,7 @@ export function Dialog(p: { title: string; wide?: boolean; children: ReactNode; 
     (first("form input") ?? first(".primary"))?.focus();
   }, []);
   return (
-    <dialog ref={ref} className={p.wide ? "wide" : undefined} aria-label={p.title} onCancel={p.onClose}>
+    <dialog ref={ref} className={p.wide ? "wide" : undefined} aria-label={p.title} onCancel={(e) => (e.preventDefault(), p.onClose())} onClose={(e) => e.currentTarget.isConnected && e.currentTarget.showModal()}>
       <h2>{p.title}</h2>
       {p.children}
     </dialog>

@@ -621,7 +621,7 @@ impl Engine {
     pub(super) fn tick_scad(&mut self) {
         self.know_scripts();
         // The design must not change under somebody who is working on a copy of it.
-        let free = self.drag.is_none() && self.live.is_none() && self.open.is_none() && self.sketching.is_none() && !self.holding;
+        let free = self.drag.is_none() && self.live.is_none() && self.open.is_none() && self.sketching.is_none() && !self.holding && !self.is_halfway();
         if free {
             for news in std::mem::take(&mut self.scripts.news) {
                 match news {

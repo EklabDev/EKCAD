@@ -23,8 +23,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 mod casing;
+mod doing;
 mod features;
 mod finishing;
+mod helping;
 mod keying;
 mod lighting;
 mod looking;
@@ -41,6 +43,8 @@ pub use features::Make;
 pub use looking::{Facing, Menu};
 pub use keying::{KeyEdit, KeyRowState, KeyState};
 use keying::Keying;
+pub use helping::{AiEdit, AiState, Answer, Call, Question, RequestState, Working};
+use helping::Helping;
 pub use lighting::{LightEdit, LightState, Lit, Pictures};
 pub use scripting::{Code, ScadEdit, ScadFile, ScadSetting, ScadState, Typed};
 use scripting::{Scripting, Scripts};
@@ -241,6 +245,8 @@ pub enum Command {
     CheckPrint { selected: bool },
     /// Stops what takes long.
     Stop,
+    /// The connection for AI apps.
+    Ai { action: AiEdit },
     /// Repeats the brush. The center is "middle", "origin" or a plane.
     SculptSymmetry { mirror: [bool; 3], turns: u32, axis: usize, center: String },
     SpeedTest,
@@ -249,6 +255,9 @@ pub enum Command {
     #[serde(skip)]
     Quit { reply: Sender<()> },
 
+    /// An AI app wants something.
+    #[serde(skip)]
+    Ask(Call),
     #[serde(skip)]
     Screenshot { path: PathBuf, reply: Sender<Result<(), String>> },
     #[serde(skip)]
@@ -441,6 +450,7 @@ pub struct State {
     /// Where the mechanism is while it runs.
     #[serde(skip)]
     pub bench: Bench,
+    pub ai: AiState,
     pub feature: Option<FeatureState>,
     pub sketches: Vec<SketchRow>,
     /// Name, formula and value.
@@ -455,6 +465,10 @@ enum Entry {
 }
 
 impl Entry {
+    /// The request of an AI app that this takes back a part of.
+    fn request(&self) -> Option<u32> {
+        if let Self::Design(s) = self { s.request } else { None }
+    }
     /// Only means something while the sculpt is open.
     fn is_live(&self) -> bool {
         matches!(self, Self::Stroke(_) | Self::Mesh(_))
@@ -467,6 +481,8 @@ struct Snapshot {
     selection: Vec<BodyId>,
     /// Identifies this version of the design.
     rev: u64,
+    /// Which request of an AI app changed it.
+    request: Option<u32>,
 }
 
 /// A body on screen.
@@ -545,6 +561,8 @@ pub struct Engine {
     cover: f32,
     scale: f32,
     inbox: Receiver<Command>,
+    myself: Sender<Command>,
+    help: Helping,
     worker: Sender<Job>,
     control: Arc<Control>,
     publish: Box<dyn Fn(&State) + Send>,
@@ -666,18 +684,19 @@ pub fn start(
             moving::News::Pieces(parts, failed) => Command::Pieces { id, parts, failed },
         })
     });
+    let me = tx.clone();
     let myself = tx.clone();
     let scripts = Scripts::start(&folder, move |news| _ = myself.send(Command::Ran(scripting::Told::new(news))));
     std::fs::create_dir_all(folder.join("Parts")).map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
     std::thread::Builder::new()
         .name("engine".into())
-        .spawn(move || Engine::new(gpu, inbox, (worker, control), mover, scripts, folder, Box::new(publish)).run())
+        .spawn(move || Engine::new(gpu, (me, inbox), (worker, control), mover, scripts, folder, Box::new(publish)).run())
         .map_err(|e| e.to_string())?;
     Ok(tx)
 }
 
 impl Engine {
-    fn new(gpu: Gpu, inbox: Receiver<Command>, (worker, control): (Sender<Job>, Arc<Control>), mover: Mover, scripts: Scripts, folder: PathBuf, publish: Box<dyn Fn(&State) + Send>) -> Self {
+    fn new(gpu: Gpu, (myself, inbox): (Sender<Command>, Receiver<Command>), (worker, control): (Sender<Job>, Arc<Control>), mover: Mover, scripts: Scripts, folder: PathBuf, publish: Box<dyn Fn(&State) + Send>) -> Self {
         Self {
             gpu,
             camera: Camera::default(),
@@ -685,6 +704,8 @@ impl Engine {
             cover: 0.0,
             scale: 1.0,
             inbox,
+            myself,
+            help: Helping::default(),
             worker,
             control,
             publish,
@@ -763,13 +784,16 @@ impl Engine {
     fn run(&mut self) {
         self.list_library();
         if self.recovery().exists() {
+            // Nothing can be changed until it is there.
+            self.state.busy = Some("Opening".into());
             self.job(Job::Load { path: self.recovery(), why: Loading::Recovery });
         }
+        self.begin_help();
         self.publish_state();
         self.frame();
         loop {
             // Take everything waiting, so input never queues up behind drawing.
-            let wait = if self.is_playing() || self.turning.is_some() { Duration::from_millis(7) } else if self.shown_rev != self.rev { Duration::from_millis(150) } else { Duration::from_secs(1) };
+            let wait = if self.is_playing() || self.turning.is_some() { Duration::from_millis(7) } else if self.is_helping() { Duration::from_millis(30) } else if self.shown_rev != self.rev { Duration::from_millis(150) } else { Duration::from_secs(1) };
             match self.inbox.recv_timeout(wait) {
                 Ok(first) => self.handle(first),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -780,6 +804,7 @@ impl Engine {
             }
             self.tick();
             self.tick_scad();
+            self.tick_help();
             self.keep_turning();
             self.autosave();
             self.publish_state();
@@ -852,9 +877,12 @@ impl Engine {
                     self.done(d);
                 }
             }
+            C::Ask(call) => self.called(call),
+            C::Ai { action } => self.help_with(action),
             C::DismissWarning => self.state.warning = None,
             C::Quit { reply } => {
                 self.scripts.quit();
+                self.quit_help();
                 self.save_before_quitting();
                 let _ = reply.send(());
             }
@@ -1325,7 +1353,7 @@ impl Engine {
             C::Distribute { axis } => self.distribute(axis.min(2)),
             C::Bring { path } => {
                 self.state.busy = Some("Importing".into());
-                self.job(Job::Bring { path });
+                self.job(Job::Bring { path, call: None });
             }
             C::SetImport { step, scale } => self.set_import(step, scale),
             _ => {}
@@ -1422,10 +1450,11 @@ impl Engine {
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot { design: self.design.clone(), selection: self.selection.clone(), rev: self.rev }
+        Snapshot { design: self.design.clone(), selection: self.selection.clone(), rev: self.rev, request: None }
     }
 
     fn push_undo(&mut self, entry: Entry) {
+        let Some(entry) = self.bundle(entry) else { return };
         self.redo.clear();
         self.undo.push(entry);
         let mut sculpts = HashSet::new();
@@ -1447,7 +1476,10 @@ impl Engine {
             }
             keep += 1;
         }
-        self.undo.drain(..self.undo.len() - keep.max(1));
+        let drop = self.undo.len() - keep.max(1);
+        let first = self.keep_first(drop).map(|i| self.undo.remove(i));
+        self.undo.drain(..drop - first.iter().len());
+        self.undo.splice(..0, first);
     }
 
     fn step_back(&mut self, forward: bool) {
@@ -1482,13 +1514,8 @@ impl Engine {
             }
             Entry::Mesh(m) => Entry::Mesh(Box::new(self.replace_live(*m))),
             Entry::Design(s) => {
-                let old = self.snapshot();
-                // Never reuse a step's number, or old results could come back under it.
-                let next = self.design.next.max(s.design.next);
-                (self.design, self.selection, self.rev) = (s.design, s.selection, s.rev);
-                self.design.next = next;
-                self.scad_stepped();
-                self.changed();
+                let old = Snapshot { request: s.request, ..self.snapshot() };
+                self.put_design(*s);
                 Entry::Design(Box::new(old))
             }
         };
@@ -1497,7 +1524,17 @@ impl Engine {
         self.state.notice = None;
     }
 
+    fn put_design(&mut self, s: Snapshot) {
+        // Never reuse a step's number, or old results could come back under it.
+        let next = self.design.next.max(s.design.next);
+        (self.design, self.selection, self.rev) = (s.design, s.selection, s.rev);
+        self.design.next = next;
+        self.scad_stepped();
+        self.changed();
+    }
+
     fn replace_design(&mut self, design: Design, path: Option<PathBuf>) {
+        self.forget_requests();
         self.live = None;
         self.sculpt_next = None;
         self.open = None;
@@ -1647,6 +1684,7 @@ impl Engine {
     }
 
     fn done(&mut self, done: Done) {
+        let Some(done) = self.worked(done) else { return };
         match done {
             Done::Evaluated { rev, result } => {
                 if rev != self.rev {
@@ -1700,7 +1738,7 @@ impl Engine {
                     Err(e) => self.failed(e),
                 }
             }
-            Done::Brought { path, result } => {
+            Done::Brought { path, result, .. } => {
                 self.state.busy = None;
                 match result {
                     Ok(b) => self.brought(&path, b),
@@ -1752,6 +1790,8 @@ impl Engine {
                         let note = std::fs::read_to_string(self.recovery_note()).unwrap_or_default();
                         // Keep the copy until the work has really been saved.
                         let (design, path) = (d, serde_json::from_str(&note).unwrap_or_default());
+                        self.forget_requests();
+                        (self.undo, self.redo) = (vec![], vec![]);
                         self.design = design;
                         self.state.path = path;
                         self.revs += 1;
@@ -2780,6 +2820,7 @@ impl Engine {
             family: self.family,
             code: self.code(),
             bench: self.bench.clone(),
+            ai: self.ai_state(),
             feature: self.feature_state(),
             sketches: self.sketch_rows(),
             parameters: self.parameter_rows(),
@@ -3030,6 +3071,23 @@ impl Engine {
         }
     }
 
+    /// How everything is seen by a camera. What lies past the cut is left out.
+    fn scene(&self, camera: &Camera, size: Vec2, cut: Vec4) -> Scene {
+        let (right, up) = (camera.slide(Vec2::X, 1.0, 1.0), camera.slide(Vec2::NEG_Y, 1.0, 1.0));
+        Scene {
+            view_proj: camera.matrix(size.x / size.y),
+            eye: camera.eye().extend(1.0),
+            right: right.normalize().extend(0.0),
+            up: up.normalize().extend(0.0),
+            cut,
+            keys: std::array::from_fn(|i| tone(rgba(i as u8))),
+            filaments: std::array::from_fn(|i| {
+                let [r, g, b] = self.design.filaments.get(i).map_or([rgba(i as u8)[0], rgba(i as u8)[1], rgba(i as u8)[2]], |f| f.color);
+                tone([r, g, b, 255])
+            }),
+        }
+    }
+
     fn frame(&mut self) -> bool {
         if let Some(live) = &mut self.live {
             for p in live.mesh.take_dirty() {
@@ -3038,20 +3096,8 @@ impl Engine {
             }
         }
         let size = self.view_size();
-        let eye = self.camera.eye();
-        let (right, up) = (self.camera.slide(Vec2::X, 1.0, 1.0), self.camera.slide(Vec2::NEG_Y, 1.0, 1.0));
-        let scene = Scene {
-            view_proj: self.camera.matrix(size.x / size.y),
-            eye: eye.extend(1.0),
-            right: right.normalize().extend(0.0),
-            up: up.normalize().extend(0.0),
-            cut: self.section_plane().map_or(Vec4::ZERO, |(n, w)| n.as_vec3().extend(w as f32)),
-            keys: std::array::from_fn(|i| tone(rgba(i as u8))),
-            filaments: std::array::from_fn(|i| {
-                let [r, g, b] = self.design.filaments.get(i).map_or([rgba(i as u8)[0], rgba(i as u8)[1], rgba(i as u8)[2]], |f| f.color);
-                tone([r, g, b, 255])
-            }),
-        };
+        let cut = self.section_plane().map_or(Vec4::ZERO, |(n, w)| n.as_vec3().extend(w as f32));
+        let scene = self.scene(&self.camera, size, cut);
         self.load_backdrop();
         let backdrop = self.backdrop.clone();
         let models = self.moving.as_ref().map(|m| m.models.clone()).unwrap_or_default();

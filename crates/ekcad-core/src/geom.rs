@@ -543,6 +543,13 @@ pub enum Combine {
     Intersect,
 }
 
+/// How far apart two bodies are, up to `far`, and the volume they share.
+pub fn apart(a: &Placed, b: &Placed, far: f64) -> Result<(f64, f64), String> {
+    let [a, b] = [a, b].map(|p| world_trimesh(p).and_then(|m| to_manifold(&m)));
+    let (a, b) = (a?, b?);
+    Ok((a.min_gap(&b, far), a.intersection(&b).volume()))
+}
+
 /// Combines bodies in world coordinates. `true` marks a hole.
 pub fn combine(kind: Combine, inputs: &[(Placed, bool)]) -> Result<Part, String> {
     let (add, cut): (Vec<_>, Vec<_>) = match kind {

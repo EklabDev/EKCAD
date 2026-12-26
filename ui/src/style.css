@@ -451,6 +451,8 @@ dialog h3 { margin-bottom: 8px; }
 .license { height: 300px; margin: 10px 0 0; padding: 10px 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 ui-monospace, monospace; background: #121418; border: 1px solid var(--line); border-radius: 5px; user-select: text; -webkit-user-select: text; }
 
 /* The view has buttons of its own for these. */
+header .icon { flex: none; }
+@media (max-width: 1360px) { header .spare + .spare { display: none; } }
 @media (max-width: 1000px) { header .spare { display: none; } }
 
 /* The board of a keyboard case from above. */
@@ -592,3 +594,24 @@ dialog h3 { margin-bottom: 8px; }
   .code .divider { display: none; }
   .view[data-split="after"] .snap { bottom: calc(var(--code, 50%) + 10px); }
 }
+
+/* The connection for AI apps. */
+.beacon { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: #7fce8a; vertical-align: 1px; }
+.beacon[data-busy="true"] { background: var(--accent); animation: beat 1s ease-in-out infinite alternate; }
+@keyframes beat { to { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .beacon { animation: none !important; } }
+.card.ai p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.card.ai .doing, .sure { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.card.ai .doing { margin-top: 8px; }
+.sure > span { flex-basis: 100%; color: #ffb37a; }
+dialog .switch { display: flex; align-items: flex-start; gap: 10px; margin: 12px 0; }
+dialog .switch input { margin-top: 2px; accent-color: var(--accent); }
+dialog .switch small { display: block; margin-top: 2px; color: var(--quiet); font-size: 12px; }
+.copy { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; margin: 8px 0; }
+.copy textarea { font: 11px/1.5 ui-monospace, monospace; color: var(--text); background: #121418; border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; resize: none; user-select: text; -webkit-user-select: text; }
+.asked { margin: 8px 0; padding-left: 18px; overflow-wrap: anywhere; }
+.requests { list-style: none; margin: 0; padding: 0; max-height: 170px; overflow-y: auto; }
+.requests li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.requests li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.requests small { display: block; color: var(--quiet); font-size: 12px; }
+.asking { position: fixed; z-index: 30; left: 50%; top: 58px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.4); }

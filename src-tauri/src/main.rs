@@ -97,6 +97,22 @@ fn licenses() -> [(&'static str, &'static str); 5] {
     ]
 }
 
+#[derive(serde::Serialize)]
+struct AiSetup {
+    program: String,
+    /// It runs from a place that is gone later: a disk image, or a copy that
+    /// the system made because it was just downloaded.
+    moves: bool,
+}
+
+/// What an AI app has to start.
+#[tauri::command]
+fn ai_setup() -> Result<AiSetup, String> {
+    let program = std::env::current_exe().map_err(|e| e.to_string())?.display().to_string();
+    let moves = program.contains("/AppTranslocation/") || program.starts_with("/Volumes/");
+    Ok(AiSetup { program, moves })
+}
+
 /// Shows the folder with saved parts in the Finder.
 #[tauri::command]
 fn show_parts(app: tauri::AppHandle) -> Result<(), String> {
@@ -128,7 +144,24 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Ok(menu)
 }
 
+/// An AI app started this program to talk to the EKCAD that is open.
+fn help_ai() -> Result<(), String> {
+    // The same folder that the window uses.
+    let home = std::env::home_dir().ok_or("There is no home folder.")?;
+    ekcad_ai::run(home.join("Library/Application Support").join(IDENTIFIER))
+}
+
+/// The same as in tauri.conf.json.
+const IDENTIFIER: &str = "com.eklab.ekcad";
+
 fn main() {
+    if std::env::args().nth(1).is_some_and(|a| a == "--mcp") {
+        if let Err(e) = help_ai() {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
         .menu(menu)
         .on_menu_event(|app, event| {
@@ -138,7 +171,7 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![send, state, outlines, pictures, code, pose, look, tracks, ratios, catalog, licenses, show_parts])
+        .invoke_handler(tauri::generate_handler![send, state, outlines, pictures, code, pose, look, tracks, ratios, catalog, licenses, ai_setup, show_parts])
         .setup(|app| {
             let window = app.get_webview_window("main").expect("the main window is in tauri.conf.json");
             let engine = app.state::<Engine>().inner().clone();

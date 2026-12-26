@@ -9,6 +9,8 @@ use wgpu::*;
 const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 const BACKGROUND: Color = Color { r: 0.030, g: 0.034, b: 0.042, a: 1.0 };
+/// Behind pictures for an AI app. Black and white bodies both stand out from it.
+const PAPER: Color = Color { r: 0.30, g: 0.34, b: 0.42, a: 1.0 };
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -262,6 +264,23 @@ impl Gpu {
             }
             Some(_) => return false,
         };
+        let target = frame.as_ref().map_or(&self.offscreen, |f| &f.texture);
+        self.paint(scene, items, self.area, [&self.color, &self.depth, target], BACKGROUND);
+        if let Some(f) = frame {
+            self.queue.present(f);
+        }
+        true
+    }
+
+    /// Draws a picture of its own as a PNG, without touching the window.
+    pub fn picture(&self, scene: &Scene, items: &Frame, size: UVec2) -> Result<Vec<u8>, String> {
+        let [color, depth, target] = targets(&self.device, self.format, size);
+        let area = Area { window: size, origin: UVec2::ZERO, size };
+        self.paint(scene, items, area, [&color, &depth, &target], PAPER);
+        self.png(&target)
+    }
+
+    fn paint(&self, scene: &Scene, items: &Frame, area: Area, [color, depth, target]: [&Texture; 3], background: Color) {
         self.queue.write_buffer(&self.scene, 0, bytemuck::bytes_of(scene));
         let buffer = |contents: &[u8]| {
             self.device.create_buffer_init(&BufferInitDescriptor { label: None, contents, usage: BufferUsages::VERTEX })
@@ -273,8 +292,7 @@ impl Gpu {
         instances.extend(groups.iter().flat_map(|g| g.iter().map(|i| i.1)));
         let instances = buffer(bytemuck::cast_slice(&instances));
         let loose = [&items.lines, &items.sheets, &items.top, &items.top_lines, &items.marks].map(|v| (buffer(bytemuck::cast_slice(v)), v.len() as u32));
-        let target = frame.as_ref().map_or(&self.offscreen, |f| &f.texture).create_view(&Default::default());
-        let (color, depth) = (self.color.create_view(&Default::default()), self.depth.create_view(&Default::default()));
+        let [color, depth, target] = [color, depth, target].map(|t| t.create_view(&Default::default()));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -283,7 +301,7 @@ impl Gpu {
                     view: &color,
                     depth_slice: None,
                     resolve_target: Some(&target),
-                    ops: Operations { load: LoadOp::Clear(BACKGROUND), store: StoreOp::Discard },
+                    ops: Operations { load: LoadOp::Clear(background), store: StoreOp::Discard },
                 })],
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                     view: &depth,
@@ -294,7 +312,7 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let Area { origin, size, .. } = self.area;
+            let Area { origin, size, .. } = area;
             // Handles get the nearest sliver of the depth range, so they are never hidden.
             let depth = |pass: &mut RenderPass, from, to| {
                 pass.set_viewport(origin.x as f32, origin.y as f32, size.x as f32, size.y as f32, from, to)
@@ -330,10 +348,6 @@ impl Gpu {
             loose_draw(&mut pass, &self.lines, &loose[3]);
         }
         self.queue.submit([encoder.finish()]);
-        if let Some(f) = frame {
-            self.queue.present(f);
-        }
-        true
     }
 
     /// Waits until the graphics card has finished everything sent so far.
@@ -343,7 +357,11 @@ impl Gpu {
 
     /// Saves the last offscreen frame as a PNG.
     pub fn save_png(&self, path: &std::path::Path) -> Result<(), String> {
-        let UVec2 { x: w, y: h } = self.area.window;
+        std::fs::write(path, self.png(&self.offscreen)?).map_err(|e| e.to_string())
+    }
+
+    fn png(&self, picture: &Texture) -> Result<Vec<u8>, String> {
+        let (w, h) = (picture.width(), picture.height());
         let row = (w * 4).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&BufferDescriptor {
             label: None,
@@ -353,12 +371,12 @@ impl Gpu {
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
-            self.offscreen.as_image_copy(),
+            picture.as_image_copy(),
             TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
             },
-            self.offscreen.size(),
+            picture.size(),
         );
         self.queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(MapMode::Read, |r| r.expect("reading back a frame"));
@@ -368,10 +386,11 @@ impl Gpu {
             .chunks(row as usize)
             .flat_map(|r| r[..w as usize * 4].chunks(4).flat_map(|p| [p[2], p[1], p[0]]))
             .collect();
-        let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        let mut png = png::Encoder::new(file, w, h);
+        let mut out = Vec::new();
+        let mut png = png::Encoder::new(&mut out, w, h);
         png.set_color(png::ColorType::Rgb);
-        png.write_header().and_then(|mut w| w.write_image_data(&pixels)).map_err(|e| e.to_string())
+        png.write_header().and_then(|mut w| w.write_image_data(&pixels)).map_err(|e| e.to_string())?;
+        Ok(out)
     }
 }
 

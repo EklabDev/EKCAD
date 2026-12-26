@@ -135,6 +135,17 @@ struct System {
     points: HashMap<Id, usize>,
     radii: HashMap<Id, usize>,
     equations: Vec<Equation>,
+    /// Parts of the sketch that have nothing to do with each other. They are
+    /// solved one by one, since the work grows much faster than their size.
+    pieces: Vec<Piece>,
+    /// Where each unknown is within its piece.
+    local: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Piece {
+    unknowns: Vec<usize>,
+    equations: Vec<usize>,
 }
 
 /// One line of the system: its value and its slopes.
@@ -159,7 +170,7 @@ impl System {
                 n += 1;
             }
         }
-        let mut all = Self { n, points, radii, equations: vec![] };
+        let mut all = Self { n, points, radii, equations: vec![], pieces: vec![], local: vec![0; n] };
         for (_, c) in s.curves.iter() {
             if let Form::Arc { center, a, b } = c.form {
                 all.push(s, 0, Kind::ArcEnds, &[center, a, b], &[], 1.0, false);
@@ -170,7 +181,46 @@ impl System {
                 all.add(s, id, &r.link);
             }
         }
+        all.take_apart();
         all
+    }
+
+    fn take_apart(&mut self) {
+        fn root(of: &mut [usize], mut i: usize) -> usize {
+            while of[i] != i {
+                of[i] = of[of[i]];
+                i = of[i];
+            }
+            i
+        }
+        let unknowns = |e: &Equation| {
+            let points = e.points.iter().filter(|s| s.at != usize::MAX).flat_map(|s| [s.at, s.at + 1]);
+            points.chain(e.radii.iter().map(|s| s.at).filter(|a| *a != usize::MAX)).collect::<Vec<usize>>()
+        };
+        let mut of: Vec<usize> = (0..self.n).collect();
+        for e in &self.equations {
+            let all = unknowns(e);
+            for w in all.windows(2) {
+                let (a, b) = (root(&mut of, w[0]), root(&mut of, w[1]));
+                of[a.max(b)] = a.min(b);
+            }
+        }
+        // Rules between things that cannot move are a piece of their own.
+        let mut number: HashMap<Option<usize>, usize> = HashMap::new();
+        for (i, e) in self.equations.iter().enumerate() {
+            let key = unknowns(e).first().map(|u| root(&mut of, *u));
+            let k = *number.entry(key).or_insert(self.pieces.len());
+            if k == self.pieces.len() {
+                self.pieces.push(Piece::default());
+            }
+            self.pieces[k].equations.push(i);
+        }
+        for u in 0..self.n {
+            if let Some(k) = number.get(&Some(root(&mut of, u))) {
+                self.local[u] = self.pieces[*k].unknowns.len();
+                self.pieces[*k].unknowns.push(u);
+            }
+        }
     }
 
     fn push(&mut self, s: &Sketch, rule: Id, kind: Kind, points: &[Id], radii: &[Id], side: f64, dimension: bool) {
@@ -340,8 +390,13 @@ impl System {
     }
 
     fn rows(&self, x: &[f64], values: &HashMap<Id, f64>) -> Vec<Row> {
-        let mut out = Vec::with_capacity(self.equations.len() * 2);
-        for (index, e) in self.equations.iter().enumerate() {
+        self.rows_of(&(0..self.equations.len()).collect::<Vec<_>>(), x, values)
+    }
+
+    fn rows_of(&self, equations: &[usize], x: &[f64], values: &HashMap<Id, f64>) -> Vec<Row> {
+        let mut out = Vec::with_capacity(equations.len() * 2);
+        for &index in equations {
+            let e = &self.equations[index];
             let mut names = [usize::MAX; 8];
             let mut used = 0;
             let mut num = |at: usize, fixed: f64| {
@@ -481,10 +536,14 @@ impl System {
 
     /// Moves `x` to a solution. `slow` unknowns resist being moved.
     fn settle(&self, x: &mut Vec<f64>, values: &HashMap<Id, f64>, slow: &HashSet<usize>) -> bool {
-        let n = self.n;
+        self.pieces.iter().fold(true, |all, p| self.settle_piece(p, x, values, slow) && all)
+    }
+
+    fn settle_piece(&self, piece: &Piece, x: &mut Vec<f64>, values: &HashMap<Id, f64>, slow: &HashSet<usize>) -> bool {
+        let n = piece.unknowns.len();
         let worst = |rows: &[Row]| rows.iter().map(|r| r.r.abs()).fold(0.0, f64::max);
         let total = |rows: &[Row]| rows.iter().map(|r| r.r * r.r).sum::<f64>();
-        let mut rows = self.rows(x, values);
+        let mut rows = self.rows_of(&piece.equations, x, values);
         let mut damping = 1e-6;
         for _ in 0..80 {
             if worst(&rows) < 1e-10 {
@@ -494,19 +553,22 @@ impl System {
             let mut b = vec![0.0; n];
             for r in &rows {
                 for &(i, gi) in &r.g {
+                    let i = self.local[i];
                     b[i] -= gi * r.r;
                     for &(j, gj) in &r.g {
+                        let j = self.local[j];
                         a[i * n + j] += gi * gj;
                     }
                 }
             }
             for i in 0..n {
-                a[i * n + i] += damping * if slow.contains(&i) { 1e4 } else { 1.0 };
+                a[i * n + i] += damping * if slow.contains(&piece.unknowns[i]) { 1e4 } else { 1.0 };
             }
             let step = cholesky(&mut a, b, n);
-            let next = step.map(|d| x.iter().zip(d).map(|(x, d)| x + d).collect::<Vec<f64>>());
-            let better = next.and_then(|next| {
-                let new = self.rows(&next, values);
+            let better = step.and_then(|d| {
+                let mut next = x.clone();
+                piece.unknowns.iter().zip(d).for_each(|(u, d)| next[*u] += d);
+                let new = self.rows_of(&piece.equations, &next, values);
                 (total(&new) < total(&rows)).then_some((next, new))
             });
             match better {
@@ -617,30 +679,35 @@ pub struct Freedom {
 pub fn freedom(s: &Sketch, values: &HashMap<Id, f64>) -> Freedom {
     let system = System::new(s);
     let x = system.start(s);
-    let mut basis: Vec<Vec<f64>> = Vec::new();
     let mut news: HashMap<Id, bool> = HashMap::new();
-    for row in system.rows(&x, values) {
-        let mut v = vec![0.0; system.n];
-        row.g.iter().for_each(|(i, g)| v[*i] += g);
-        let size = v.iter().map(|a| a * a).sum::<f64>().sqrt();
-        for _ in 0..2 {
-            for b in &basis {
-                let dot: f64 = b.iter().zip(&v).map(|(a, b)| a * b).sum();
-                v.iter_mut().zip(b).for_each(|(v, b)| *v -= dot * b);
+    let (mut held, mut found) = (vec![0.0; system.n], 0);
+    for piece in &system.pieces {
+        let mut basis: Vec<Vec<f64>> = Vec::new();
+        for row in system.rows_of(&piece.equations, &x, values) {
+            let mut v = vec![0.0; piece.unknowns.len()];
+            row.g.iter().for_each(|(i, g)| v[system.local[*i]] += g);
+            let size = v.iter().map(|a| a * a).sum::<f64>().sqrt();
+            for _ in 0..2 {
+                for b in &basis {
+                    let dot: f64 = b.iter().zip(&v).map(|(a, b)| a * b).sum();
+                    v.iter_mut().zip(b).for_each(|(v, b)| *v -= dot * b);
+                }
             }
+            let rest = v.iter().map(|a| a * a).sum::<f64>().sqrt();
+            let new = rest > size.max(1e-9) * 1e-6;
+            if new {
+                v.iter_mut().for_each(|a| *a /= rest);
+                basis.push(v);
+            }
+            *news.entry(system.equations[row.equation].rule).or_default() |= new;
         }
-        let rest = v.iter().map(|a| a * a).sum::<f64>().sqrt();
-        let new = rest > size.max(1e-9) * 1e-6;
-        if new {
-            v.iter_mut().for_each(|a| *a /= rest);
-            basis.push(v);
-        }
-        *news.entry(system.equations[row.equation].rule).or_default() |= new;
+        found += basis.len();
+        piece.unknowns.iter().enumerate().for_each(|(i, u)| held[*u] = basis.iter().map(|b| b[i] * b[i]).sum());
     }
-    let tied = |i: usize| basis.iter().map(|b| b[i] * b[i]).sum::<f64>() > 1.0 - 1e-6;
+    let tied = |i: usize| held[i] > 1.0 - 1e-6;
     let mut settled: HashSet<Id> = s.points.iter().map(|p| p.0).filter(|p| is_built_in(*p)).collect();
     settled.extend(system.points.iter().filter(|(_, a)| tied(**a) && tied(**a + 1)).map(|p| *p.0));
     settled.extend(system.radii.iter().filter(|(_, a)| tied(**a)).map(|p| *p.0));
     let extra = s.rules.iter().map(|r| r.0).filter(|id| news.get(id) == Some(&false)).collect();
-    Freedom { left: system.n - basis.len(), settled, extra }
+    Freedom { left: system.n - found, settled, extra }
 }

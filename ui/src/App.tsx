@@ -7,6 +7,7 @@ import { dropDrafts, hasDrafts, moveDrafts, openDrafts, saveDrafts, settleDrafts
 import { clamp, Dialog } from "./fields";
 import { importInto, importShapes } from "./files";
 import { ExportDialog, FilamentDialog, MeasureCard, Printer, PrintCheck, SectionCard, Units } from "./Finish";
+import { AiCard, AiDialog, AiQuestionGate } from "./Ai";
 import { type Column, Columns } from "./Columns";
 import { type Item, Menu, type OpenMenu } from "./Menu";
 import { findRow, Library, Objects, Properties, Timeline } from "./Panels";
@@ -31,7 +32,7 @@ export function App() {
   return state && catalog ? <Main state={state} catalog={catalog} /> : null;
 }
 
-type Ask = { kind: "unsaved"; then: (forget: boolean) => void } | { kind: "part" | "plugins" | "settings" | "shortcuts" | "licenses" | "search" | "export" | "filaments" } | null;
+type Ask = { kind: "unsaved"; then: (forget: boolean) => void } | { kind: "part" | "plugins" | "settings" | "shortcuts" | "licenses" | "search" | "export" | "filaments" | "ai" } | null;
 
 function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<ReturnType<typeof useCatalog>> }) {
   // The names and colors of the design's own filaments.
@@ -327,6 +328,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     { id: "settings", name: "Settings", group: "App", words: "units inches printer bed", in: any, run: () => setAsk({ kind: "settings" }) },
     { id: "shortcuts", name: "Shortcuts", group: "App", words: "keys keyboard", in: any, run: () => setAsk({ kind: "shortcuts" }) },
     { id: "licenses", name: "License and included parts", group: "App", words: "about owner copyright version open source", in: any, run: () => setAsk({ kind: "licenses" }) },
+    { id: "ai", name: "AI connection", group: "App", words: "claude mcp assistant agent", in: any, run: () => setAsk({ kind: "ai" }) },
     { id: "plugins", name: "Plugins", group: "App", words: "modes", in: any, run: () => setAsk({ kind: "plugins" }) },
 
     { id: "copy", name: "Copy", group: "Edit", in: ["build", "sketch"], off: sketch ? sketch.picked === 0 : none, run: () => (sketch ? draw({ do: "copy" }) : send({ type: "copy" })) },
@@ -375,7 +377,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
-    if (ask || menu || e.ctrlKey || e.altKey) return;
+    if (ask || menu || document.querySelector("dialog[open]") || e.ctrlKey || e.altKey) return;
     const combo = pressed(e);
     const action = combo && actions.find((a) => a.in.includes(where) && keyOf(a.id) === combo && (!typing || a.typing));
     if (action) {
@@ -526,6 +528,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         <button className="spare" title={`Fit${hintKey("fit")}`} onClick={() => send({ type: "fit" })}>Fit</button>
         <button className="spare" onClick={() => send({ type: "resetView" })}>Reset view</button>
         <span className="space" />
+        <button title={state.ai.on ? "AI apps on this Mac can use EKCAD" : "Let an AI app such as Claude work here"} onClick={() => setAsk({ kind: "ai" })}>{state.ai.on && <i className="beacon" data-busy={!!state.ai.working} />}AI</button>
         <button title={`STL, 3MF, GLB or STEP, with a check for printing${hintKey("export")}`} onClick={() => setAsk({ kind: "export" })}>Export</button>
         <button className="primary" onClick={() => void toBambu()}>Open in Bambu Studio</button>
       </header>
@@ -562,6 +565,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
           </div>
         )}
         <div className="cards">
+          <AiCard ai={state.ai} onOpen={() => setAsk({ kind: "ai" })} />
           {state.measured && <MeasureCard measured={state.measured} />}
           {state.section && !sketch && !plugin && <SectionCard key={state.section.axis} section={state.section} />}
         </div>
@@ -652,6 +656,8 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
           </div>
         </Dialog>
       )}
+      {ask?.kind === "ai" && <AiDialog ai={state.ai} onClose={() => setAsk(null)} />}
+      {state.ai.question && <AiQuestionGate key={state.ai.question.id} question={state.ai.question} />}
       {ask?.kind === "licenses" && <LicenseDialog onClose={() => setAsk(null)} />}
       {ask?.kind === "plugins" && <PluginDialog state={state} onClose={() => setAsk(null)} />}
       {menu && <Menu {...menu} {...(menu.items.length > 0 ? {} : menuItems())} onClose={() => setMenu(null)} />}

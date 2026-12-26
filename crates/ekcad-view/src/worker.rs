@@ -30,7 +30,8 @@ pub enum Job {
     /// Looks for what a printer cannot make.
     Check { design: Design, only: Vec<BodyId>, output: Output },
     /// Reads shapes from another program.
-    Bring { path: PathBuf },
+    /// With the number of the call if an AI app asked for it.
+    Bring { path: PathBuf, call: Option<u32> },
     /// A new mesh with even triangles, or the same with fewer of them.
     Remesh { mesh: SculptMesh, triangles: usize, reduce: bool },
     /// Reads a drawing, or traces a picture.
@@ -106,7 +107,7 @@ pub struct Control {
 
 pub enum Done {
     Checked(Result<Vec<Checked>, String>),
-    Brought { path: PathBuf, result: Result<Brought, String> },
+    Brought { path: PathBuf, call: Option<u32>, result: Result<Brought, String> },
     /// Rebuilding was stopped by the user.
     Stopped { rev: u64 },
     Evaluated { rev: u64, result: Evaluated },
@@ -209,15 +210,15 @@ fn run(jobs: Receiver<Job>, reply: impl Fn(Done) + Clone + Send + 'static, contr
                 });
                 reply(Done::Checked(result));
             }
-            Job::Bring { path } => {
+            Job::Bring { path, call } => {
                 let result = guard(|| {
                     let format = Format::of(&path).ok_or("EKCAD can bring in STL, OBJ, 3MF and STEP files.")?;
-                    let bytes = std::fs::read(&path).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+                    let bytes = ekcad_core::file::read_plain(&path, 4_000_000_000)?;
                     let (list, _) = bring::read(&bytes, format, 1.0)?;
                     let bounds = list.iter().map(|b| b.part.bounds).reduce(Aabb::union).ok_or("This file is empty.")?;
                     Ok(Brought { bytes, format, names: list.into_iter().map(|b| b.name).collect(), bounds })
                 });
-                reply(Done::Brought { path, result });
+                reply(Done::Brought { path, call, result });
             }
             Job::Remesh { mesh, triangles, reduce: fewer } => reply(Done::Remeshed(guard(|| {
                 let source = mesh.to_trimesh();

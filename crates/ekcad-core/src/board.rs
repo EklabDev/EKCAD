@@ -183,8 +183,16 @@ pub fn read(path: &Path) -> Result<Board, String> {
     from_gerbers(all).map_err(bad)
 }
 
+/// Opening a pipe would wait for its other end, so that is looked at first.
+fn open(path: &Path) -> Result<std::fs::File, String> {
+    if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+        return Err("It is not a file.".into());
+    }
+    std::fs::File::open(path).map_err(|e| e.to_string())
+}
+
 fn text(path: &Path) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let file = open(path)?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err("It is not a file.".into());
     }
@@ -205,7 +213,7 @@ fn limited(from: impl Read, most: u64) -> Result<String, String> {
 
 /// The text of a file that belongs to a board. Its start already shows that.
 fn part(path: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = open(path).ok()?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return None;
     }
@@ -273,7 +281,7 @@ fn folder(dir: &Path, down: bool) -> Result<Board, String> {
 }
 
 fn zipped(path: &Path) -> Result<Board, String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let file = open(path)?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|_| "It is not a zip file, or it is damaged.")?;
     if zip.len() > MOST_FILES {
         return Err("It has too many files for a board.".into());

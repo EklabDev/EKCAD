@@ -9,6 +9,7 @@ A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQU
 - **Keyboard:** keycaps in eight profiles, for one key or a whole ISO or ANSI set, from a KiCad board or a Keyboard Layout Editor file, with a clicker and a fit strip. A tilted case with a plate around your own board, from a KiCad file or from Gerber and drill files (new since 1.0)
 - **Lithophane:** pictures that show when light comes through them, in white or in color, flat, curved, double curved or wavy, with a frame, a foot or a stand, a preview lit from behind, and a card to measure your filaments (new since 1.0)
 - **SCAD:** shapes from OpenSCAD files, with a settings panel, the code beside the view, and a new result when a file changes. Needs a current [OpenSCAD](https://openscad.org/downloads.html#snapshots) on the Mac (new since 1.0)
+- **AI:** AI apps on this Mac, such as Claude, can work in the open design over MCP. Off until you switch it on (new since 1.0)
 - **Keyboard, Lithophane, Mechanism, SCAD, Sign, Track:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
 
 It imports STL, 3MF, OBJ, STEP, SVG, DXF and pictures, and boards from KiCad and Gerber files for the Keyboard plugin, and exports STL, 3MF, GLB and STEP.
@@ -27,7 +28,7 @@ cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 
 ## Release
 
-1. Set the new version in `src-tauri/tauri.conf.json` and the three `Cargo.toml` files, and commit.
+1. Set the new version in `src-tauri/tauri.conf.json` and the four `Cargo.toml` files of the crates, and commit.
 2. Tag it and push the tag: `git tag 1.1 && git push origin 1.1`.
 
 [GitHub Actions](.github/workflows/release.yml) then tests and builds the app and puts a DMG on the tag's release page. It stops if the tag and the version differ. The app is not notarized, so macOS blocks the first start until you click "Open Anyway" in System Settings > Privacy & Security.
@@ -40,6 +41,7 @@ If an included part changed, run `python3 scripts/licenses.py` after a release b
 |---|---|
 | `crates/ekcad-core` | Geometry: solids, signs, mechanisms and their motion, track, sculpting, remeshing, import and export. No graphics |
 | `crates/ekcad-view` | The native 3D view and the engine thread that owns the design |
+| `crates/ekcad-ai` | The small helper that an AI app starts. It speaks MCP and passes calls to the open EKCAD |
 | `src-tauri` | The Mac app shell |
 | `vendor/cadrum` | cadrum 0.9.3, with uneven stretching added (`transform_stretch`) |
 | `ui` | Panels and toolbars (React) |
@@ -50,6 +52,14 @@ Raise `RECIPE` in `crates/ekcad-core/src/eval.rs` whenever the same step starts 
 
 The app keeps your library parts, track systems, track pieces, presets and the recovery copy in `~/Library/Application Support/com.eklab.ekcad`.
 
+## The AI connection
+
+Click AI at the top, switch it on, and give the shown command to your AI app. EKCAD has no AI inside and sends nothing itself. What the AI app sees of your design goes to the company that makes it.
+
+The AI app starts `EKCAD.app/Contents/MacOS/ekcad --mcp`, which reaches the open EKCAD through a socket file that only you can open, with a key that changes at every start. Nothing listens on a network.
+
+The tools, with everything an AI reads about them, are in `crates/ekcad-view/src/tools.rs`. What they do is in `engine/doing.rs`, and how a call is run, undone and asked about is in `engine/helping.rs`. To try them without a window or an AI, run `cargo run --release -p ekcad-ai --example headless -- FOLDER` and talk MCP to `--example helper -- FOLDER`.
+
 ## Adding a plugin
 
 Add an entry to `PLUGINS` in `ui/src/plugins.tsx` with its tools, columns, right-click menu and keys. What it makes is a step kind in `crates/ekcad-core`, and what it does while open is a module in `crates/ekcad-view/src/engine`.
@@ -57,6 +67,8 @@ Add an entry to `PLUGINS` in `ui/src/plugins.tsx` with its tools, columns, right
 ## Adding an object with settings
 
 Write a `Maker` like `crates/ekcad-core/src/storage_box.rs`: its settings, its ready-made presets, the names of its bodies and a function that builds them. Add it to `MAKERS` in `object.rs`, say in `place` whether Build, Keyboard or Lithophane offers it, and give it an icon in `ui/src/fields.tsx`. The settings panel, presets, formulas, undo and saving then work without more code.
+
+An AI app can use the new object at once, because its tools read the same list.
 
 Mesh data never enters the web page. The page sends small commands and shows the state it gets back.
 
