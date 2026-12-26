@@ -575,6 +575,11 @@ export function Timeline({ state, busy, onMenu }: { state: State; busy: boolean;
   const moved = useRef(false);
   const picked = state.selection.length > 0 ? state.selection[0][0] : null;
   const [failed, setFailed] = useState<number | null>(null);
+  // The mark follows the script that is open, also when it has no body yet.
+  const open = state.scad?.step ?? null;
+  useEffect(() => {
+    if (open !== null) setFailed(open);
+  }, [open]);
   const current = state.steps.find((s) => s.id === (picked ?? failed));
   const at = state.rollback ?? state.steps.length;
   const select = (s: StepRow) => {
@@ -582,7 +587,7 @@ export function Timeline({ state, busy, onMenu }: { state: State; busy: boolean;
     send({ type: "select", ids: s.active && !s.suppressed ? s.bodies : [], extend: false });
   };
   let text: ReactNode = state.rollback === null ? null : `Showing the design after ${at} of ${state.steps.length} steps. New steps go in here.`;
-  if (current?.problem) text = <span className="warning">{current.name}: {current.problem} The last working result is shown.</span>;
+  if (current?.problem) text = <span className="warning">{current.name}: {current.problem}{(current.kind !== "scad" || state.bodies.some((b) => b.id[0] === current.id)) && " The last working result is shown."}</span>;
   else if (current?.note) text = <span>{current.name}: {current.note}</span>;
 
   return (

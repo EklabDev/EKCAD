@@ -48,6 +48,13 @@ fn pictures(engine: tauri::State<Engine>) -> Pictures {
     lit.pictures()
 }
 
+/// The text of one file of the open SCAD script, and its stamp.
+#[tauri::command(async)]
+fn code(engine: tauri::State<Engine>, file: String) -> Option<(String, String)> {
+    let code = engine.latest.lock().unwrap().code.clone();
+    code.read(&file)
+}
+
 /// Where the open mechanism is at this moment.
 #[tauri::command]
 fn pose(engine: tauri::State<Engine>) -> Now {
@@ -131,7 +138,7 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![send, state, outlines, pictures, pose, look, tracks, ratios, catalog, licenses, show_parts])
+        .invoke_handler(tauri::generate_handler![send, state, outlines, pictures, code, pose, look, tracks, ratios, catalog, licenses, show_parts])
         .setup(|app| {
             let window = app.get_webview_window("main").expect("the main window is in tauri.conf.json");
             let engine = app.state::<Engine>().inner().clone();

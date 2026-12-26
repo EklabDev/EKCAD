@@ -82,6 +82,11 @@ export function ExportDialog({ state, name, onClose }: { state: State; name: str
   const o = output.use();
   const { check, busy } = state;
   useEffect(() => send({ type: "checkPrint", selected }), [o, selected]);
+  // The check is thrown away when a new shape comes.
+  useEffect(() => {
+    if (!check && !busy && !state.warning) send({ type: "checkPrint", selected });
+  }, [!check, busy]);
+  const old = state.steps.filter((s) => s.kind === "scad" && s.active && !s.suppressed && s.problem);
   const total = check?.reduce((n, c) => n + c.triangles, 0) ?? 0;
   const about = FORMATS.find((f) => f[0] === format)!;
   async function write(open: boolean) {
@@ -127,14 +132,19 @@ export function ExportDialog({ state, name, onClose }: { state: State; name: str
         <div aria-live="polite">
           <h3>Print check</h3>
           {check ? <Findings check={check} /> : <p className="hint">{state.warning ?? "Checking…"}</p>}
+          {state.running ? (
+            <p className="warning">OpenSCAD is still making the new shape. Exporting waits for it.</p>
+          ) : (
+            old.map((s) => <p key={s.id} className="warning">{s.name}: {s.problem} What you export is the shape from before.</p>)
+          )}
           {check && format !== "step" && <p className="hint">{many(total)} triangles. Small holes in the surface are closed while exporting.</p>}
         </div>
       </div>
       <div className="answers">
         <button onClick={onClose}>Cancel</button>
         <span className="space" />
-        <button disabled={!!busy && !check} onClick={() => void write(true)}>Open in Bambu Studio</button>
-        <button className="primary" disabled={!!busy && !check} onClick={() => void write(false)}>Export {about[1]}</button>
+        <button disabled={state.running || (!!busy && !check)} onClick={() => void write(true)}>Open in Bambu Studio</button>
+        <button className="primary" disabled={state.running || (!!busy && !check)} onClick={() => void write(false)}>Export {about[1]}</button>
       </div>
     </Dialog>
   );

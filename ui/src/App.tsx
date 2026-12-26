@@ -1,8 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { draw, licenses, make, type Row, send, type State, type Tool, useCatalog, useEngine } from "./engine";
+import { dropDrafts, hasDrafts, moveDrafts, openDrafts, saveDrafts, settleDrafts, useDrafts } from "./drafts";
 import { clamp, Dialog } from "./fields";
 import { importInto, importShapes } from "./files";
 import { ExportDialog, FilamentDialog, MeasureCard, Printer, PrintCheck, SectionCard, Units } from "./Finish";
@@ -30,7 +31,7 @@ export function App() {
   return state && catalog ? <Main state={state} catalog={catalog} /> : null;
 }
 
-type Ask = { kind: "unsaved"; then: () => void } | { kind: "part" | "plugins" | "settings" | "shortcuts" | "licenses" | "search" | "export" | "filaments" } | null;
+type Ask = { kind: "unsaved"; then: (forget: boolean) => void } | { kind: "part" | "plugins" | "settings" | "shortcuts" | "licenses" | "search" | "export" | "filaments" } | null;
 
 function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<ReturnType<typeof useCatalog>> }) {
   // The names and colors of the design's own filaments.
@@ -45,6 +46,15 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   const [ask, setAsk] = useState<Ask>(null);
   // Runs once the design has been saved.
   const afterSave = useRef<(() => void) | null>(null);
+  /** Where to save the design once its SCAD file has run, and from where it came. */
+  const waiting = useRef<{ path: string; from: string | null; ticket: number | null } | null>(null);
+  /** Where the design was saved last. */
+  const saving = useRef<string | null>(null);
+  /** The design whose typed code is dropped once another one is there. */
+  const forgotten = useRef<{ path: string | null } | null>(null);
+  const family = useRef(state.family);
+  const [waits, setWaits] = useState(false);
+  const wait = (w: typeof waiting.current) => ((waiting.current = w), setWaits(w !== null));
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const { sculpting, busy, sketch, feature } = state;
   const plugin = openPlugin(state);
@@ -84,7 +94,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   useEffect(() => void getCurrentWindow().setTitle(`${name}${state.unsaved ? " (edited)" : ""}`), [name, state.unsaved]);
   useEffect(() => {
     if (state.warning) afterSave.current = null;
-    else if (!state.unsaved && !busy && afterSave.current) {
+    else if (!state.unsaved && !busy && !waiting.current && afterSave.current) {
       const next = afterSave.current;
       afterSave.current = null;
       next();
@@ -93,15 +103,63 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
 
   async function saveDesign(as = false) {
     const path = (!as && state.path) || (await save({ defaultPath: `${name}.ekcad`, filters: FILTERS }));
-    if (path) send({ type: "save", path });
-    return !!path;
+    if (!path) return false;
+    // Code that was typed is saved first. If OpenSCAD has to run, the design is
+    // saved now, and once more with the new shape.
+    saving.current = path;
+    const ticket = saveDrafts(state);
+    wait(ticket !== null || state.running ? { path, from: state.path, ticket } : null);
+    send({ type: "save", path });
+    return true;
   }
-  const guarded = (then: () => void) => (state.unsaved && (state.steps.length > 0 || state.path) ? setAsk({ kind: "unsaved", then }) : then());
-  const newDesign = () => guarded(() => send({ type: "new" }));
+  const before = useRef(state.path);
+  useDrafts();
+  // Before anything is drawn, so that no text is seen that is not true any more.
+  useLayoutEffect(() => {
+    const w = waiting.current;
+    if (family.current !== state.family) {
+      family.current = state.family;
+      if (forgotten.current) dropDrafts(forgotten.current.path);
+      forgotten.current = null;
+    }
+    if (before.current !== state.path) {
+      if (state.path && saving.current === state.path) moveDrafts(before.current, state.path), (saving.current = null);
+      before.current = state.path;
+    }
+    settleDrafts(state);
+    if (!w) return;
+    const s = state.scad;
+    const answer = w.ticket === null || !s || s.saved[0] >= w.ticket;
+    if ((state.path !== w.path && state.path !== w.from) || (answer && w.ticket !== null && s && !s.saved[1])) {
+      wait(null);
+      afterSave.current = null;
+    } else if (answer && !busy && !state.running && (!s || !s.stale || s.failed || s.stopped || s.ask || s.openscad)) {
+      wait(null);
+      send({ type: "save", path: w.path });
+    }
+  }, [state]);
+  /** `then` is told whether what was typed is to be forgotten. */
+  const guarded = (then: (forget: boolean) => void) => {
+    const typed = hasDrafts(state);
+    // The question is easier to answer with the code in view.
+    if (typed) openDrafts(state);
+    if (typed || (state.unsaved && (state.steps.length > 0 || state.path))) setAsk({ kind: "unsaved", then });
+    else then(false);
+  };
+  /** Another design comes: nothing of this one may be saved any more. */
+  const leave = (forget: boolean) => {
+    wait(null);
+    afterSave.current = null;
+    // Without a name, the next design would take them for its own.
+    // If it cannot be opened, this one stays, and so does its code.
+    saving.current = null;
+    forgotten.current = forget || !state.path ? { path: state.path } : null;
+  };
+  const newDesign = () => guarded((forget) => (leave(forget), send({ type: "new" })));
   const openDesign = () =>
-    guarded(async () => {
+    guarded(async (forget) => {
       const path = await open({ filters: FILTERS });
-      if (path) send({ type: "open", path });
+      if (path) leave(forget), send({ type: "open", path });
     });
   async function toBambu() {
     const path = await save({ defaultPath: `${name}.3mf`, filters: [{ name: "3MF", extensions: ["3mf"] }] });
@@ -484,7 +542,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         <Library state={state} catalog={catalog} color={color} />
       )}
 
-      <div className="view" data-split={!!plugin?.beside}>
+      <div className="view" data-split={!!plugin?.beside && (plugin.after ? "after" : true)}>
         {plugin?.beside?.({ state, catalog, onMenu })}
         <Viewport />
         {sketch && <Overlay sketch={sketch} />}
@@ -534,6 +592,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         ) : busy ? (
           <span className="busy">
             {busy}… {state.progress !== null && `${Math.round(state.progress * 100)}% `}
+            {waits && "The design is saved again after this. "}
             <button title={key("stop")} onClick={() => send({ type: "stop" })}>Stop</button>
           </span>
         ) : (
@@ -548,14 +607,17 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         <Dialog title={`Save changes to ${name}?`} onClose={() => setAsk(null)}>
           <p>Changes you do not save will be lost.</p>
           <div className="answers">
-            <button onClick={() => (setAsk(null), ask.then())}>Do not save</button>
+            <button onClick={() => (setAsk(null), ask.then(true))}>Do not save</button>
             <span className="space" />
             <button onClick={() => setAsk(null)}>Cancel</button>
             <button
               className="primary"
               onClick={() => {
                 setAsk(null);
-                afterSave.current = ask.then;
+                const next = ask.then;
+                afterSave.current = () => next(false);
+                // It says nothing about what is done now.
+                if (state.warning) send({ type: "dismissWarning" });
                 // Finish sculpting first: a design saved halfway still counts as edited.
                 if (sculpting) send({ type: "leaveSculpt" });
                 if (sketch || feature) make({ do: "finish" });

@@ -8,6 +8,7 @@ use crate::feature::{Finish, Form, Join};
 use crate::formula::{Names, check_name, rename};
 use crate::geom::{Combine, Cut, EdgeRef, FaceRef, Placement};
 use crate::mesh::SculptMesh;
+use crate::scad::Script;
 use crate::shape::Shape;
 use crate::mechanism::Mechanism;
 use crate::keyset::{KeySet, STEMS};
@@ -79,6 +80,8 @@ pub enum Op {
     Track { track: Track },
     /// Shapes from a file, which is kept with the design.
     Import { name: String, format: Format, scale: f64, stamp: u64 },
+    /// What a SCAD file makes. Its files and the result are kept with the design.
+    Scad { script: Script },
     /// A sculpt as it was once, on its own.
     Kept { stamp: u64 },
     /// One body for every colour. Painted areas become as thick as `depth`.
@@ -239,7 +242,7 @@ impl Op {
                 bodies.extend(body);
                 (bodies, step.into_iter().collect())
             }
-            Op::Mechanism { .. } | Op::Pair { .. } | Op::Import { .. } | Op::Kept { .. } => (vec![], vec![]),
+            Op::Mechanism { .. } | Op::Pair { .. } | Op::Import { .. } | Op::Scad { .. } | Op::Kept { .. } => (vec![], vec![]),
             Op::Case { case } => (vec![], [&mut case.outline, &mut case.caps].into_iter().flatten().collect()),
             Op::Track { track } => (vec![], [&mut track.profile, &mut track.tab].into_iter().flatten().collect()),
             Op::Sign { sign } => (vec![], sign.art.iter_mut().filter_map(|a| a.source.sketch()).collect()),
@@ -373,9 +376,12 @@ pub struct Step {
     /// The sculpt from before the original last changed.
     #[serde(skip)]
     pub before: Option<Layer>,
-    /// The file that was imported.
+    /// The file that was imported, or the result of a SCAD file.
     #[serde(skip)]
     pub file: Option<FileBytes>,
+    /// The files of a script, in the order of its list.
+    #[serde(skip)]
+    pub kept: Vec<FileBytes>,
 }
 
 #[derive(Clone)]
@@ -395,10 +401,28 @@ impl std::fmt::Debug for Layer {
 }
 
 impl Step {
+    /// The script of a step that has one.
+    pub fn script(&self) -> Option<&Script> {
+        if let Op::Scad { script } = &self.op { Some(script) } else { None }
+    }
+    pub fn script_mut(&mut self) -> Option<&mut Script> {
+        if let Op::Scad { script } = &mut self.op { Some(script) } else { None }
+    }
+    /// Puts files in the place of all the script had.
+    pub fn keep_files(&mut self, files: Vec<(String, FileBytes)>) {
+        let Some(script) = self.script_mut() else { return };
+        script.files = files.iter().map(|(path, b)| crate::scad::Kept { path: path.clone(), stamp: stamp(&b.0) }).collect();
+        self.kept = files.into_iter().map(|f| f.1).collect();
+    }
+    /// The files of the script with their names.
+    pub fn kept_files(&self) -> impl Iterator<Item = (&str, &FileBytes)> {
+        self.script().into_iter().flat_map(|s| &s.files).map(|f| f.path.as_str()).zip(&self.kept)
+    }
+
     /// Bodies this step uses up.
     pub fn inputs(&self) -> Vec<BodyId> {
         match &self.op {
-            Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Kept { .. } => vec![],
+            Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Scad { .. } | Op::Kept { .. } => vec![],
             Op::Combine { inputs, .. } => inputs.clone(),
             Op::Split { input, .. } | Op::Sculpt { input, .. } | Op::ByColor { input, .. } => vec![*input],
             op => op.passes().into_iter().collect(),
@@ -453,7 +477,7 @@ impl Design {
     /// Adds a step at the end of the active part of the timeline.
     pub fn add(&mut self, op: Op, outs: Vec<Out>) -> StepId {
         self.next += 1;
-        let step = Step { id: self.next, suppressed: false, op, outs, layer: None, before: None, file: None };
+        let step = Step { id: self.next, suppressed: false, op, outs, layer: None, before: None, file: None, kept: vec![] };
         match &mut self.rollback {
             Some(at) if *at < self.steps.len() => {
                 self.steps.insert(*at, step);
@@ -552,7 +576,7 @@ impl Design {
                         track.tab = None;
                     }
                 }
-                Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Import { .. } | Op::Kept { .. } => {}
+                Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Import { .. } | Op::Scad { .. } | Op::Kept { .. } => {}
                 _ => {
                     if s.inputs().iter().any(|i| i.0 == id) {
                         orphans.push(step);
@@ -815,6 +839,7 @@ impl Design {
             new.layer = s.layer.clone();
             new.before = s.before.clone();
             new.file = s.file.clone();
+            new.kept = s.kept.clone();
             new.suppressed = s.suppressed;
             ids.insert(s.id, id);
         }

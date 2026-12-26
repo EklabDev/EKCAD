@@ -2,13 +2,14 @@ import type { ReactNode } from "react";
 import { BenchView, type MechTool } from "./BenchView";
 import { BoardView, CasePanel, casePicked, CaseTools, current, nudgeThing, picked, thing, tool } from "./Case";
 import type { Column } from "./Columns";
-import { casing, type CaseState, type Catalog, gestureFor, keys, light, mech, newGesture, type OwnTrack, rail, send, sign as edit, type State, type TrackKind } from "./engine";
+import { casing, type CaseState, type Catalog, gestureFor, keys, light, mech, newGesture, type OwnTrack, rail, scad as script, send, sign as edit, type State, type TrackKind } from "./engine";
 import { importInto } from "./files";
 import { FlatView } from "./FlatView";
 import { keyPicked, KeysView, KeyTools, nudge, SetPanel } from "./Keyboard";
 import type { Item } from "./Menu";
 import { LightPanel, LightTools, LightView } from "./Litho";
 import { MechPanel, mechPicked, MechTools } from "./Mechanism";
+import { ScadCode, ScadPanel, ScadTools } from "./Scad";
 import { kept, shared } from "./settings";
 import { SignPanel, signPicked, SignTools, wholeArt } from "./Sign";
 import { TrackOverlay, TrackPanel, trackPicked, trackPoint, TrackTools } from "./Track";
@@ -35,6 +36,8 @@ export type Plugin = {
   columns: (c: Ctx) => Column[];
   /** Beside the 3D view, which then takes the other half. */
   beside?: (c: Ctx) => ReactNode;
+  /** That it is on the right of the 3D view, and not on the left. */
+  after?: boolean;
   /** What stands in the place of the selection while there is none. */
   hint?: string | ((state: State) => string);
   /** Over the 3D view. */
@@ -398,7 +401,31 @@ const sign: Plugin = {
   },
 };
 
-export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign, lithophane];
+// ---- SCAD ----
+
+const scad: Plugin = {
+  key: "scad",
+  name: "SCAD",
+  about: "Shapes from OpenSCAD files, with their settings and their code",
+  steps: ["scad"],
+  isOpen: (s) => s.scad !== null,
+  open: (step) => (step === null ? script({ do: "open", step }) : send({ type: "editStep", step })),
+  close: () => script({ do: "close" }),
+  tools: ({ state }) => <ScadTools state={state} s={state.scad!} />,
+  columns: ({ state }) => [{ key: "whole", title: "Settings of the file", panel: <ScadPanel state={state} s={state.scad!} /> }],
+  beside: ({ state }) => <ScadCode state={state} s={state.scad!} />,
+  after: true,
+  menu: () => ({
+    items: [
+      { label: "Run again", run: () => script({ do: "run" }) },
+      null,
+      { label: "Done", run: () => script({ do: "close" }) },
+    ],
+  }),
+  keys: (key) => key === "escape" && script({ do: "close" }),
+};
+
+export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign, lithophane, scad];
 
 export const openPlugin = (state: State) => PLUGINS.find((p) => p.isOpen(state));
 

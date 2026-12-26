@@ -523,6 +523,8 @@ fn fingerprint(
     RECIPE.hash(&mut h);
     match &step.op {
         Op::Pair { pair } => serde_json::to_string(&Op::Pair { pair: pair.shape() }),
+        // Only the result counts here, not where it came from.
+        Op::Scad { script } => Ok(format!("scad {}", script.mesh)),
         op => serde_json::to_string(op),
     }
     .unwrap()
@@ -783,6 +785,11 @@ fn make_new(step: &Step, inputs: &[Body], values: &[f64], sketches: &HashMap<Ste
                 None => Ok(b.part),
             });
             Ok((parts.collect::<Result<_, _>>()?, note))
+        }
+        Op::Scad { .. } => {
+            let file = step.file.as_ref().ok_or("This file has not made a shape yet.")?;
+            let (mut bodies, note) = crate::bring::read(&file.0, crate::bring::Format::Stl, 1.0)?;
+            Ok((vec![finish(bodies.remove(0).part, 0)?], note))
         }
         Op::Kept { .. } => {
             let layer = step.layer.as_ref().ok_or("The kept sculpt is missing.")?;

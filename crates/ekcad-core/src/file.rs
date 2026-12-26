@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -88,6 +88,10 @@ pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Resul
                 zip.start_file(format!("import/{}", s.id), options)?;
                 zip.write_all(&f.0)?;
             }
+            for (i, f) in s.kept.iter().enumerate() {
+                zip.start_file(format!("scad/{}/{i}", s.id), options)?;
+                zip.write_all(&f.0)?;
+            }
             for (layer, more) in [(&s.layer, ""), (&s.before, "-before")] {
                 let Some(layer) = layer else { continue };
                 zip.start_file(format!("sculpt/{}{more}.mesh", s.id), options)?;
@@ -137,6 +141,17 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
             || matches!(&s.op, Op::Object { object } if object.picture().is_some())
         {
             s.file = Some(FileBytes(Arc::new(read(&format!("import/{}", s.id))?)));
+        }
+        if let Op::Scad { script } = &s.op {
+            let names: Vec<String> = script.files.iter().map(|f| f.path.clone()).collect();
+            if script.mesh != 0 {
+                s.file = Some(FileBytes(Arc::new(read(&format!("import/{}", s.id))?)));
+            }
+            let kept = names.into_iter().enumerate().map(|(i, n)| Ok((n, FileBytes(Arc::new(read(&format!("scad/{}/{i}", s.id))?)))));
+            // What the design says about its files is not trusted: whether they may
+            // be run depends on what is really in them.
+            let kept = kept.collect::<Result<Vec<_>, String>>()?;
+            s.keep_files(kept);
         }
         if let Op::Sculpt { .. } | Op::Kept { .. } = s.op {
             let mut layer = |more: &str| -> Result<Option<Layer>, String> {

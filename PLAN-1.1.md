@@ -1,6 +1,6 @@
 # EKCAD 1.1 and 1.2 plan
 
-Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 11 are built, the rest is not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 12 are built, the rest is not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
 
 ## 1. What is in it
 
@@ -155,6 +155,15 @@ The settings panel and the code show the same file. Moving a slider does not rew
 Only the shape is taken over. Colors are added in EKCAD.
 
 A SCAD file can only read files, not run programs, but it can read any file you can. EKCAD asks before running a folder it has not seen.
+
+**Built in stage 12 on 2026-12-25.** What to know about it:
+
+- Checked with KeyV2: its `customizer.scad` opens with 53 settings and is made in under a second. `keys.scad` finds its 76 files. A changed setting and a changed line of code both change the shape.
+- The new OpenSCAD comes without the MCAD library. Files that use it need MCAD in `~/Documents/OpenSCAD/libraries`.
+- The question before running is asked again for another folder, and for a design whose files you have not run before. In wide folders such as Downloads or the Desktop, a yes is only for the one file. Libraries that are in a design but not on this Mac are asked about too.
+- If the folder on this Mac holds other files than the design, the files in the design count until you click "Use the folder on this Mac".
+- Files with letters that are not UTF-8 run, but are only shown. Change them in your own editor.
+- EKCAD only runs an OpenSCAD that is signed by its makers, from 2025 or later.
 
 ## 7. AI connection (MCP)
 

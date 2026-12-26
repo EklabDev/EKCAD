@@ -12,10 +12,10 @@ function useShown(own: string) {
 const MM: Record<string, number> = { mm: 1, cm: 10, m: 1000, in: 25.4, '"': 25.4 };
 
 /** A number that is applied on Return, or on leaving the field. */
-export function NumberField(p: { label: string; unit?: string; value: number; onChange: (v: number) => void }) {
+export function NumberField(p: { label: string; unit?: string; places?: number; value: number; onChange: (v: number) => void }) {
   const own = p.unit ?? "mm";
   const { k, name, places } = useShown(own);
-  const show = (v: number) => digits(v / k, places);
+  const show = (v: number) => digits(v / k, p.places ?? places);
   const [typed, setTyped] = useState(show(p.value));
   const dirty = useRef(false);
   const reset = useRef(false);
@@ -31,8 +31,11 @@ export function NumberField(p: { label: string; unit?: string; value: number; on
   function apply() {
     const value = read();
     reset.current = false;
-    if (dirty.current && Number.isFinite(value) && show(value) !== show(p.value)) p.onChange(value);
-    else setTyped(show(p.value));
+    if (dirty.current && Number.isFinite(value) && show(value) !== show(p.value)) {
+      p.onChange(value);
+      // A setting of a file has limits. What is made of it comes back as the value.
+      if (p.places !== undefined) setTyped(show(p.value));
+    } else setTyped(show(p.value));
     dirty.current = false;
   }
   return (
@@ -70,11 +73,15 @@ export function NumberField(p: { label: string; unit?: string; value: number; on
   );
 }
 
-export function TextField(p: { label: string; value: string; multiline?: boolean; placeholder?: string; onChange: (v: string) => void }) {
+export function TextField(p: { label: string; value: string; maxLength?: number; multiline?: boolean; placeholder?: string; onChange: (v: string) => void }) {
   const [typed, setTyped] = useState(p.value);
   useEffect(() => setTyped(p.value), [p.value]);
-  const apply = () => typed !== p.value && p.onChange(typed);
-  const shared = { "aria-label": p.label, placeholder: p.placeholder, value: typed, onBlur: apply };
+  const apply = () => {
+    if (typed === p.value) return;
+    p.onChange(typed);
+    if (p.maxLength !== undefined) setTyped(p.value);
+  };
+  const shared = { "aria-label": p.label, placeholder: p.placeholder, maxLength: p.maxLength, value: typed, onBlur: apply };
   return p.multiline ? (
     <textarea {...shared} rows={2} onChange={(e) => setTyped(e.target.value)} />
   ) : (
@@ -264,6 +271,7 @@ const ICONS: Record<string, string> = {
   magnet: "M6 4v8a6 6 0 0012 0V4h-4v8a2 2 0 01-4 0V4zM6 8h4M14 8h4",
   ring: "M9 7a5 5 0 100 10 5 5 0 000-10M9 10.500a1.500 1.500 0 100 3 1.500 1.500 0 000-3M14 12h7",
   "object-lithophane": "M3 4h18v16H3zM6 17l4-6 3 4 2-2.500 3 4.500zM16 8v.01",
+  scad: "M8 5C5 5 7 11 4 12c3 1 1 7 4 7M16 5c3 0 1 6 4 7-3 1-1 7-4 7M10.500 15l3-6",
   "object-lithoCard": "M3 8h18v8H3zM7.500 8v4M12 8v4M16.500 8v4M12 2v3M6 3l1 2M18 3l-1 2",
   "object-storageBox": "M4 9h16v11H4zM12 9v11M4 14.500h16M3 5h18v4H3z",
   keys: "M3 6h18v12H3zM6 9h2v2H6zM11 9h2v2h-2zM16 9h2v2h-2zM7 14.500h10",

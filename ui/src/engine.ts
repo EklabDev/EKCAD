@@ -122,6 +122,61 @@ export type Thing = { opening: number } | { post: number };
 type Spot2 = [x: number, y: number];
 export type BoardSwitch = { name: string; at: Spot2; turn: number; rawTurn: number; size: Spot2; kind: SwitchKind; hotswap: boolean; on: boolean; stabilizer: number | null; bar: number | null };
 export type BoardPart = { name: string; what: "controller" | "usb" | "button" | "switch" | "battery" | "other"; label: string; at: Spot2; size: Spot2; turn: number; back: boolean; high: number };
+export type ScadValue = boolean | number | string | number[];
+export type ScadSetting = {
+  key: string;
+  about: string;
+  group: string;
+  initial: ScadValue;
+  value: ScadValue;
+  min: number | null;
+  max: number | null;
+  step: number | null;
+  most: number | null;
+  options: [name: string, value: ScadValue][];
+};
+export type ScadMessage = { tone: "error" | "trace" | "warning" | "echo" | "old"; text: string; file: string | null; line: number | null };
+/** The SCAD file that is open. */
+export type ScadState = {
+  step: number | null;
+  name: string;
+  folder: string | null;
+  lost: string | null;
+  /** There is a folder like that here, but with something else in it. */
+  other: boolean;
+  main: string;
+  mains: string[];
+  /** The folder is chosen, but not the file. */
+  choosing: boolean;
+  files: { name: string; stamp: string; library: boolean; text: boolean }[];
+  settings: ScadSetting[];
+  /** The settings are those of the text as it is now. */
+  read: boolean;
+  messages: ScadMessage[];
+  running: boolean;
+  stopped: boolean;
+  stale: boolean;
+  failed: string | null;
+  seconds: number;
+  ask: boolean;
+  /** Only this file of the folder is asked for. */
+  alone: boolean;
+  brings: boolean;
+  openscad: string | null;
+  version: string | null;
+  /** The last texts that were sent, and whether they are saved. */
+  saved: [ticket: number, ok: boolean];
+};
+export type ScadEdit =
+  | { do: "open"; step: number | null }
+  | { do: "choose"; path: string; new: boolean }
+  | { do: "main"; file: string }
+  | { do: "set"; key: string; value: ScadValue }
+  | { do: "reset"; key: string | null }
+  | { do: "save"; files: { file: string; text: string; base: string }[]; ticket: number }
+  | { do: "extract"; path: string }
+  | { do: "close" | "starter" | "write" | "run" | "allow" | "link" | "find" | "get" };
+
 /** The lithophane or the light card that is open. */
 export type LightState = {
   step: number | null;
@@ -524,6 +579,7 @@ export type Command =
   | { type: "keys"; action: KeyEdit; gesture: number }
   | { type: "case"; action: CaseEdit; gesture: number }
   | { type: "light"; action: LightEdit; gesture: number }
+  | { type: "scad"; action: ScadEdit; gesture: number }
   | { type: "mechanism"; action: MechEdit; gesture: number }
   | { type: "sign"; action: SignEdit; gesture: number }
   | { type: "area"; window: number[]; origin: number[]; size: number[]; scale: number }
@@ -727,6 +783,11 @@ export type State = {
   keys: KeyState | null;
   case: CaseState | null;
   light: LightState | null;
+  scad: ScadState | null;
+  /** OpenSCAD is at work. */
+  running: boolean;
+  /** Goes up when another design takes the place of this one. */
+  family: number;
   sketches: { id: number; name: string; hidden: boolean }[];
   parameters: [name: string, formula: string, value: string][];
 };
@@ -749,6 +810,10 @@ export const keys = (action: KeyEdit, gesture = 0) => send({ type: "keys", actio
 export const casing = (action: CaseEdit, gesture = 0) => send({ type: "case", action, gesture });
 /** The same for the lithophane or card that is open. */
 export const light = (action: LightEdit, gesture = 0) => send({ type: "light", action, gesture });
+/** The same for the SCAD file that is open. */
+export const scad = (action: ScadEdit, gesture = 0) => send({ type: "scad", action, gesture });
+/** The text of one of its files, and the stamp that tells it from others. */
+export const code = (file: string) => invoke<[text: string, stamp: string] | null>("code", { file });
 export const pictures = () => invoke<Pictures>("pictures");
 export const look = () => invoke<[yaw: number, pitch: number]>("look");
 export const pose = () => invoke<Now>("pose");

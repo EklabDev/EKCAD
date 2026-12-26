@@ -38,6 +38,7 @@ pub mod rails;
 pub mod remesh;
 pub mod repair;
 pub mod repeat;
+pub mod scad;
 pub mod shape;
 pub mod sign;
 pub mod simplify;

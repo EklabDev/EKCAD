@@ -30,6 +30,7 @@ mod lighting;
 mod looking;
 mod moving;
 mod objects;
+mod scripting;
 mod planes;
 mod signing;
 mod sketching;
@@ -41,6 +42,8 @@ pub use looking::{Facing, Menu};
 pub use keying::{KeyEdit, KeyRowState, KeyState};
 use keying::Keying;
 pub use lighting::{LightEdit, LightState, Lit, Pictures};
+pub use scripting::{Code, ScadEdit, ScadFile, ScadSetting, ScadState, Typed};
+use scripting::{Scripting, Scripts};
 use lighting::Lighting;
 pub use moving::{Bench, Hold, MechEdit, MechState, Now, Track};
 pub use crate::worker::Output;
@@ -60,6 +63,8 @@ use tracking::Tracking;
 const UNDO_STEPS: usize = 100;
 /// Sculpted versions are large, so undo keeps fewer of them.
 const UNDO_SCULPTS: usize = 8;
+/// The results of SCAD files that undo keeps, in bytes.
+const UNDO_BYTES: usize = 500_000_000;
 const AUTOSAVE: Duration = Duration::from_secs(3);
 /// While sculpting, a recovery copy is made at most this often.
 const SCULPT_AUTOSAVE: Duration = Duration::from_secs(60);
@@ -194,6 +199,8 @@ pub enum Command {
     Case { action: CaseEdit, gesture: u64 },
     /// Lithophanes and the card for their filaments.
     Light { action: LightEdit, gesture: u64 },
+    /// SCAD files, which OpenSCAD runs.
+    Scad { action: ScadEdit, gesture: u64 },
     SetSketch { step: StepId, name: Option<String>, hidden: Option<bool> },
     SetParameter { old: Option<String>, name: String, formula: String },
     RemoveParameter { name: String },
@@ -251,6 +258,8 @@ pub enum Command {
     Pieces { id: u64, parts: Arc<ekcad_core::parts::Parts>, failed: Option<String> },
     #[serde(skip)]
     Done(Hidden),
+    #[serde(skip)]
+    Ran(scripting::Told),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -421,6 +430,14 @@ pub struct State {
     /// What the lithophane looks like, which the interface asks for separately.
     #[serde(skip)]
     pub lit: Lit,
+    pub scad: Option<ScadState>,
+    /// OpenSCAD is at work.
+    pub running: bool,
+    /// Goes up when another design takes the place of this one.
+    pub family: u64,
+    /// The texts of its files, which the interface asks for separately.
+    #[serde(skip)]
+    pub code: Code,
     /// Where the mechanism is while it runs.
     #[serde(skip)]
     pub bench: Bench,
@@ -581,6 +598,8 @@ pub struct Engine {
     keying: Option<Keying>,
     casing: Option<Casing>,
     lighting: Option<Lighting>,
+    scripting: Option<Scripting>,
+    scripts: Scripts,
     /// Counts the lit pictures.
     lights: u64,
     /// What to say once a change is made.
@@ -647,16 +666,18 @@ pub fn start(
             moving::News::Pieces(parts, failed) => Command::Pieces { id, parts, failed },
         })
     });
+    let myself = tx.clone();
+    let scripts = Scripts::start(&folder, move |news| _ = myself.send(Command::Ran(scripting::Told::new(news))));
     std::fs::create_dir_all(folder.join("Parts")).map_err(|e| format!("Could not create {}: {e}", folder.display()))?;
     std::thread::Builder::new()
         .name("engine".into())
-        .spawn(move || Engine::new(gpu, inbox, (worker, control), mover, folder, Box::new(publish)).run())
+        .spawn(move || Engine::new(gpu, inbox, (worker, control), mover, scripts, folder, Box::new(publish)).run())
         .map_err(|e| e.to_string())?;
     Ok(tx)
 }
 
 impl Engine {
-    fn new(gpu: Gpu, inbox: Receiver<Command>, (worker, control): (Sender<Job>, Arc<Control>), mover: Mover, folder: PathBuf, publish: Box<dyn Fn(&State) + Send>) -> Self {
+    fn new(gpu: Gpu, inbox: Receiver<Command>, (worker, control): (Sender<Job>, Arc<Control>), mover: Mover, scripts: Scripts, folder: PathBuf, publish: Box<dyn Fn(&State) + Send>) -> Self {
         Self {
             gpu,
             camera: Camera::default(),
@@ -706,6 +727,8 @@ impl Engine {
             keying: None,
             casing: None,
             lighting: None,
+            scripting: None,
+            scripts,
             lights: 0,
             told: None,
             unlit: false,
@@ -756,6 +779,7 @@ impl Engine {
                 self.handle(next);
             }
             self.tick();
+            self.tick_scad();
             self.keep_turning();
             self.autosave();
             self.publish_state();
@@ -805,6 +829,7 @@ impl Engine {
                 self.keying.iter_mut().for_each(|s| s.follow = true);
                 self.casing.iter_mut().for_each(|s| s.follow = true);
                 self.lighting.iter_mut().for_each(|s| s.follow = true);
+                self.scripting.iter_mut().for_each(|s| s.follow = true);
                 if self.moving.is_some() { self.fit_mechanism() } else { self.fit() }
             }
             C::Turn { yaw, pitch } => self.turn_to(yaw, pitch),
@@ -829,6 +854,7 @@ impl Engine {
             }
             C::DismissWarning => self.state.warning = None,
             C::Quit { reply } => {
+                self.scripts.quit();
                 self.save_before_quitting();
                 let _ = reply.send(());
             }
@@ -889,7 +915,10 @@ impl Engine {
                 self.state.check = None;
             }
             C::CheckPrint { selected } => self.check_print(selected),
-            C::Stop => self.control.stop.store(true, std::sync::atomic::Ordering::Relaxed),
+            C::Stop => {
+                self.control.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.scripts.stop();
+            }
             C::SculptSymmetry { mirror, turns, axis, center } => {
                 self.repeat = Repeat { mirror, turns: turns.clamp(1, 32), axis: axis.min(2), center };
             }
@@ -913,6 +942,7 @@ impl Engine {
                 self.close_keys();
                 self.close_case();
                 self.close_light();
+                self.close_scad();
                 self.sign_with(action, gesture);
             }
             C::Mechanism { action, gesture } => {
@@ -923,6 +953,7 @@ impl Engine {
                 self.close_keys();
                 self.close_case();
                 self.close_light();
+                self.close_scad();
                 self.mech_with(action, gesture);
             }
             C::Track { action, gesture } => {
@@ -933,6 +964,7 @@ impl Engine {
                 self.close_keys();
                 self.close_case();
                 self.close_light();
+                self.close_scad();
                 self.track_with(action, gesture);
             }
             C::Keys { action, gesture } => {
@@ -943,6 +975,7 @@ impl Engine {
                 self.close_track();
                 self.close_case();
                 self.close_light();
+                self.close_scad();
                 self.key_with(action, gesture);
             }
             C::Case { action, gesture } => {
@@ -953,6 +986,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_light();
+                self.close_scad();
                 self.case_with(action, gesture);
             }
             C::Light { action, .. } if self.lighting.is_none() && !matches!(action, LightEdit::Open { .. } | LightEdit::Card { .. }) => {}
@@ -964,8 +998,22 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_scad();
                 self.light_with(action, gesture);
             }
+            C::Scad { action, .. } if self.scripting.is_none() && !matches!(action, ScadEdit::Open { .. } | ScadEdit::Choose { .. } | ScadEdit::Starter) => {}
+            C::Scad { action, gesture } => {
+                self.leave_sculpt();
+                self.finish_open();
+                self.close_sign();
+                self.close_mechanism();
+                self.close_track();
+                self.close_keys();
+                self.close_case();
+                self.close_light();
+                self.scad_with(action, gesture);
+            }
+            C::Ran(told) => self.told_scad(told),
             // The picture then shows what another filament does.
             C::Filaments { .. } if self.lighting.is_some() => self.edit(command),
             C::Make { action } => {
@@ -976,6 +1024,7 @@ impl Engine {
                 self.close_keys();
                 self.close_case();
                 self.close_light();
+                self.close_scad();
                 self.make(action);
             }
             C::SetParameter { old, name, formula } => self.set_parameters(|d| d.set_parameter(old.as_deref(), &name, &formula)),
@@ -990,6 +1039,7 @@ impl Engine {
                 self.close_keys();
                 self.close_case();
                 self.close_light();
+                self.close_scad();
                 self.edit(other);
             }
         }
@@ -1229,6 +1279,7 @@ impl Engine {
                 Some(Op::Track { .. }) => self.open_track(Some(step)),
                 Some(Op::Keys { .. }) => self.open_keys(Some(step)),
                 Some(Op::Case { .. }) => self.open_case(step),
+                Some(Op::Scad { .. }) => self.open_scad(Some(step)),
                 Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. }) => {
                     self.open_step(step)
                 }
@@ -1378,15 +1429,20 @@ impl Engine {
         self.redo.clear();
         self.undo.push(entry);
         let mut sculpts = HashSet::new();
+        let (mut results, mut bytes) = (HashSet::new(), 0);
         let mut keep = 0;
         for e in self.undo.iter().rev().take(UNDO_STEPS) {
             if let Entry::Design(s) = e {
                 sculpts.extend(s.design.steps.iter().filter_map(|s| s.layer.as_ref().map(|l| Arc::as_ptr(&l.0))));
             }
+            if let Entry::Design(s) = e {
+                let files = s.design.steps.iter().filter(|s| s.script().is_some()).filter_map(|s| s.file.as_ref());
+                bytes += files.filter(|f| results.insert(Arc::as_ptr(&f.0))).map(|f| f.0.len()).sum::<usize>();
+            }
             if let Entry::Mesh(m) = e {
                 sculpts.insert(&**m as *const SculptMesh);
             }
-            if sculpts.len() > UNDO_SCULPTS {
+            if sculpts.len() > UNDO_SCULPTS || bytes > UNDO_BYTES {
                 break;
             }
             keep += 1;
@@ -1431,6 +1487,7 @@ impl Engine {
                 let next = self.design.next.max(s.design.next);
                 (self.design, self.selection, self.rev) = (s.design, s.selection, s.rev);
                 self.design.next = next;
+                self.scad_stepped();
                 self.changed();
                 Entry::Design(Box::new(old))
             }
@@ -1452,6 +1509,8 @@ impl Engine {
         self.keying = None;
         self.casing = None;
         self.lighting = None;
+        self.scripting = None;
+        self.scripts.forget();
         self.begin_next = None;
         self.drag = None;
         self.pending = None;
@@ -1614,9 +1673,13 @@ impl Engine {
                 self.keys_made();
                 self.case_made();
                 self.light_made();
+                self.scad_made();
             }
             Done::Stopped { rev } => {
-                if rev == self.rev && self.shown_rev != rev {
+                if self.shown_rev != rev && rev == self.rev && self.keep_old_scad(rev) {
+                    self.state.busy = None;
+                    self.state.notice = Some("Stopped. The shape from before stays.".into());
+                } else if rev == self.rev && self.shown_rev != rev {
                     self.sculpt_next = None;
                     self.begin_next = None;
                     self.holding = false;
@@ -2166,7 +2229,7 @@ impl Engine {
         if let Some(mine) = self.in_case(i.id.0) {
             return mine;
         }
-        if let Some(step) = self.keys_step().or(self.light_step()) {
+        if let Some(step) = self.keys_step().or(self.light_step()).or(self.scad_step()) {
             return i.id.0 == step;
         }
         // An open mechanism draws its parts itself.
@@ -2209,7 +2272,7 @@ impl Engine {
                     self.press_track(at, shift)
                 } else if self.keying.is_some() {
                     self.press_keys(at, shift)
-                } else if self.casing.is_some() || self.lighting.is_some() {
+                } else if self.casing.is_some() || self.lighting.is_some() || self.scripting.is_some() {
                     Some(Drag::Orbit { click: false })
                 } else if self.shaping() {
                     self.press_feature(at)
@@ -2458,7 +2521,7 @@ impl Engine {
         if self.tracking.is_some() {
             return self.hover_track(at);
         }
-        if self.keying.is_some() || self.casing.is_some() || self.lighting.is_some() {
+        if self.keying.is_some() || self.casing.is_some() || self.lighting.is_some() || self.scripting.is_some() {
             return;
         }
         if self.open.is_some() {
@@ -2665,6 +2728,7 @@ impl Engine {
         self.keying.iter_mut().for_each(|s| s.follow = false);
         self.casing.iter_mut().for_each(|s| s.follow = false);
         self.lighting.iter_mut().for_each(|s| s.follow = false);
+        self.scripting.iter_mut().for_each(|s| s.follow = false);
     }
 
     fn fit(&mut self) {
@@ -2699,7 +2763,7 @@ impl Engine {
             section: self.section_state(),
             measured: self.measured(),
             triangles: self.live.as_ref().map_or(0, |l| l.mesh.tris.len()),
-            busy: self.state.busy.clone().or_else(|| (!settled).then(|| "Rebuilding".into())),
+            busy: self.state.busy.clone().or_else(|| (!settled).then(|| "Rebuilding".into())).or_else(|| self.scripts.busy()),
             can_undo: self.sketching.as_ref().map_or(self.open.is_some() || !self.undo.is_empty(), |s| s.can_undo().0),
             can_redo: self.sketching.as_ref().map_or(self.open.is_none() && !self.redo.is_empty(), |s| s.can_undo().1),
             sketch: self.sketch_state(),
@@ -2711,6 +2775,10 @@ impl Engine {
             case: self.case_state(),
             light: self.light_state(),
             lit: self.lit(),
+            scad: self.scad_state(),
+            running: self.scripts.is_running(),
+            family: self.family,
+            code: self.code(),
             bench: self.bench.clone(),
             feature: self.feature_state(),
             sketches: self.sketch_rows(),
@@ -2811,7 +2879,7 @@ impl Engine {
             suppressed: s.suppressed,
             active: i < active,
             // A step that is still being filled in is unfinished, not broken.
-            problem: self.shown.problems.get(&s.id).filter(|_| !self.unfinished(s.id)).cloned(),
+            problem: self.scripts.problem(s).or_else(|| self.shown.problems.get(&s.id).filter(|_| !self.unfinished(s.id)).cloned()),
             note: self.shown.notes.get(&s.id).cloned(),
             bodies: match s.op {
                 // It has a place for every piece it could have.
@@ -2839,6 +2907,7 @@ impl Engine {
                     let facts = if pair.check().is_ok() { pair.facts() } else { vec![] };
                     d.pair = Some(PairState { step, pair: *pair, facts });
                 }
+                Some(Op::Scad { .. }) => d.made_by = Some("code".into()),
                 Some(op) if lighting::is_ours(op) => d.made_by = Some(op.object().map_or("", |o| o.name()).to_lowercase()),
                 Some(Op::Object { object }) => d.object = Some(self.object_state(step, object)),
                 _ => {}
@@ -2865,7 +2934,7 @@ impl Engine {
             Op::ByColor { depth, .. } => d.depth = Some(*depth),
             Op::Import { name, scale, .. } => d.import = Some((name.clone(), *scale)),
             Op::Kept { .. } => {}
-            Op::Stretch { .. } | Op::Pair { .. } | Op::Object { .. } => {}
+            Op::Stretch { .. } | Op::Pair { .. } | Op::Object { .. } | Op::Scad { .. } => {}
             op => d.made_by = Some(kind_of(op).into()),
         }
         if let Some(i) = self.item(id) {
@@ -3066,6 +3135,7 @@ impl Engine {
             && self.keying.is_none()
             && self.casing.is_none()
             && self.lighting.is_none()
+            && self.scripting.is_none()
             && self.open.is_none()
             && self.state.mode == Mode::Select
             && self.pending.is_none()

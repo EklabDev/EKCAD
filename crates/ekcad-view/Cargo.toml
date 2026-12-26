@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 serde_json = "1"
+sha2 = "0.11"
 ekcad-core = { path = "../ekcad-core" }
 glam.workspace = true
 bytemuck.workspace = true

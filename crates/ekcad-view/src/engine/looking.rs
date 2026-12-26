@@ -91,7 +91,7 @@ impl Engine {
             self.menu_track(at);
         } else if self.keying.is_some() {
             self.menu_keys(at);
-        } else if self.casing.is_some() || self.lighting.is_some() {
+        } else if self.casing.is_some() || self.lighting.is_some() || self.scripting.is_some() {
         } else if !self.shaping() {
             match self.pick(at) {
                 Some((id, ..)) if self.selection.contains(&id) => {}
