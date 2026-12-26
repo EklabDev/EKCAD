@@ -122,6 +122,33 @@ export type Thing = { opening: number } | { post: number };
 type Spot2 = [x: number, y: number];
 export type BoardSwitch = { name: string; at: Spot2; turn: number; rawTurn: number; size: Spot2; kind: SwitchKind; hotswap: boolean; on: boolean; stabilizer: number | null; bar: number | null };
 export type BoardPart = { name: string; what: "controller" | "usb" | "button" | "switch" | "battery" | "other"; label: string; at: Spot2; size: Spot2; turn: number; back: boolean; high: number };
+/** The lithophane or the light card that is open. */
+export type LightState = {
+  step: number | null;
+  card: boolean;
+  style: ObjectState;
+  glow: boolean;
+  /** Both pictures have changed when this has. */
+  revision: number;
+  problem: string | null;
+  size: Point;
+  /** What is left out at the left, right, top and bottom, in percent. */
+  crop: Crop;
+  spools: [setting: string, spool: number, half: number][];
+  reading: { spool: number; tint: [number, number, number]; half: number; steps: number } | null;
+};
+export type Crop = [left: number, right: number, top: number, bottom: number];
+export type LightEdit =
+  | { do: "open"; step: number | null }
+  | { do: "close" }
+  | { do: "style"; action: ObjectEdit }
+  | { do: "crop"; left: number; right: number; top: number; bottom: number }
+  | { do: "glow"; on: boolean }
+  | { do: "card"; spool: number }
+  | { do: "measured"; spool: number; half: number | null };
+type Shown = [address: string, size: [number, number]] | null;
+export type Pictures = { revision: number; source: Shown; lit: Shown };
+
 export type CaseState = {
   step: number;
   name: string;
@@ -496,6 +523,7 @@ export type Command =
   | { type: "track"; action: TrackEdit; gesture: number }
   | { type: "keys"; action: KeyEdit; gesture: number }
   | { type: "case"; action: CaseEdit; gesture: number }
+  | { type: "light"; action: LightEdit; gesture: number }
   | { type: "mechanism"; action: MechEdit; gesture: number }
   | { type: "sign"; action: SignEdit; gesture: number }
   | { type: "area"; window: number[]; origin: number[]; size: number[]; scale: number }
@@ -577,7 +605,7 @@ export type Command =
 export type Falloff = "smooth" | "sharp" | "round" | "linear" | "flat";
 export type MaskEdit = "clear" | "invert" | "soften" | "grow" | "shrink" | "otherColors" | "bottom";
 /** A spool. Its place in the list is what designs remember. */
-export type Filament = { name: string; color: [number, number, number]; loaded: boolean };
+export type Filament = { name: string; color: [number, number, number]; loaded: boolean; /** Half of the light is left after this many mm, if it was measured. */ light?: number };
 export type Output = { quality: "draft" | "normal" | "fine"; triangles: number | null; bed: [number, number, number]; thin: number };
 export type Checked = { id: BodyId; name: string; triangles: number; size: [number, number, number]; closed: boolean; fits: boolean; thin: number };
 export type Amount = { mm: number } | { degrees: number };
@@ -698,6 +726,7 @@ export type State = {
   track: TrackState | null;
   keys: KeyState | null;
   case: CaseState | null;
+  light: LightState | null;
   sketches: { id: number; name: string; hidden: boolean }[];
   parameters: [name: string, formula: string, value: string][];
 };
@@ -718,6 +747,9 @@ export const rail = (action: TrackEdit, gesture = 0) => send({ type: "track", ac
 /** The same for the set of keycaps that is open. */
 export const keys = (action: KeyEdit, gesture = 0) => send({ type: "keys", action, gesture });
 export const casing = (action: CaseEdit, gesture = 0) => send({ type: "case", action, gesture });
+/** The same for the lithophane or card that is open. */
+export const light = (action: LightEdit, gesture = 0) => send({ type: "light", action, gesture });
+export const pictures = () => invoke<Pictures>("pictures");
 export const look = () => invoke<[yaw: number, pitch: number]>("look");
 export const pose = () => invoke<Now>("pose");
 export const tracks = () => invoke<Track[]>("tracks");

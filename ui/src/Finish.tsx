@@ -2,7 +2,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import { type Checked, type Filament, send, type State } from "./engine";
 import { Dialog, NumberField } from "./fields";
-import { length, output, putOutput, sizes, spools, unit } from "./settings";
+import { length, output, putOutput, sameSpool, sizes, spools, unit } from "./settings";
 
 const AXES = ["X", "Y", "Z"];
 const many = (n: number) => n.toLocaleString("en");
@@ -182,8 +182,12 @@ export function FilamentDialog({ filaments, onClose }: { filaments: Filament[]; 
           className="primary"
           disabled={!list.some((f) => f.loaded) || list.some((f) => f.name.trim() === "")}
           onClick={() => {
-            spools.set(list);
-            send({ type: "filaments", filaments: list });
+            // Another color is another filament, which nobody has measured yet.
+            const now = list.map((f, i) => (String(f.color) === String(filaments[i].color) ? f : { ...f, light: undefined }));
+            // A value from another design stays saved.
+            const kept = spools.get() ?? [];
+            spools.set(now.map((f) => ({ ...f, light: f.light ?? kept.find((k) => sameSpool(k, f))?.light })));
+            send({ type: "filaments", filaments: now });
             onClose();
           }}
         >

@@ -1,6 +1,6 @@
 # EKCAD 1.1 and 1.2 plan
 
-Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 10 are built, the rest is not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 11 are built, the rest is not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
 
 ## 1. What is in it
 
@@ -124,6 +124,15 @@ Checked with your boards (read only): the 30-key steno board and KisledG6 both c
 | LI-7 | Calibration card to measure your filaments, and one saved value per filament | Must |
 
 Color works best **flat**. Lying on the bed, each color is a few layers and needs few filament changes. A curved one is printed standing, so the printer changes filament on nearly every layer. That is possible, but slow and wasteful. EKCAD says so once when you choose it.
+
+**Built in stage 11 on 2026-12-25.** What to know about it:
+
+- Slicing: 100 % infill always, and 0.1 mm layers for color. The step in the timeline says what its shape needs.
+- Lying, a color is up to five layers thick, and more layers make it stronger. Standing, that would need walls thinner than a nozzle can print. There, each color is a sheet of one printed line, and a spot is stronger the more of its layers have the color. Slice those with the Arachne wall generator: the classic one makes some of the sheets too thick or leaves them out.
+- The lit picture is calculated from the thickness of every filament, so it shows what to expect. Smooth skies can show slight steps.
+- How much light a filament lets through is a usual value for PLA until you measure it. The light card does that: print it, hold it against the screen and choose the step that disappears. The value is kept for the filament, also for the next designs.
+- Color needs cyan, magenta and yellow. If the design has none, they take places under Your filaments that no body uses.
+- Checked by slicing in Bambu Studio and by calculating the light through the finished bodies. Not checked yet: a real print against a light.
 
 ## 6. SCAD plugin
 

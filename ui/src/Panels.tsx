@@ -394,8 +394,8 @@ export function Properties(p: Props & { color: number; setColor: (c: number) => 
             <option value="intersect">Only where all overlap</option>
           </select>
         )}
-        {single && d?.madeBy && (
-          <button className="wide" onClick={() => send({ type: "editStep", step: single[0] })}>Edit {d.madeBy}</button>
+        {d?.madeBy && (
+          <button className="wide" onClick={() => send({ type: "editStep", step: ids[0][0] })}>Edit {d.madeBy}</button>
         )}
         {single && d?.shape?.kind === "screwHole" && <p className="hint">Put its top on a surface, then group it with the body to cut it in.</p>}
         {single && d?.depth != null && <ColorDepth step={single[0]} depth={d.depth} />}

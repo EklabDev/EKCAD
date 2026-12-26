@@ -1,6 +1,7 @@
 //! Objects that are made from settings. A maker describes its settings once,
 //! and the panel, the file, formulas and presets all follow from that.
 
+use crate::color::Filament;
 use crate::formula::{Names, evaluate};
 use crate::geom::Part;
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,10 @@ impl Setting {
     }
     pub fn count(group: &str, key: &str, name: &str, start: &str, [least, most]: [f64; 2]) -> Self {
         Self::new(group, key, name, Kind::Number { least, most, unit: String::new(), whole: true }, Some(start.into()))
+    }
+    /// Any other number, with its unit.
+    pub fn amount(group: &str, key: &str, name: &str, start: &str, [least, most]: [f64; 2], unit: &str) -> Self {
+        Self::new(group, key, name, Kind::Number { least, most, unit: unit.into(), whole: false }, Some(start.into()))
     }
     /// The first option is the one it starts with.
     pub fn choice(group: &str, key: &str, name: &str, options: &[(&str, &str)]) -> Self {
@@ -146,7 +151,7 @@ pub struct Maker {
     pub build: fn(&Given) -> Result<(Vec<Part>, Vec<String>), String>,
 }
 
-pub static MAKERS: LazyLock<Vec<Maker>> = LazyLock::new(|| vec![crate::storage_box::maker(), crate::keyset::maker(), crate::clicker::clicker(), crate::clicker::fit_strip(), crate::case::maker()]);
+pub static MAKERS: LazyLock<Vec<Maker>> = LazyLock::new(|| vec![crate::storage_box::maker(), crate::keyset::maker(), crate::clicker::clicker(), crate::clicker::fit_strip(), crate::case::maker(), crate::litho::maker(), crate::litho::card()]);
 
 /// An object in a design: which maker it has, and all its settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -202,6 +207,11 @@ impl Object {
         values.iter().for_each(|(k, v)| _ = self.set(k, v.clone()));
     }
 
+    /// Whether it matters how the filaments let light through.
+    pub fn is_lit(&self) -> bool {
+        self.maker == crate::litho::PICTURE
+    }
+
     pub fn picture(&self) -> Option<&Value> {
         self.values.values().find(|v| matches!(v, Value::Picture { .. }))
     }
@@ -241,7 +251,7 @@ impl Object {
     pub fn given<'a>(&'a self, numbers: &[f64], file: Option<&'a [u8]>) -> Result<Given<'a>, String> {
         let maker = self.maker().ok_or("This version of EKCAD cannot make this object.")?;
         let list = self.numbers().into_iter().zip(numbers).map(|((s, _), v)| Ok((s.key.as_str(), s.check(*v)?)));
-        Ok(Given { object: self, maker, numbers: list.collect::<Result<_, String>>()?, file })
+        Ok(Given { object: self, maker, numbers: list.collect::<Result<_, String>>()?, file, filaments: vec![] })
     }
 
     /// The names of its bodies, if the numbers make sense.
@@ -272,9 +282,19 @@ pub struct Given<'a> {
     pub maker: &'static Maker,
     numbers: BTreeMap<&'static str, f64>,
     file: Option<&'a [u8]>,
+    filaments: Vec<Filament>,
 }
 
 impl Given<'_> {
+    /// Some makers want to know how the filaments let light through.
+    pub fn with(self, filaments: &[Filament]) -> Self {
+        Self { filaments: crate::color::complete(filaments), ..self }
+    }
+    /// The filament that a color setting stands for.
+    pub fn filament(&self, key: &str) -> Filament {
+        let i = self.color(key) as usize;
+        self.filaments.get(i).cloned().unwrap_or_else(|| crate::color::filaments().swap_remove(i.min(7)))
+    }
     fn value(&self, key: &str) -> Option<&Value> {
         let s = self.maker.settings.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{} has no {key}", self.maker.key));
         self.object.value(s)

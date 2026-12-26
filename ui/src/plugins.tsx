@@ -2,11 +2,12 @@ import type { ReactNode } from "react";
 import { BenchView, type MechTool } from "./BenchView";
 import { BoardView, CasePanel, casePicked, CaseTools, current, nudgeThing, picked, thing, tool } from "./Case";
 import type { Column } from "./Columns";
-import { casing, type CaseState, type Catalog, gestureFor, keys, mech, newGesture, type OwnTrack, rail, send, sign as edit, type State, type TrackKind } from "./engine";
+import { casing, type CaseState, type Catalog, gestureFor, keys, light, mech, newGesture, type OwnTrack, rail, send, sign as edit, type State, type TrackKind } from "./engine";
 import { importInto } from "./files";
 import { FlatView } from "./FlatView";
 import { keyPicked, KeysView, KeyTools, nudge, SetPanel } from "./Keyboard";
 import type { Item } from "./Menu";
+import { LightPanel, LightTools, LightView } from "./Litho";
 import { MechPanel, mechPicked, MechTools } from "./Mechanism";
 import { kept, shared } from "./settings";
 import { SignPanel, signPicked, SignTools, wholeArt } from "./Sign";
@@ -149,6 +150,23 @@ const keyboard: Plugin = {
       nudge(k, e.shiftKey ? [by[0] * 4, by[1] * 4] : by);
     }
   },
+};
+
+// ---- Lithophane ----
+
+const lithophane: Plugin = {
+  key: "lithophane",
+  name: "Lithophane",
+  about: "Pictures that show when light comes through them, in white or in color",
+  steps: ["object-lithophane", "object-lithoCard"],
+  isOpen: (s) => s.light !== null,
+  open: (step) => (step === null ? light({ do: "open", step }) : send({ type: "editStep", step })),
+  close: () => light({ do: "close" }),
+  tools: ({ state }) => <LightTools state={state} l={state.light!} />,
+  columns: ({ state, catalog }) => [{ key: "whole", title: state.light!.card ? "Light card" : "Lithophane", panel: <LightPanel state={state} l={state.light!} catalog={catalog} /> }],
+  beside: ({ state }) => <LightView state={state} l={state.light!} />,
+  menu: () => ({ items: [{ label: "Done", run: () => light({ do: "close" }) }] }),
+  keys: (key) => key === "escape" && light({ do: "close" }),
 };
 
 // ---- Mechanism ----
@@ -380,7 +398,7 @@ const sign: Plugin = {
   },
 };
 
-export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign];
+export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign, lithophane];
 
 export const openPlugin = (state: State) => PLUGINS.find((p) => p.isOpen(state));
 

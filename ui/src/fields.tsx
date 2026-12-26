@@ -263,6 +263,8 @@ const ICONS: Record<string, string> = {
   keyhole: "M12 11a4.500 4.500 0 100 9 4.500 4.500 0 000-9M10 11.500V5a2 2 0 014 0v6.500",
   magnet: "M6 4v8a6 6 0 0012 0V4h-4v8a2 2 0 01-4 0V4zM6 8h4M14 8h4",
   ring: "M9 7a5 5 0 100 10 5 5 0 000-10M9 10.500a1.500 1.500 0 100 3 1.500 1.500 0 000-3M14 12h7",
+  "object-lithophane": "M3 4h18v16H3zM6 17l4-6 3 4 2-2.500 3 4.500zM16 8v.01",
+  "object-lithoCard": "M3 8h18v8H3zM7.500 8v4M12 8v4M16.500 8v4M12 2v3M6 3l1 2M18 3l-1 2",
   "object-storageBox": "M4 9h16v11H4zM12 9v11M4 14.500h16M3 5h18v4H3z",
   keys: "M3 6h18v12H3zM6 9h2v2H6zM11 9h2v2h-2zM16 9h2v2h-2zM7 14.500h10",
   "object-clicker": "M4 11h16v9H4zM8 11l1.500-6h5L16 11M8 14v.01",

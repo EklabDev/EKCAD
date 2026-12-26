@@ -50,6 +50,8 @@ struct Out {
 @fragment fn lit(in: Out) -> @location(0) vec4f { return light(in); }
 
 fn light(in: Out) -> vec4f {
+    // It shines by itself.
+    if in.stripes > 1.5 { return in.color; }
     let view = normalize(scene.eye.xyz - in.world);
     let n = normalize(in.normal);
     // Lights follow the camera, so surface detail reads from every side.

@@ -288,7 +288,7 @@ impl Engine {
             .flat_map(|s| (0..s.outs.len()).map(|i| BodyId(s.id, i as u8)))
             .filter(|id| self.design.out(*id).is_some_and(|o| !o.removed && !o.hidden))
             // A case has a place for every piece it could have.
-            .filter(|id| self.shown.body(*id).is_some() || !matches!(self.design.step(id.0).map(|s| &s.op), Some(Op::Case { .. })))
+            .filter(|id| self.shown.body(*id).is_some() || !self.design.step(id.0).is_some_and(|s| has_places(&s.op)))
             .filter(|id| self.design.user_of(*id).is_none_or(|u| u == step))
             .collect()
     }

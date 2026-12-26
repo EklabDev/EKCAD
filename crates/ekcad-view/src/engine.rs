@@ -26,6 +26,7 @@ mod casing;
 mod features;
 mod finishing;
 mod keying;
+mod lighting;
 mod looking;
 mod moving;
 mod objects;
@@ -39,6 +40,8 @@ pub use features::Make;
 pub use looking::{Facing, Menu};
 pub use keying::{KeyEdit, KeyRowState, KeyState};
 use keying::Keying;
+pub use lighting::{LightEdit, LightState, Lit, Pictures};
+use lighting::Lighting;
 pub use moving::{Bench, Hold, MechEdit, MechState, Now, Track};
 pub use crate::worker::Output;
 pub use objects::{ObjectEdit, ObjectState, SettingState};
@@ -189,6 +192,8 @@ pub enum Command {
     Keys { action: KeyEdit, gesture: u64 },
     /// The same for the keyboard case that is open.
     Case { action: CaseEdit, gesture: u64 },
+    /// Lithophanes and the card for their filaments.
+    Light { action: LightEdit, gesture: u64 },
     SetSketch { step: StepId, name: Option<String>, hidden: Option<bool> },
     SetParameter { old: Option<String>, name: String, formula: String },
     RemoveParameter { name: String },
@@ -412,6 +417,10 @@ pub struct State {
     pub track: Option<TrackState>,
     pub keys: Option<KeyState>,
     pub case: Option<CaseState>,
+    pub light: Option<LightState>,
+    /// What the lithophane looks like, which the interface asks for separately.
+    #[serde(skip)]
+    pub lit: Lit,
     /// Where the mechanism is while it runs.
     #[serde(skip)]
     pub bench: Bench,
@@ -571,6 +580,13 @@ pub struct Engine {
     tracking: Option<Tracking>,
     keying: Option<Keying>,
     casing: Option<Casing>,
+    lighting: Option<Lighting>,
+    /// Counts the lit pictures.
+    lights: u64,
+    /// What to say once a change is made.
+    told: Option<String>,
+    /// The picture in front of a light is no longer up to date.
+    unlit: bool,
     /// The user's own presets, by the key of the maker.
     presets: HashMap<String, Vec<String>>,
     /// The user's own track systems and pieces.
@@ -689,6 +705,10 @@ impl Engine {
             tracking: None,
             keying: None,
             casing: None,
+            lighting: None,
+            lights: 0,
+            told: None,
+            unlit: false,
             presets: HashMap::new(),
             track_files: Default::default(),
             mover,
@@ -784,6 +804,7 @@ impl Engine {
                 self.tracking.iter_mut().for_each(|s| s.follow = true);
                 self.keying.iter_mut().for_each(|s| s.follow = true);
                 self.casing.iter_mut().for_each(|s| s.follow = true);
+                self.lighting.iter_mut().for_each(|s| s.follow = true);
                 if self.moving.is_some() { self.fit_mechanism() } else { self.fit() }
             }
             C::Turn { yaw, pitch } => self.turn_to(yaw, pitch),
@@ -891,6 +912,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_light();
                 self.sign_with(action, gesture);
             }
             C::Mechanism { action, gesture } => {
@@ -900,6 +922,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_light();
                 self.mech_with(action, gesture);
             }
             C::Track { action, gesture } => {
@@ -909,6 +932,7 @@ impl Engine {
                 self.close_mechanism();
                 self.close_keys();
                 self.close_case();
+                self.close_light();
                 self.track_with(action, gesture);
             }
             C::Keys { action, gesture } => {
@@ -918,6 +942,7 @@ impl Engine {
                 self.close_mechanism();
                 self.close_track();
                 self.close_case();
+                self.close_light();
                 self.key_with(action, gesture);
             }
             C::Case { action, gesture } => {
@@ -927,8 +952,22 @@ impl Engine {
                 self.close_mechanism();
                 self.close_track();
                 self.close_keys();
+                self.close_light();
                 self.case_with(action, gesture);
             }
+            C::Light { action, .. } if self.lighting.is_none() && !matches!(action, LightEdit::Open { .. } | LightEdit::Card { .. }) => {}
+            C::Light { action, gesture } => {
+                self.leave_sculpt();
+                self.finish_open();
+                self.close_sign();
+                self.close_mechanism();
+                self.close_track();
+                self.close_keys();
+                self.close_case();
+                self.light_with(action, gesture);
+            }
+            // The picture then shows what another filament does.
+            C::Filaments { .. } if self.lighting.is_some() => self.edit(command),
             C::Make { action } => {
                 self.leave_sculpt();
                 self.close_sign();
@@ -936,6 +975,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_light();
                 self.make(action);
             }
             C::SetParameter { old, name, formula } => self.set_parameters(|d| d.set_parameter(old.as_deref(), &name, &formula)),
@@ -949,6 +989,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_light();
                 self.edit(other);
             }
         }
@@ -992,7 +1033,7 @@ impl Engine {
                     let spots = self.plane_spots();
                     // A case goes when all the pieces it really has are gone.
                     let left = |id: StepId| self.shown.bodies.iter().any(|b| b.id.0 == id && !ids.contains(&b.id));
-                    let empty: Vec<StepId> = self.design.steps.iter().filter(|s| matches!(s.op, Op::Case { .. }) && ids.iter().any(|i| i.0 == s.id) && !left(s.id)).map(|s| s.id).collect();
+                    let empty: Vec<StepId> = self.design.steps.iter().filter(|s| has_places(&s.op) && ids.iter().any(|i| i.0 == s.id) && !left(s.id)).map(|s| s.id).collect();
                     self.change(|d, s| {
                         empty.iter().for_each(|id| d.remove_step(*id));
                         d.note_planes(|id| spots.get(&id).copied());
@@ -1191,6 +1232,7 @@ impl Engine {
                 Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. }) => {
                     self.open_step(step)
                 }
+                Some(op) if lighting::is_ours(op) => self.open_light(Some(step)),
                 // It is changed in the panel for whatever is selected.
                 Some(Op::Pair { .. } | Op::Object { .. }) => {
                     self.selection = (0..=u8::MAX).map(|i| BodyId(step, i)).filter(|b| self.design.out(*b).is_some_and(|o| !o.removed)).collect();
@@ -1261,14 +1303,14 @@ impl Engine {
     /// now, or the copy would take them for pieces that were deleted.
     fn with_empty(&self, ids: &[BodyId]) -> Vec<BodyId> {
         let steps = self.design.steps.iter().filter(|s| ids.iter().any(|b| b.0 == s.id));
-        let slots = steps.flat_map(|s| (0..s.outs.len()).map(move |i| (matches!(s.op, Op::Case { .. }) && !s.outs[i].removed, BodyId(s.id, i as u8))));
+        let slots = steps.flat_map(|s| (0..s.outs.len()).map(move |i| (has_places(&s.op) && !s.outs[i].removed, BodyId(s.id, i as u8))));
         slots.filter(|(case, b)| ids.contains(b) || *case && self.shown.body(*b).is_none()).map(|s| s.1).collect()
     }
 
     /// Pieces a case does not have now go along with the ones it has, so that
     /// they fit when a setting makes them.
     fn bring_slots(&mut self, before: &Design) {
-        for s in self.design.steps.iter_mut().filter(|s| matches!(s.op, Op::Case { .. })) {
+        for s in self.design.steps.iter_mut().filter(|s| has_places(&s.op)) {
             let id = s.id;
             let old = before.step(id);
             // A copy has no bodies yet, but what was copied is selected.
@@ -1320,6 +1362,7 @@ impl Engine {
         if self.case_step().is_none() && let Some(c) = self.casing.take() {
             self.camera = c.camera;
         }
+        self.unlit = true;
         self.job(Job::Evaluate { rev: self.rev, design: self.design.clone() });
         // Movements show at once, without waiting for the rebuild.
         if !self.holding {
@@ -1408,6 +1451,7 @@ impl Engine {
         self.tracking = None;
         self.keying = None;
         self.casing = None;
+        self.lighting = None;
         self.begin_next = None;
         self.drag = None;
         self.pending = None;
@@ -1552,7 +1596,7 @@ impl Engine {
                 self.shown = result;
                 self.shown_rev = rev;
                 // A part from the library comes with the empty places of its case.
-                let empty = |b: &BodyId| self.shown.body(*b).is_none() && matches!(self.design.step(b.0).map(|s| &s.op), Some(Op::Case { .. }));
+                let empty = |b: &BodyId| self.shown.body(*b).is_none() && self.design.step(b.0).is_some_and(|s| has_places(&s.op));
                 self.selection.retain(|b| !empty(b));
                 if std::mem::take(&mut self.holding) && self.drag.is_none() {
                     self.pending = None;
@@ -1569,6 +1613,7 @@ impl Engine {
                 self.track_made();
                 self.keys_made();
                 self.case_made();
+                self.light_made();
             }
             Done::Stopped { rev } => {
                 if rev == self.rev && self.shown_rev != rev {
@@ -1654,14 +1699,19 @@ impl Engine {
                     }
                     (Ok(d), Loading::Part(place)) => {
                         self.finish_open();
+                        let (used, mut told) = (self.colors_shown(), None);
                         self.change(|design, s| {
                         *s = design.insert(&d);
+                        told = lighting::carry_inks(design, &d, s, used);
                         for id in s {
                             if let Some(o) = design.out_mut(*id) {
                                 o.place = place.then(&o.place);
                             }
                         }
-                        })
+                        });
+                        if told.is_some() {
+                            self.state.notice = told;
+                        }
                     }
                     (Err(e), Loading::Recovery) => {
                         // Set it aside rather than overwrite it with the next copy.
@@ -2116,7 +2166,7 @@ impl Engine {
         if let Some(mine) = self.in_case(i.id.0) {
             return mine;
         }
-        if let Some(step) = self.keys_step() {
+        if let Some(step) = self.keys_step().or(self.light_step()) {
             return i.id.0 == step;
         }
         // An open mechanism draws its parts itself.
@@ -2159,7 +2209,7 @@ impl Engine {
                     self.press_track(at, shift)
                 } else if self.keying.is_some() {
                     self.press_keys(at, shift)
-                } else if self.casing.is_some() {
+                } else if self.casing.is_some() || self.lighting.is_some() {
                     Some(Drag::Orbit { click: false })
                 } else if self.shaping() {
                     self.press_feature(at)
@@ -2408,7 +2458,7 @@ impl Engine {
         if self.tracking.is_some() {
             return self.hover_track(at);
         }
-        if self.keying.is_some() || self.casing.is_some() {
+        if self.keying.is_some() || self.casing.is_some() || self.lighting.is_some() {
             return;
         }
         if self.open.is_some() {
@@ -2614,6 +2664,7 @@ impl Engine {
         self.tracking.iter_mut().for_each(|s| s.follow = false);
         self.keying.iter_mut().for_each(|s| s.follow = false);
         self.casing.iter_mut().for_each(|s| s.follow = false);
+        self.lighting.iter_mut().for_each(|s| s.follow = false);
     }
 
     fn fit(&mut self) {
@@ -2634,6 +2685,10 @@ impl Engine {
     // ---- State for the interface ----
 
     fn publish_state(&mut self) {
+        // Once for all the changes that came in together.
+        if std::mem::take(&mut self.unlit) {
+            self.light_up();
+        }
         let settled = self.shown_rev == self.rev;
         let new = State {
             sculpting: self.live.is_some(),
@@ -2654,6 +2709,8 @@ impl Engine {
             track: self.track_state(),
             keys: self.key_state(),
             case: self.case_state(),
+            light: self.light_state(),
+            lit: self.lit(),
             bench: self.bench.clone(),
             feature: self.feature_state(),
             sketches: self.sketch_rows(),
@@ -2690,8 +2747,8 @@ impl Engine {
             return None;
         }
         let part = self.shown.body(id).map(|b| &b.part);
-        // A case has a place for every piece it could have.
-        if part.is_none() && matches!(step.op, Op::Case { .. }) {
+        let built = matches!(step.op, Op::Case { .. }) || self.shown.bodies.iter().any(|b| b.id.0 == step.id);
+        if part.is_none() && has_places(&step.op) && built {
             return None;
         }
         Some(Row {
@@ -2758,7 +2815,7 @@ impl Engine {
             note: self.shown.notes.get(&s.id).cloned(),
             bodies: match s.op {
                 // It has a place for every piece it could have.
-                Op::Case { .. } => self.shown.bodies.iter().filter(|b| b.id.0 == s.id).map(|b| (s.id, b.id.1)).collect(),
+                ref op if has_places(op) => self.shown.bodies.iter().filter(|b| b.id.0 == s.id).map(|b| (s.id, b.id.1)).collect(),
                 _ => (0..s.outs.len()).filter(|&k| !s.outs[k].removed).map(|k| (s.id, k as u8)).collect(),
             },
         });
@@ -2782,6 +2839,7 @@ impl Engine {
                     let facts = if pair.check().is_ok() { pair.facts() } else { vec![] };
                     d.pair = Some(PairState { step, pair: *pair, facts });
                 }
+                Some(op) if lighting::is_ours(op) => d.made_by = Some(op.object().map_or("", |o| o.name()).to_lowercase()),
                 Some(Op::Object { object }) => d.object = Some(self.object_state(step, object)),
                 _ => {}
             }
@@ -2929,6 +2987,7 @@ impl Engine {
         let backdrop = self.backdrop.clone();
         let models = self.moving.as_ref().map(|m| m.models.clone()).unwrap_or_default();
         let pieces = self.moving.as_ref().map(|m| m.pieces.clone()).unwrap_or_default();
+        let glow = self.glow_model();
         let mut f = Frame::default();
         if self.sketching.is_none() {
             handles::bed(&mut f.lines, self.output.bed);
@@ -2965,9 +3024,13 @@ impl Engine {
                 if let Some(t) = self.track_tint(i.id) {
                     style.tint = t;
                 }
+                if self.is_glowing(i.id) {
+                    style.tint = Vec4::new(0.05, 0.05, 0.06, 0.85);
+                }
                 f.solids.push((&i.drawn.model, style));
             }
         }
+        f.solids.extend(glow.as_ref().map(|(m, s)| (&**m, *s)));
         if let Some((id, face)) = self.hot_face {
             self.shade_face(id, face, &mut f);
         }
@@ -3002,6 +3065,7 @@ impl Engine {
             && self.tracking.is_none()
             && self.keying.is_none()
             && self.casing.is_none()
+            && self.lighting.is_none()
             && self.open.is_none()
             && self.state.mode == Mode::Select
             && self.pending.is_none()
@@ -3076,6 +3140,12 @@ impl Engine {
             work[FRAMES * 99 / 100],
         ));
     }
+}
+
+/// These have a place for every piece they could have. A picture may do without
+/// one of its colors.
+fn has_places(op: &Op) -> bool {
+    matches!(op, Op::Case { .. }) || matches!(op, Op::Object { object } if object.is_lit())
 }
 
 fn tone(c: Rgba) -> Vec4 {

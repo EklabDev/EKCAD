@@ -24,6 +24,7 @@ pub mod keycap;
 pub mod keyset;
 pub mod kit;
 pub mod layouts;
+pub mod litho;
 pub mod mechanism;
 pub mod mesh;
 pub mod motion;

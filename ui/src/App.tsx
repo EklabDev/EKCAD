@@ -177,7 +177,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     }
     const holes = rows.every((r) => r.hole);
     const locked = rows.every((r) => r.locked);
-    const made = ids.length === 1 && state.details?.madeBy;
+    const made = state.details?.madeBy;
     return {
       title: rows.length === 1 ? rows[0].name : `${rows.length} bodies`,
       items: [
@@ -293,7 +293,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     ...PLUGINS.map((p): Action => ({ id: `mode.${p.key}`, name: p.name, group: "Modes", words: p.about.toLowerCase(), in: ["build"], everywhere: true, off: p === plugin, run: () => p.open(ownStep(p.steps)) })),
     ...catalog.shapes.map(([kind, name]): Action => ({ id: `shape.${kind}`, name: `Add ${name.toLowerCase()}`, group: "Shapes", in: ["build"], run: () => send({ type: "add", what: { shape: kind }, at: null, color }) })),
     ...(["bevel", "worm"] as const).map((pair): Action => ({ id: `shape.${pair}`, name: `Add ${pair} gears`, group: "Shapes", in: ["build"], run: () => send({ type: "add", what: { pair }, at: null, color }) })),
-    ...catalog.objects.map(([object, name, about]): Action => ({ id: `object.${object}`, name: `Add ${name.toLowerCase()}`, group: "Shapes", words: about.toLowerCase(), in: ["build"], run: () => send({ type: "add", what: { object }, at: null, color }) })),
+    ...catalog.objects.filter((o) => o[3] !== "lithophane").map(([object, name, about]): Action => ({ id: `object.${object}`, name: `Add ${name.toLowerCase()}`, group: "Shapes", words: about.toLowerCase(), in: ["build"], run: () => send({ type: "add", what: { object }, at: null, color }) })),
     ...Object.entries(FEATURES).map(([kind, [name, about]]): Action => ({ id: `feature.${kind}`, name, group: "Features", words: about.toLowerCase(), in: ["build"], run: () => make1(kind) })),
 
     ...DRAWING.map(([tool, name]): Action => ({ id: `draw.${tool}`, name, group: "Drawing", in: ["sketch"], run: () => draw({ do: "tool", tool: tool as Tool }) })),
@@ -362,7 +362,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   const nothing: Column = { key: "picked", title: "Nothing selected", panel: <section><p className="hint first">{typeof plugin?.hint === "function" ? plugin.hint(state) : plugin?.hint}</p></section> };
   const pluginColumns = () => {
     const list = plugin!.columns({ state, catalog, onMenu });
-    return (plugin!.beside && list.length === 1 ? [nothing, ...list] : list).map((c) => ({ ...c, key: `${plugin!.key} ${c.key}` }));
+    return (plugin!.hint && plugin!.beside && list.length === 1 ? [nothing, ...list] : list).map((c) => ({ ...c, key: `${plugin!.key} ${c.key}` }));
   };
   const columns: Column[] = sculpting
     ? [

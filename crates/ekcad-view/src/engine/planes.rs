@@ -171,6 +171,7 @@ impl Engine {
         clip.pasted += 1;
         let by = Placement::at(self.plane.rot * DVec3::new(10.0, 10.0, 0.0) * clip.pasted as f64);
         let same = clip.family == self.family && self.design.can_put_back(&clip.part);
+        let (used, mut told) = (self.colors_shown(), None);
         self.change(|d, s| {
             let finished = |from: &Design| -> Vec<BodyId> {
                 let used = |id: BodyId| from.user_of(id).is_some() || from.out(id).is_none_or(|o| o.removed);
@@ -178,6 +179,9 @@ impl Engine {
             };
             let from = if same { &clip.part } else { &clip.whole };
             let new = if same { d.put_back(from) } else { d.insert(from) };
+            if !same {
+                told = super::lighting::carry_inks(d, from, &new, used);
+            }
             // Bodies that only came along because something refers to them stay out of it.
             *s = finished(from).into_iter().zip(new).filter(|(old, _)| clip.ids.contains(old)).map(|(_, new)| new).collect();
             for id in s {
@@ -186,6 +190,9 @@ impl Engine {
                 }
             }
         });
+        if told.is_some() {
+            self.state.notice = told;
+        }
         self.clip = Some(clip);
     }
 

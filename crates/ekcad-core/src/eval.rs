@@ -186,6 +186,14 @@ impl Evaluator {
                 (key, serde_json::to_string(l).unwrap()).hash(&mut h);
                 key = h.finish();
             }
+            if let Op::Object { object } = &step.op
+                && object.is_lit()
+            {
+                let mut h = DefaultHasher::new();
+                let light: Vec<_> = crate::color::complete(&design.filaments).into_iter().map(|f| (f.color, f.light.map(f64::to_bits))).collect();
+                (key, light).hash(&mut h);
+                key = h.finish();
+            }
             let made = if missing {
                 Err("The body this step needs is missing or turned off.".to_string())
             } else if let Some(e) = unclear {
@@ -209,7 +217,7 @@ impl Evaluator {
                     .unwrap_or_else(|_| Err("These gears failed inside the geometry code.".into()))
                     .map(|m| Made { key, base, ..m })
             } else if let Op::Object { object } = &step.op {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_object(step, object, &values)))
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_object(step, object, &values, &design.filaments)))
                     .unwrap_or_else(|_| Err(format!("This {} failed inside the geometry code.", object.name().to_lowercase())))
                     .map(|m| Made { key, base, ..m })
             } else if let Op::Case { case } = &step.op {
@@ -260,8 +268,9 @@ impl Evaluator {
             }
             for (i, part) in made.parts.iter().enumerate() {
                 let Some(o) = step.outs.get(i).filter(|o| !o.removed) else { continue };
-                // A case keeps a place for every piece it could have.
-                if made.case.is_some() && part.vertices.is_empty() {
+                // A case keeps a place for every piece it could have, and a
+                // picture one for colors that are not in it.
+                if matches!(step.op, Op::Case { .. } | Op::Object { .. }) && part.vertices.is_empty() {
                     continue;
                 }
                 let base = made.spots.get(i).map_or(made.base, |s| made.base.then(s));
@@ -681,8 +690,8 @@ fn make_pair(step: &Step, pair: &crate::pairs::Pair) -> Result<Made, String> {
     Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: vec![], note, sign: None, track: None, case: None })
 }
 
-fn make_object(step: &Step, object: &crate::object::Object, values: &[f64]) -> Result<Made, String> {
-    let given = object.given(values, step.file.as_ref().map(|f| f.0.as_slice()))?;
+fn make_object(step: &Step, object: &crate::object::Object, values: &[f64], filaments: &[crate::color::Filament]) -> Result<Made, String> {
+    let given = object.given(values, step.file.as_ref().map(|f| f.0.as_slice()))?.with(filaments);
     let (parts, notes) = (given.maker.build)(&given)?;
     let parts = parts.into_iter().enumerate().map(|(i, p)| match step.outs.get(i) {
         Some(o) => p.painted(o.color, &o.faces).map(Arc::new),

@@ -14,7 +14,7 @@
     "windows": [
       { "title": "EKCAD", "width": 1320, "height": 860, "minWidth": 900, "minHeight": 600, "transparent": true, "acceptFirstMouse": true }
     ],
-    "security": { "csp": "default-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'" }
+    "security": { "csp": "default-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }
   },
   "bundle": {
     "active": true,

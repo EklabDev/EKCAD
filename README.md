@@ -7,7 +7,8 @@ A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQU
 - **Sculpt:** brushes, protected areas, painting, even remesh and fewer triangles
 - **Made to size:** objects made from a list of settings, with presets (new since 1.0)
 - **Keyboard:** keycaps in eight profiles, for one key or a whole ISO or ANSI set, from a KiCad board or a Keyboard Layout Editor file, with a clicker and a fit strip. A tilted case with a plate around your own board, from a KiCad file or from Gerber and drill files (new since 1.0)
-- **Keyboard, Mechanism, Track, Sign:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
+- **Lithophane:** pictures that show when light comes through them, in white or in color, flat, curved, double curved or wavy, with a frame, a foot or a stand, a preview lit from behind, and a card to measure your filaments (new since 1.0)
+- **Keyboard, Lithophane, Mechanism, Track, Sign:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
 
 It imports STL, 3MF, OBJ, STEP, SVG, DXF and pictures, and boards from KiCad and Gerber files for the Keyboard plugin, and exports STL, 3MF, GLB and STEP.
 
@@ -54,7 +55,7 @@ Add an entry to `PLUGINS` in `ui/src/plugins.tsx` with its tools, columns, right
 
 ## Adding an object with settings
 
-Write a `Maker` like `crates/ekcad-core/src/storage_box.rs`: its settings, its ready-made presets, the names of its bodies and a function that builds them. Add it to `MAKERS` in `object.rs`, say in `place` whether Build or Keyboard offers it, and give it an icon in `ui/src/fields.tsx`. The settings panel, presets, formulas, undo and saving then work without more code.
+Write a `Maker` like `crates/ekcad-core/src/storage_box.rs`: its settings, its ready-made presets, the names of its bodies and a function that builds them. Add it to `MAKERS` in `object.rs`, say in `place` whether Build, Keyboard or Lithophane offers it, and give it an icon in `ui/src/fields.tsx`. The settings panel, presets, formulas, undo and saving then work without more code.
 
 Mesh data never enters the web page. The page sends small commands and shows the state it gets back.
 

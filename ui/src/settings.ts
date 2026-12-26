@@ -55,8 +55,11 @@ export function putOutput(change: Partial<Output>) {
 export const spools = kept<Filament[] | null>(
   "ekcad.filaments",
   null,
-  (v) => Array.isArray(v) && v.every((f) => typeof f.name === "string" && typeof f.loaded === "boolean" && Array.isArray(f.color) && f.color.length === 3 && f.color.every((c: unknown) => Number.isInteger(c) && (c as number) >= 0 && (c as number) <= 255)),
+  (v) => Array.isArray(v) && v.every((f) => typeof f.name === "string" && typeof f.loaded === "boolean" && (f.light === undefined || Number.isFinite(f.light)) && Array.isArray(f.color) && f.color.length === 3 && f.color.every((c: unknown) => Number.isInteger(c) && (c as number) >= 0 && (c as number) <= 255)),
 );
+
+/** Whether both are the same filament, so that a measured value counts for both. */
+export const sameSpool = (a: Filament, b: Filament) => a.name === b.name && String(a.color) === String(b.color);
 
 // ---- Shortcuts ----
 

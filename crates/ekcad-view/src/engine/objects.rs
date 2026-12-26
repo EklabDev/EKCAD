@@ -2,6 +2,7 @@
 //! and keeping settings as presets.
 
 use super::{Engine, file_name};
+use ekcad_core::color::Filament;
 use ekcad_core::design::{BodyId, Design, FileBytes, Op, Out, StepId, stamp};
 use ekcad_core::formula::evaluate;
 use ekcad_core::geom::Placement;
@@ -67,6 +68,8 @@ impl Engine {
     pub(super) fn changed_object(&mut self, object: &Object, action: ObjectEdit) -> Option<(Object, Option<FileBytes>)> {
         let mut new = object.clone();
         let mut file = None;
+        let turned = matches!(&action, ObjectEdit::Set { key, .. } if key == "turn");
+        let another = matches!(&action, ObjectEdit::Picture { .. }) && object.picture().is_some();
         let done = match action {
             ObjectEdit::Set { key, value } => new.set(&key, value),
             ObjectEdit::Picture { key, path } => read_picture(&path).and_then(|(value, bytes)| {
@@ -97,13 +100,28 @@ impl Engine {
             self.state.warning = Some(e);
             return None;
         }
+        if new.is_lit() && (turned || another) {
+            keep_crop(object, &mut new, another);
+        }
         Some((new, file))
     }
 
     pub(super) fn set_object(&mut self, step: StepId, action: ObjectEdit, gesture: u64) {
         let Some(object) = self.design.step(step).and_then(|s| s.op.object()).cloned() else { return };
-        let Some((new, file)) = self.changed_object(&object, action) else { return };
+        let Some((mut new, file)) = self.changed_object(&object, action) else { return };
+        let filaments = self.find_inks(Some(step), &object, &mut new);
+        self.put_object(step, new, file, filaments, gesture);
+    }
+
+    pub(super) fn put_object(&mut self, step: StepId, new: Object, file: Option<FileBytes>, filaments: Option<Vec<Filament>>, gesture: u64) {
+        if self.design.step(step).is_none_or(|s| s.op.object().is_none()) {
+            return;
+        }
+        let told = self.told.take();
         let put = |d: &mut Design| {
+            if let Some(f) = filaments {
+                d.filaments = f;
+            }
             let Some(s) = d.step_mut(step) else { return };
             let whole_set = matches!(s.op, Op::Keys { .. });
             let Some(object) = s.op.object_mut() else { return };
@@ -143,6 +161,9 @@ impl Engine {
             }
         }
         self.gesture = (gesture, self.rev);
+        if told.is_some() {
+            self.state.notice = told;
+        }
     }
 
     pub(super) fn object_state(&self, step: StepId, object: &Object) -> ObjectState {
@@ -218,4 +239,16 @@ fn read_picture(path: &Path) -> Result<(Value, Vec<u8>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{name} could not be read: {e}"))?;
     ekcad_core::trace::dots(&bytes, 16)?;
     Ok((Value::Picture { name, stamp: stamp(&bytes) }, bytes))
+}
+
+/// The crop turns with the picture. Another picture starts whole.
+fn keep_crop(old: &Object, new: &mut Object, another: bool) {
+    // In the order in which a turn to the right takes them round.
+    const SIDES: [&str; 4] = ["left", "top", "right", "bottom"];
+    let angle = |o: &Object| if let Some(Value::Text(t)) = o.values.get("turn") { t.parse().unwrap_or(0) } else { 0 };
+    let turns = ((angle(new) - angle(old)) / 90i32).rem_euclid(4) as usize;
+    for (i, side) in SIDES.iter().enumerate() {
+        let value = if another { Some("0".into()) } else { old.values.get(SIDES[(i + 4 - turns) % 4]).cloned() };
+        new.values.extend(value.map(|v| (side.to_string(), v)));
+    }
 }

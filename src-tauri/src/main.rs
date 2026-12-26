@@ -3,7 +3,7 @@
 
 mod native_view;
 
-use ekcad_view::engine::{Catalog, Command, Now, Outlines, State, Track};
+use ekcad_view::engine::{Catalog, Command, Now, Outlines, Pictures, State, Track};
 use ekcad_core::mechanism::Ratio;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
@@ -39,6 +39,13 @@ fn state(engine: tauri::State<Engine>) -> State {
 fn outlines(engine: tauri::State<Engine>) -> Outlines {
     let flat = engine.latest.lock().unwrap().flat.clone();
     flat.outlines()
+}
+
+/// The picture of the open lithophane, whole and in front of a light.
+#[tauri::command(async)]
+fn pictures(engine: tauri::State<Engine>) -> Pictures {
+    let lit = engine.latest.lock().unwrap().lit.clone();
+    lit.pictures()
 }
 
 /// Where the open mechanism is at this moment.
@@ -124,7 +131,7 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![send, state, outlines, pose, look, tracks, ratios, catalog, licenses, show_parts])
+        .invoke_handler(tauri::generate_handler![send, state, outlines, pictures, pose, look, tracks, ratios, catalog, licenses, show_parts])
         .setup(|app| {
             let window = app.get_webview_window("main").expect("the main window is in tauri.conf.json");
             let engine = app.state::<Engine>().inner().clone();

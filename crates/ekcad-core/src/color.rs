@@ -48,10 +48,13 @@ pub struct Filament {
     pub color: [u8; 3],
     /// In the printer now. Only these are offered for painting.
     pub loaded: bool,
+    /// After how many millimetres half of the light is left, if it was measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<f64>,
 }
 
 pub fn filaments() -> Vec<Filament> {
-    PALETTE.iter().map(|(n, c)| Filament { name: n.to_string(), color: [c[0], c[1], c[2]], loaded: true }).collect()
+    PALETTE.iter().map(|(n, c)| Filament { name: n.to_string(), color: [c[0], c[1], c[2]], loaded: true, light: None }).collect()
 }
 
 /// Exactly one filament for each number of the palette.

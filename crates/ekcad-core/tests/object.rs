@@ -74,9 +74,18 @@ fn every_maker_describes_itself_well() {
 }
 
 #[test]
+fn every_setting_has_a_key_of_its_own() {
+    for m in MAKERS.iter() {
+        for (i, s) in m.settings.iter().enumerate() {
+            assert!(m.settings[..i].iter().all(|o| o.key != s.key), "{} has {} twice", m.key, s.key);
+        }
+    }
+}
+
+#[test]
 fn every_maker_makes_what_it_says() {
-    // A case needs a board. It has its own test.
-    for m in MAKERS.iter().filter(|m| m.key != "keyboardCase") {
+    // A case needs a board, and a lithophane a picture. They have their own tests.
+    for m in MAKERS.iter().filter(|m| !["keyboardCase", "lithophane"].contains(&m.key)) {
         let start = Object::new(m.key).unwrap();
         let mut all = vec![start.clone()];
         all.extend(m.presets.iter().map(|p| {
@@ -96,6 +105,10 @@ fn every_maker_makes_what_it_says() {
                 let wants = o.shown().find(|s| s.kind == Kind::Picture);
                 if let Some(p) = wants {
                     o.set(&p.key, picture().0).unwrap();
+                }
+                // Its card is white, so it measures another filament.
+                if m.key == "lithoCard" && s.key == "kind" {
+                    o.set("spool", Value::Color(1)).unwrap();
                 }
                 all.push(o);
             }
