@@ -118,8 +118,11 @@ impl Engine {
                     o.faces.clear();
                 }
             } else if !colors.is_empty() {
-                let Op::Object { object } = &d.step(step).unwrap().op else { return };
-                let names = object.pieces(&d.parameters).unwrap_or_default();
+                let names = match &d.step(step).unwrap().op {
+                    Op::Object { object } => object.pieces(&d.parameters).unwrap_or_default(),
+                    Op::Case { .. } => (0..ekcad_core::case::SLOTS).map(ekcad_core::case::piece_kind).collect(),
+                    _ => return,
+                };
                 for (name, out) in names.iter().zip(&mut d.step_mut(step).unwrap().outs) {
                     if colors.iter().any(|c| c.is_empty() || c.iter().any(|n| n == name)) {
                         out.color = None;

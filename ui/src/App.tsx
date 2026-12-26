@@ -9,7 +9,7 @@ import { ExportDialog, FilamentDialog, MeasureCard, Printer, PrintCheck, Section
 import { type Column, Columns } from "./Columns";
 import { type Item, Menu, type OpenMenu } from "./Menu";
 import { findRow, Library, Objects, Properties, Timeline } from "./Panels";
-import { openPlugin, pin, PLACES, PLUGINS, shift, switchPlugin, useModes, usePins, usePluginsOff } from "./plugins";
+import { openPlugin, pin, PLACES, PLUGINS, shift, switchPlugin, useModes, usePicks, usePins, usePluginsOff } from "./plugins";
 import { type Action, Search, Shortcuts, type Where } from "./Search";
 import { BRUSHES, type BrushState, COLORING, MASKING, MASKS, SculptPanel, SculptTools, type Symmetry } from "./Sculpt";
 import { hintKey, keyOf, length, output, ownKeys, pressed, pretty, spools, unit } from "./settings";
@@ -48,6 +48,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const { sculpting, busy, sketch, feature } = state;
   const plugin = openPlugin(state);
+  usePicks();
   const pluginsOff = usePluginsOff();
   const modes = useModes(plugin);
   const building = !sculpting && !sketch && !plugin && state.mode !== "sketch";
@@ -358,7 +359,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   const problems = state.steps.filter((s) => s.problem).length;
   // From the deepest selection to what counts for everything.
   const whole = (title: string, panel: ReactNode): Column => ({ key: `whole ${title}`, title, panel });
-  const nothing: Column = { key: "picked", title: "Nothing selected", panel: <section><p className="hint first">{plugin?.hint}</p></section> };
+  const nothing: Column = { key: "picked", title: "Nothing selected", panel: <section><p className="hint first">{typeof plugin?.hint === "function" ? plugin.hint(state) : plugin?.hint}</p></section> };
   const pluginColumns = () => {
     const list = plugin!.columns({ state, catalog, onMenu });
     return (plugin!.beside && list.length === 1 ? [nothing, ...list] : list).map((c) => ({ ...c, key: `${plugin!.key} ${c.key}` }));

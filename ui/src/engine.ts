@@ -116,6 +116,58 @@ export type KeyEdit =
   | { do: "duplicate" | "remove"; keys: number[] }
   | { do: "pick"; keys: number[]; extend: boolean }
   | { do: "style"; action: ObjectEdit };
+export type SwitchKind = "mx" | "choc" | "alps";
+export type Opening = { id: number; name: string; face: "side" | "bottom" | "top"; at: Spot2; way: Spot2; up: number; size: Spot2; grip: Spot2; controller: boolean };
+export type Thing = { opening: number } | { post: number };
+type Spot2 = [x: number, y: number];
+export type BoardSwitch = { name: string; at: Spot2; turn: number; rawTurn: number; size: Spot2; kind: SwitchKind; hotswap: boolean; on: boolean; stabilizer: number | null; bar: number | null };
+export type BoardPart = { name: string; what: "controller" | "usb" | "button" | "switch" | "battery" | "other"; label: string; at: Spot2; size: Spot2; turn: number; back: boolean; high: number };
+export type CaseState = {
+  step: number;
+  name: string;
+  board: Spot2[][];
+  boardName: string;
+  thickness: number;
+  /** False while switches were only recognized from their holes. */
+  sure: boolean;
+  holes: { at: Spot2; size: number; kind: "mount" | "other" }[];
+  switches: BoardSwitch[];
+  parts: BoardPart[];
+  openings: Opening[];
+  posts: { id: number; at: Spot2; hole: number }[];
+  outline: number | null;
+  caps: number | null;
+  showCaps: boolean;
+  style: ObjectState;
+  facts: {
+    outer: Spot2[][];
+    inner: Spot2[][];
+    plate: Spot2[][];
+    spots: { at: Spot2; size: number; what: "post" | "support" | "plate" | "frame" | "tab" | "pad" | "foot" }[];
+    seams: [what: "case" | "plate" | "top", line: Spot2[]][];
+    rows: [name: string, value: string][];
+    clashes: { at: Spot2; size: number; text: string }[];
+  };
+  removed: boolean;
+};
+export type CaseEdit =
+  | { do: "open"; step: number }
+  | { do: "close" | "confirm" | "resetOpenings" | "resetPosts" | "drawOutline" | "makeCaps" | "restore" }
+  | { do: "placeCaps"; flat: boolean }
+  | { do: "import"; path: string; new: boolean }
+  | { do: "around"; step: number }
+  | { do: "style"; action: ObjectEdit }
+  | { do: "switches"; list: number[]; on: boolean | null; kind: SwitchKind | null; hotswap: boolean | null }
+  | { do: "thickness"; value: number }
+  | { do: "addOpening"; face: Opening["face"]; at: Spot2 }
+  | { do: "addPost"; at: Spot2; hole: number }
+  | { do: "setOpening"; id: number; change: Partial<Omit<Opening, "id">> }
+  | { do: "setPost"; id: number; at: Spot2; hole: number }
+  | { do: "move"; thing: Thing; to: Spot2 }
+  | { do: "remove"; thing: Thing }
+  | { do: "outline"; sketch: number | null }
+  | { do: "caps"; step: number | null }
+  | { do: "showCaps"; on: boolean };
 export type PairState = { step: number; pair: Pair; facts: [string, string][] };
 
 /** Artwork (0 for the plate), one of its shapes, and a part of what is left of that. */
@@ -443,6 +495,7 @@ export type TrackEdit =
 export type Command =
   | { type: "track"; action: TrackEdit; gesture: number }
   | { type: "keys"; action: KeyEdit; gesture: number }
+  | { type: "case"; action: CaseEdit; gesture: number }
   | { type: "mechanism"; action: MechEdit; gesture: number }
   | { type: "sign"; action: SignEdit; gesture: number }
   | { type: "area"; window: number[]; origin: number[]; size: number[]; scale: number }
@@ -644,6 +697,7 @@ export type State = {
   mechanism: MechState | null;
   track: TrackState | null;
   keys: KeyState | null;
+  case: CaseState | null;
   sketches: { id: number; name: string; hidden: boolean }[];
   parameters: [name: string, formula: string, value: string][];
 };
@@ -663,6 +717,7 @@ export const mech = (action: MechEdit, gesture = 0) => send({ type: "mechanism",
 export const rail = (action: TrackEdit, gesture = 0) => send({ type: "track", action, gesture });
 /** The same for the set of keycaps that is open. */
 export const keys = (action: KeyEdit, gesture = 0) => send({ type: "keys", action, gesture });
+export const casing = (action: CaseEdit, gesture = 0) => send({ type: "case", action, gesture });
 export const look = () => invoke<[yaw: number, pitch: number]>("look");
 export const pose = () => invoke<Now>("pose");
 export const tracks = () => invoke<Track[]>("tracks");

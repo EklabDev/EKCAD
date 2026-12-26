@@ -1,5 +1,6 @@
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Catalog, type Color, gestureFor, type KeyCap, type KeyChange, type KeyOutline, type KeyRow, type KeyState, keys as edit, newGesture, type ObjectEdit, type Point, send, type State } from "./engine";
+import { caseForBoard } from "./Case";
+import { casing, type Catalog, type Color, gestureFor, type KeyCap, type KeyChange, type KeyOutline, type KeyRow, type KeyState, keys as edit, newGesture, type ObjectEdit, type Point, send, type State } from "./engine";
 import { Check, Icon, NumberField, Swatches, TextField } from "./fields";
 import { askDrawing, askLayout } from "./files";
 import { ObjectPanel } from "./Object";
@@ -27,6 +28,7 @@ export function KeyTools({ state, k, catalog }: { state: State; k: KeyState; cat
   const [size, setSize] = useState(1);
   const [sizes, languages] = catalog.keyboards;
   const sets = state.steps.filter((s) => s.kind === "keys" && s.active && !s.suppressed && s.id !== k.step);
+  const cases = state.steps.filter((s) => s.kind === "case" && s.active && !s.suppressed);
   const add = (size: Point, outline: KeyOutline = "plain") => edit({ do: "add", size, outline });
   const choice = (label: string, value: string, options: [string, string][], onChange: (v: string) => void) => (
     <label className="choice">
@@ -67,6 +69,14 @@ export function KeyTools({ state, k, catalog }: { state: State; k: KeyState; cat
           <button onClick={() => add([1.75, 1], "stepped")}>Stepped Caps Lock</button>
         </div>
         <p className="hint">1U is an ordinary key. It goes to the next free place to the right of the key you have picked, and takes its row.</p>
+      </section>
+      <section>
+        <h2>Case</h2>
+        <div className="stack">
+          {cases.map((s) => <button key={s.id} onClick={() => casing({ do: "open", step: s.id })}>{s.name}</button>)}
+          <button title="A KiCad board, or Gerber and drill files, also as a zip" onClick={() => void caseForBoard(true)}>Case for a board</button>
+          {k.step !== null && <button title="For keys that are wired by hand, or whose board comes later" onClick={() => casing({ do: "around", step: k.step! })}>Case around these keys</button>}
+        </div>
       </section>
       <section>
         <h2>Around it</h2>

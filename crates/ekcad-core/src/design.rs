@@ -2,6 +2,7 @@
 //! possibly from bodies made earlier. Everything else is worked out from this.
 
 use crate::bring::Format;
+use crate::case::Case;
 use crate::color::Filament;
 use crate::feature::{Finish, Form, Join};
 use crate::formula::{Names, check_name, rename};
@@ -34,6 +35,7 @@ pub enum Op {
     Object { object: Object },
     /// Keycaps, one body for each key.
     Keys { keys: KeySet },
+    Case { case: Case },
     Combine { kind: Combine, inputs: Vec<BodyId> },
     Split { input: BodyId, cut: Cut },
     Sculpt {
@@ -238,6 +240,7 @@ impl Op {
                 (bodies, step.into_iter().collect())
             }
             Op::Mechanism { .. } | Op::Pair { .. } | Op::Import { .. } | Op::Kept { .. } => (vec![], vec![]),
+            Op::Case { case } => (vec![], [&mut case.outline, &mut case.caps].into_iter().flatten().collect()),
             Op::Track { track } => (vec![], [&mut track.profile, &mut track.tab].into_iter().flatten().collect()),
             Op::Sign { sign } => (vec![], sign.art.iter_mut().filter_map(|a| a.source.sketch()).collect()),
             Op::Feature { form, target, .. } => {
@@ -263,13 +266,13 @@ impl Op {
     /// The settings of an object, or those of a whole set of keys.
     pub fn object(&self) -> Option<&Object> {
         match self {
-            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } => Some(object),
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } => Some(object),
             _ => None,
         }
     }
     pub fn object_mut(&mut self) -> Option<&mut Object> {
         match self {
-            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } => Some(object),
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } => Some(object),
             _ => None,
         }
     }
@@ -281,7 +284,7 @@ impl Op {
             Op::Shell { thickness, .. } => vec![thickness],
             Op::Plane { plane, .. } => vec![&plane.offset, &plane.angle],
             Op::Copies { how, .. } => how.formulas(),
-            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } => object.formulas(),
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } => object.formulas(),
             _ => vec![],
         }
     }
@@ -295,7 +298,7 @@ impl Op {
             Op::Shell { thickness, .. } => vec![thickness],
             Op::Plane { plane, .. } => vec![&mut plane.offset, &mut plane.angle],
             Op::Copies { how, .. } => how.formulas_mut(),
-            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } => object.formulas_mut(),
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } => object.formulas_mut(),
             _ => vec![],
         }
     }
@@ -395,7 +398,7 @@ impl Step {
     /// Bodies this step uses up.
     pub fn inputs(&self) -> Vec<BodyId> {
         match &self.op {
-            Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Kept { .. } => vec![],
+            Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Kept { .. } => vec![],
             Op::Combine { inputs, .. } => inputs.clone(),
             Op::Split { input, .. } | Op::Sculpt { input, .. } | Op::ByColor { input, .. } => vec![*input],
             op => op.passes().into_iter().collect(),
@@ -511,6 +514,10 @@ impl Design {
                         t.along = t.along.filter(|s| *s != id);
                     }
                 }
+            }
+            // A case goes on without its caps, and around its board.
+            if let Op::Case { case } = &mut s.op {
+                (case.outline, case.caps) = (case.outline.filter(|s| *s != id), case.caps.filter(|s| *s != id));
             }
             if s.op.refs().1.iter().any(|r| **r == id) {
                 orphans.push(step);
@@ -629,6 +636,11 @@ impl Design {
                 s.outs.iter_mut().zip(slots).filter(|(_, wanted)| !wanted).for_each(|(o, _)| *o = Out { place, removed: true, ..Default::default() });
                 continue;
             }
+            if let Op::Case { .. } = s.op {
+                let place = s.outs.first().map_or(Placement::default(), |o| o.place);
+                s.outs.resize_with(crate::case::SLOTS, || Out { place, ..Default::default() });
+                continue;
+            }
             if let Op::Object { object } = &s.op {
                 // While a number makes no sense, everything stays as it was.
                 let Some(count) = object.pieces(&names).map(|p| p.len()) else { continue };
@@ -680,9 +692,31 @@ impl Design {
         self.steps.insert(to.clamp(first, last.max(first)), step);
     }
 
+    /// Puts a step before one that is about to use it. Fails if it needs
+    /// something that only comes later.
+    pub fn bring_before(&mut self, id: StepId, user: StepId) -> bool {
+        let at = |d: &Self, id| d.steps.iter().position(|s| s.id == id);
+        if let (Some(a), Some(b)) = (at(self, id), at(self, user)) && a > b {
+            self.move_step(id, b);
+        }
+        at(self, id) < at(self, user)
+    }
+
     /// Copies bodies, and all steps behind them, into a design of their own.
     pub fn extract(&self, bodies: &[BodyId]) -> Self {
-        self.take(bodies, |s| s.needs())
+        // A case only brings its caps if they are copied as well.
+        let left = |s: &Step| if let Op::Case { case } = &s.op { case.caps.filter(|c| !bodies.iter().any(|b| b.0 == *c)) } else { None };
+        let mut part = self.take(bodies, |s| {
+            let mut needs = s.needs();
+            left(s).iter().for_each(|c| _ = needs.remove(c));
+            needs
+        });
+        for s in &mut part.steps {
+            if left(s).is_some() && let Op::Case { case } = &mut s.op {
+                case.caps = None;
+            }
+        }
+        part
     }
 
     /// Copies bodies within this design. Planes and other bodies that the copied

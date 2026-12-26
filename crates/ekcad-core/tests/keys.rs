@@ -300,3 +300,22 @@ fn clickers_and_fit_strips_can_be_printed() {
         assert!((wide - 4.1 - room).abs() < 0.01, "{room}: {wide}");
     }
 }
+
+/// Caps in a size of one's own keep their gap when the keys are closer
+/// together, and so do those of the low profile.
+#[test]
+fn own_sizes_follow_the_distance_between_keys() {
+    let wide = |style: &[(&str, Value)], size: DVec2| {
+        let m = made(style, Key { size, ..key("") }).unwrap().0.trimesh().unwrap();
+        let (a, b) = m.positions.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+        (b - a) as f64
+    };
+    let own = |pitch: &str| vec![("profile", "own".into()), ("pitchX", Value::from(pitch)), ("pitchY", pitch.into())];
+    let normal = wide(&own("19.05"), DVec2::ONE);
+    for pitch in ["17", "18", "19.05", "21"] {
+        // The size that was set is the size of a cap of one unit.
+        assert!((wide(&own(pitch), DVec2::ONE) - normal).abs() < 0.01, "{pitch}");
+        let by = pitch.parse::<f64>().unwrap();
+        assert!((wide(&own(pitch), DVec2::new(2.0, 1.0)) - normal - by).abs() < 0.01, "{pitch}");
+    }
+}

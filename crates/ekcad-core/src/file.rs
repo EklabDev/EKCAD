@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -59,7 +59,7 @@ pub fn write_whole(path: &Path, write: impl FnOnce(&mut BufWriter<File>) -> std:
 
 pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Result<(), String> {
     // Laid out copies and signs are quick to make again.
-    let saved = |m: &&Made| m.sign.is_none() && m.spots.is_empty() && m.parts.iter().all(|p| !matches!(p.geom, Geom::Sculpt(_)));
+    let saved = |m: &&Made| m.sign.is_none() && m.case.is_none() && m.spots.is_empty() && m.parts.iter().all(|p| !matches!(p.geom, Geom::Sculpt(_)));
     let results: Vec<(StepId, &Made)> =
         design.steps.iter().filter_map(|s| Some((s.id, last.get(&s.id).filter(saved)?))).collect();
     let header = Header {
@@ -165,7 +165,7 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
             })
             .collect();
         if let Some(parts) = parts {
-            last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None, track: None });
+            last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None, track: None, case: None });
         }
     }
     Ok((design, last))

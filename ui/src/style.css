@@ -452,3 +452,35 @@ dialog h3 { margin-bottom: 8px; }
 
 /* The view has buttons of its own for these. */
 @media (max-width: 1000px) { header .spare { display: none; } }
+
+/* The board of a keyboard case from above. */
+.board svg * { vector-effect: non-scaling-stroke; }
+.board svg:not([data-tool="pick"]) { cursor: crosshair; }
+.board .outer { fill: #59606e; stroke: #14161a; stroke-width: 1.5; }
+.board .inner { fill: #2b2f36; }
+.board .pcb { fill: #245a43; stroke: #63c79b; stroke-width: 1; }
+.board .plate { fill: rgb(255 255 255 / 0.1); stroke: rgb(255 255 255 / 0.3); stroke-width: 1; pointer-events: none; }
+.board .hole { fill: #14161a; stroke: #63c79b; stroke-width: 1; }
+.board .part rect { fill: rgb(20 22 26 / 0.45); stroke: #a8b0bd; stroke-width: 1; }
+.board .part[data-back="true"] rect { stroke-dasharray: 3 3; }
+.board .switch { cursor: pointer; }
+.board .switch .cell { fill: transparent; stroke: rgb(255 255 255 / 0.25); stroke-width: 1; }
+.board .switch .body { fill: #cfd5de; stroke: #14161a; stroke-width: 1; }
+.board .switch[data-sure="false"] .body { fill: #ffd28a; }
+.board .switch[data-off="true"] .body { fill: none; stroke: #ff8f8f; stroke-dasharray: 3 3; }
+.board .switch:hover .body { stroke: #ffc48c; stroke-width: 2; }
+.board .switch[data-picked="true"] .body { stroke: var(--accent); stroke-width: 3; }
+.board .seam { fill: none; stroke: #ffc48c; stroke-width: 1.5; stroke-dasharray: 7 5; pointer-events: none; }
+.board .seam[data-what="plate"] { stroke: #8fc4ff; }
+.board .spot { fill: none; stroke: #a8b0bd; stroke-width: 1; pointer-events: none; }
+.board .spot[data-what="pad"], .board .spot[data-what="foot"] { stroke-dasharray: 2 3; }
+.board .post { cursor: move; }
+.board .post circle { fill: rgb(120 180 255 / 0.55); stroke: #78b4ff; stroke-width: 1.5; }
+.board .post path { stroke: #fff; stroke-width: 1.5; pointer-events: none; }
+.board .opening { cursor: move; fill: rgb(255 150 60 / 0.4); stroke: #ffb066; stroke-width: 1.5; }
+.board .post[data-picked="true"] circle, .board .opening[data-picked="true"] { stroke: #fff; stroke-width: 3; }
+.board .clash { fill: none; stroke: #eb283c; stroke-width: 2.5; pointer-events: none; }
+.board .clash[data-hot="true"] { fill: rgb(235 40 60 / 0.35); }
+.confirm { margin: 10px 0; }
+.report h2.next { margin-top: 14px; }
+.library .check + .number { margin-top: 8px; }

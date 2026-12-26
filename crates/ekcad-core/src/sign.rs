@@ -501,7 +501,7 @@ fn round_steps(r: f64) -> usize {
     (n.clamp(16, 400)).next_multiple_of(4)
 }
 
-fn rounded(w: f64, h: f64, corner: f64) -> Loops {
+pub(crate) fn rounded(w: f64, h: f64, corner: f64) -> Loops {
     let r = corner.clamp(0.0, w.min(h) / 2.0);
     if r < 1e-3 {
         return vec![[(-w, -h), (w, -h), (w, h), (-w, h)].map(|(x, y)| DVec2::new(x, y) / 2.0).to_vec()];
@@ -516,7 +516,7 @@ fn rounded(w: f64, h: f64, corner: f64) -> Loops {
     vec![out]
 }
 
-fn circle(at: DVec2, r: f64) -> Loops {
+pub(crate) fn circle(at: DVec2, r: f64) -> Loops {
     let n = round_steps(r);
     vec![(0..n).map(|i| at + DVec2::from_angle(i as f64 / n as f64 * std::f64::consts::TAU) * r).collect()]
 }

@@ -339,7 +339,7 @@ export const FEATURES: Record<string, [name: string, about: string]> = {
   row: ["Rectangular pattern", "Copies in rows and columns"],
   path: ["Along a path", "Copies along a line you have drawn"],
 };
-const EDITABLE = [...Object.keys(FEATURES), "sketch", "sign", "mechanism", "track", "keys", "bevel", "worm"];
+const EDITABLE = [...Object.keys(FEATURES), "sketch", "sign", "mechanism", "track", "keys", "case", "bevel", "worm"];
 /** Whether a step can be opened again. */
 export const canEdit = (kind: string) => EDITABLE.includes(kind) || kind.startsWith("object-");
 

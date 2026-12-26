@@ -1,9 +1,11 @@
 //! EKCAD geometry core: solids, sculptable meshes, remeshing and export.
 //! Knows nothing about windows, graphics or the web interface.
 
+pub mod board;
 pub mod bring;
 pub mod brush;
 pub mod by_color;
+pub mod case;
 pub mod clicker;
 pub mod color;
 pub mod design;
@@ -16,6 +18,7 @@ pub mod follow;
 pub mod font;
 pub mod formula;
 pub mod geom;
+pub mod gerber;
 pub mod import;
 pub mod keycap;
 pub mod keyset;

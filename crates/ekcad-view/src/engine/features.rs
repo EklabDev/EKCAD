@@ -110,6 +110,7 @@ pub(super) fn kind_of(op: &Op) -> &'static str {
         Op::Copies { how: Copies::Path { .. }, .. } => "path",
         Op::Object { .. } => "object",
         Op::Keys { .. } => "keys",
+        Op::Case { .. } => "case",
         Op::Import { .. } => "import",
         Op::ByColor { .. } => "colors",
         Op::Kept { .. } => "sculpt",
@@ -286,6 +287,8 @@ impl Engine {
         before
             .flat_map(|s| (0..s.outs.len()).map(|i| BodyId(s.id, i as u8)))
             .filter(|id| self.design.out(*id).is_some_and(|o| !o.removed && !o.hidden))
+            // A case has a place for every piece it could have.
+            .filter(|id| self.shown.body(*id).is_some() || !matches!(self.design.step(id.0).map(|s| &s.op), Some(Op::Case { .. })))
             .filter(|id| self.design.user_of(*id).is_none_or(|u| u == step))
             .collect()
     }

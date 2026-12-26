@@ -146,7 +146,7 @@ pub struct Maker {
     pub build: fn(&Given) -> Result<(Vec<Part>, Vec<String>), String>,
 }
 
-pub static MAKERS: LazyLock<Vec<Maker>> = LazyLock::new(|| vec![crate::storage_box::maker(), crate::keyset::maker(), crate::clicker::clicker(), crate::clicker::fit_strip()]);
+pub static MAKERS: LazyLock<Vec<Maker>> = LazyLock::new(|| vec![crate::storage_box::maker(), crate::keyset::maker(), crate::clicker::clicker(), crate::clicker::fit_strip(), crate::case::maker()]);
 
 /// An object in a design: which maker it has, and all its settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

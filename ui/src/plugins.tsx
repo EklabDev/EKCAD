@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { BenchView, type MechTool } from "./BenchView";
+import { BoardView, CasePanel, casePicked, CaseTools, current, nudgeThing, picked, thing, tool } from "./Case";
 import type { Column } from "./Columns";
-import { type Catalog, gestureFor, keys, mech, newGesture, type OwnTrack, rail, sign as edit, type State, type TrackKind } from "./engine";
+import { casing, type CaseState, type Catalog, gestureFor, keys, mech, newGesture, type OwnTrack, rail, send, sign as edit, type State, type TrackKind } from "./engine";
 import { importInto } from "./files";
 import { FlatView } from "./FlatView";
 import { keyPicked, KeysView, KeyTools, nudge, SetPanel } from "./Keyboard";
@@ -34,7 +35,7 @@ export type Plugin = {
   /** Beside the 3D view, which then takes the other half. */
   beside?: (c: Ctx) => ReactNode;
   /** What stands in the place of the selection while there is none. */
-  hint?: string;
+  hint?: string | ((state: State) => string);
   /** Over the 3D view. */
   over?: (c: Ctx) => ReactNode;
   /** What a right-click offers, after it has picked what was there. */
@@ -43,27 +44,69 @@ export type Plugin = {
   keys: (key: string, e: KeyboardEvent, state: State) => void;
 };
 
+/** What is picked in a mode that keeps this to itself. A change draws the page again. */
+export const usePicks = () => picked.use();
+
 const some = (key: string, p: { title: string; panel: ReactNode } | null): Column[] => (p ? [{ key, ...p }] : []);
 const count = (n: number, one: string, many: string) => (n === 1 ? one : `${n} ${many}`);
 
 // ---- Keyboard ----
 
+const arrows = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, 1], arrowdown: [0, -1] } as Record<string, [number, number]>;
+
+function caseMenu(c: CaseState): { title?: string; items: Item[] } {
+  const now = current(c, picked.get());
+  if (now?.kind === "switches") {
+    const on = now.list.some((i) => !c.switches[i].on);
+    const set = () => casing({ do: "switches", list: now.list, on, kind: null, hotswap: null });
+    return { title: count(now.list.length, "Switch", "switches"), items: [{ label: on ? "Turn on" : "There is no switch here", run: set }] };
+  }
+  if (now) return { title: now.kind === "post" ? "Post" : "Opening", items: [{ label: "Delete", keys: "⌫", run: () => casing({ do: "remove", thing: thing(now) }) }] };
+  return {
+    items: [
+      { label: "Select all switches", keys: "⌘A", off: c.switches.length === 0, run: () => picked.set({ kind: "switches", list: c.switches.map((_, i) => i) }) },
+      null,
+      { label: "Done", run: () => casing({ do: "close" }) },
+    ],
+  };
+}
+
+function caseKeys(c: CaseState, key: string, e: KeyboardEvent) {
+  const now = current(c, picked.get());
+  const by = arrows[key];
+  if (key === "cmd+a") {
+    e.preventDefault();
+    picked.set({ kind: "switches", list: c.switches.map((_, i) => i) });
+  } else if (key === "escape") tool.get() !== "pick" ? tool.set("pick") : now ? picked.set(null) : casing({ do: "close" });
+  else if (!now) return;
+  else if (key === "backspace" || key === "delete") now.kind === "switches" ? casing({ do: "switches", list: now.list, on: false, kind: null, hotswap: null }) : casing({ do: "remove", thing: thing(now) });
+  else if (by && now.kind !== "switches") {
+    e.preventDefault();
+    const far = e.shiftKey ? 5 : 0.5;
+    nudgeThing(c, now, [by[0] * far, by[1] * far]);
+  }
+}
+
 const keyboard: Plugin = {
   key: "keyboard",
   name: "Keyboard",
-  about: "Keycaps for one key or for a whole keyboard",
-  steps: ["keys"],
-  isOpen: (s) => s.keys !== null,
-  open: (step) => keys({ do: "open", step }),
-  close: () => keys({ do: "close" }),
-  tools: ({ state, catalog }) => <KeyTools state={state} k={state.keys!} catalog={catalog} />,
-  columns: ({ state, catalog }) => [
+  about: "Keycaps, and a tilted case for a keyboard's board",
+  steps: ["keys", "case"],
+  isOpen: (s) => s.keys !== null || s.case !== null,
+  open: (step) => (step === null ? keys({ do: "open", step }) : send({ type: "editStep", step })),
+  close: () => (keys({ do: "close" }), casing({ do: "close" })),
+  tools: ({ state, catalog }) => (state.case ? <CaseTools state={state} c={state.case} /> : <KeyTools state={state} k={state.keys!} catalog={catalog} />),
+  columns: ({ state, catalog }) => state.case ? [
+    ...some("picked", casePicked(state.case, picked.get())),
+    { key: "whole", title: "Case", panel: <CasePanel state={state} c={state.case} catalog={catalog} /> },
+  ] : [
     ...some("picked", keyPicked(state.keys!, catalog)),
     { key: "whole", title: "Whole set", panel: <SetPanel k={state.keys!} catalog={catalog} /> },
   ],
-  beside: ({ state, catalog, onMenu }) => <KeysView k={state.keys!} colors={catalog.colors} onMenu={onMenu} />,
-  hint: "Click a key. Hold Shift for more, or drag a box around several.",
+  beside: ({ state, catalog, onMenu }) => state.case ? <BoardView c={state.case} onMenu={onMenu} /> : <KeysView k={state.keys!} colors={catalog.colors} onMenu={onMenu} />,
+  hint: (s) => (s.case ? "Click an opening, a post or a switch in the flat view." : "Click a key. Hold Shift for more, or drag a box around several."),
   menu: (state) => {
+    if (state.case) return caseMenu(state.case);
     const { keys: all, picked } = state.keys!;
     const same = (field: "row" | "size") => {
       const first = all.find((k) => k.id === picked[0])!;
@@ -89,6 +132,7 @@ const keyboard: Plugin = {
     };
   },
   keys: (key, e, state) => {
+    if (state.case) return caseKeys(state.case, key, e);
     const k = state.keys!;
     const by = ({ arrowleft: [-0.25, 0], arrowright: [0.25, 0], arrowup: [0, 0.25], arrowdown: [0, -0.25] } as Record<string, [number, number]>)[key];
     if (key === "cmd+a") {

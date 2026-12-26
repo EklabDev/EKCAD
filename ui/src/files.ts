@@ -26,6 +26,9 @@ export const askDrawing = () => open({ filters: [{ name: "Drawings", extensions:
 /** Asks for a keyboard: a KiCad board, or a file from Keyboard Layout Editor. */
 export const askLayout = () => open({ filters: [{ name: "Boards and layouts", extensions: ["kicad_pcb", "json", "txt"] }] });
 
+/** Asks for a circuit board: a KiCad file, or what a factory gets. */
+export const askBoard = () => open({ filters: [{ name: "Circuit boards", extensions: ["kicad_pcb", "zip", "gbr", "gm1", "gko", "gml", "gm", "ger", "drl", "xln", "txt"] }] });
+
 export async function importShapes() {
   const path = await open({ filters: [{ name: "3D shapes", extensions: ["stl", "obj", "3mf", "step", "stp"] }] });
   if (path) send({ type: "bring", path });

@@ -51,6 +51,7 @@ pub struct Made {
     pub sign: Option<Arc<sign::Layout>>,
     /// What there is to know about a track.
     pub track: Option<Arc<TrackFacts>>,
+    pub case: Option<Arc<crate::case::Facts>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -67,6 +68,7 @@ pub struct Evaluated {
     pub planes: HashMap<StepId, Placement>,
     pub signs: HashMap<StepId, Arc<sign::Layout>>,
     pub tracks: HashMap<StepId, Arc<TrackFacts>>,
+    pub cases: HashMap<StepId, Arc<crate::case::Facts>>,
     /// Steps that failed, and why. Their last good result is still in use.
     pub problems: HashMap<StepId, String>,
     /// Things worth knowing that did not stop a step.
@@ -210,13 +212,17 @@ impl Evaluator {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_object(step, object, &values)))
                     .unwrap_or_else(|_| Err(format!("This {} failed inside the geometry code.", object.name().to_lowercase())))
                     .map(|m| Made { key, base, ..m })
+            } else if let Op::Case { case } = &step.op {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_case(step, case, &values, design, &out.sketches)))
+                    .unwrap_or_else(|_| Err("This case failed inside the geometry code.".into()))
+                    .map(|m| Made { key, base, ..m })
             } else if let Op::Keys { keys } = &step.op {
                 make_keys(step, keys, &values).map(|m| Made { key, base, ..m })
             } else {
                 // The kernel may fail hard on odd input. Never take the app down with it.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(step, &inputs, &values, &out.sketches, layout.as_ref())))
                     .unwrap_or_else(|_| Err("This step failed inside the geometry code.".into()))
-                    .map(|(parts, note)| Made { key, parts, base, spots: layout.as_ref().map_or(vec![], |l| l.spots(step, &inputs)), note, sign: None, track: None })
+                    .map(|(parts, note)| Made { key, parts, base, spots: layout.as_ref().map_or(vec![], |l| l.spots(step, &inputs)), note, sign: None, track: None, case: None })
             };
             let made = match made {
                 Ok(mut m) => {
@@ -245,12 +251,19 @@ impl Evaluator {
             if let Some(t) = &made.track {
                 out.tracks.insert(step.id, t.clone());
             }
+            if let Some(c) = &made.case {
+                out.cases.insert(step.id, c.clone());
+            }
             keys.insert(step.id, made.key);
             for id in step.inputs() {
                 out.bodies.iter_mut().filter(|b| b.id == id).for_each(|b| b.used = true);
             }
             for (i, part) in made.parts.iter().enumerate() {
                 let Some(o) = step.outs.get(i).filter(|o| !o.removed) else { continue };
+                // A case keeps a place for every piece it could have.
+                if made.case.is_some() && part.vertices.is_empty() {
+                    continue;
+                }
                 let base = made.spots.get(i).map_or(made.base, |s| made.base.then(s));
                 out.bodies.push(Body {
                     id: BodyId(step.id, i as u8),
@@ -486,7 +499,7 @@ fn along_path(d: &Drawing, curves: &[crate::sketch::Id], n: usize, turn: bool) -
 
 /// Raise this when the same step starts giving a different shape, so that files
 /// saved by older versions are rebuilt instead of showing their old result.
-const RECIPE: u32 = 6;
+const RECIPE: u32 = 7;
 
 /// Changes whenever a step's own geometry would. Moving the result does not
 /// count, but moving something it was made from does.
@@ -509,11 +522,11 @@ fn fingerprint(
         serde_json::to_string(&(&o.color, &o.faces)).unwrap().hash(&mut h);
     }
     values.iter().for_each(|v| v.to_bits().hash(&mut h));
-    if matches!(step.op, Op::Feature { .. } | Op::Sign { .. } | Op::Track { .. }) {
+    if matches!(step.op, Op::Feature { .. } | Op::Sign { .. } | Op::Track { .. } | Op::Case { .. }) {
         let mut needs: Vec<StepId> = step.needs().into_iter().collect();
         needs.sort();
         // One sketch on its own can move without changing the solid.
-        let alone = inputs.is_empty() && needs.len() == 1 || matches!(step.op, Op::Sign { .. } | Op::Track { .. });
+        let alone = inputs.is_empty() && needs.len() == 1 || matches!(step.op, Op::Sign { .. } | Op::Track { .. } | Op::Case { .. });
         for n in needs {
             keys.get(&n).hash(&mut h);
             if let Some(d) = sketches.get(&n).filter(|_| !alone) {
@@ -564,7 +577,7 @@ fn make_sign(step: &Step, sign: &sign::Sign, sketches: &HashMap<StepId, Arc<Draw
     };
     let parts = bodies.into_iter().enumerate().map(paint).collect::<Result<_, _>>()?;
     let note = Some(layout.warnings.join(" ")).filter(|n| !n.is_empty());
-    Ok(Made { key: 0, parts, base: Placement::default(), spots, note, sign: Some(Arc::new(layout)), track: None })
+    Ok(Made { key: 0, parts, base: Placement::default(), spots, note, sign: Some(Arc::new(layout)), track: None, case: None })
 }
 
 /// The pieces of a mechanism, put together or laid out for printing.
@@ -604,7 +617,7 @@ fn make_mechanism(step: &Step, m: &crate::mechanism::Mechanism) -> Result<Made, 
     if more > 0 {
         note.push(format!("{more} more under Parts."));
     }
-    Ok(Made { key: 0, parts, base: Placement::default(), spots, note: Some(note.join(" ")).filter(|n| !n.is_empty()), sign: None, track: None })
+    Ok(Made { key: 0, parts, base: Placement::default(), spots, note: Some(note.join(" ")).filter(|n| !n.is_empty()), sign: None, track: None, case: None })
 }
 
 /// All areas of a sketch together, as plain outlines.
@@ -653,7 +666,7 @@ fn make_track(step: &Step, t: &crate::track::Track, sketches: &HashMap<StepId, A
         note.push(format!("{more} more in Track mode."));
     }
     let facts = TrackFacts { notes: built.notes, rows: built.rows };
-    Ok(Made { key: 0, parts, base: Placement::default(), spots, note: Some(note.join(" ")).filter(|n| !n.is_empty()), sign: None, track: Some(Arc::new(facts)) })
+    Ok(Made { key: 0, parts, base: Placement::default(), spots, note: Some(note.join(" ")).filter(|n| !n.is_empty()), sign: None, track: Some(Arc::new(facts)), case: None })
 }
 
 fn make_pair(step: &Step, pair: &crate::pairs::Pair) -> Result<Made, String> {
@@ -665,7 +678,7 @@ fn make_pair(step: &Step, pair: &crate::pairs::Pair) -> Result<Made, String> {
         Ok(Arc::new(if faces.is_empty() { part } else { part.painted(None, faces)? }))
     });
     let note = Some(made.notes.join(" ")).filter(|n| !n.is_empty());
-    Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: vec![], note, sign: None, track: None })
+    Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: vec![], note, sign: None, track: None, case: None })
 }
 
 fn make_object(step: &Step, object: &crate::object::Object, values: &[f64]) -> Result<Made, String> {
@@ -676,7 +689,31 @@ fn make_object(step: &Step, object: &crate::object::Object, values: &[f64]) -> R
         None => Ok(Arc::new(p)),
     });
     let note = Some(notes.join(" ")).filter(|n| !n.is_empty());
-    Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: vec![], note, sign: None, track: None })
+    Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: vec![], note, sign: None, track: None, case: None })
+}
+
+fn make_case(step: &Step, case: &crate::case::Case, values: &[f64], design: &Design, sketches: &HashMap<StepId, Arc<Drawing>>) -> Result<Made, String> {
+    let caps = match case.caps.and_then(|id| design.step(id)).filter(|s| s.alive()).map(|s| &s.op) {
+        Some(Op::Keys { keys }) => {
+            let values = keys.style.formulas().into_iter().map(|f| evaluate(f, &design.parameters)).collect::<Result<Vec<_>, _>>();
+            // Caps that cannot be made say so in their own step.
+            values.and_then(|v| crate::keyset::rims(keys, &v)).unwrap_or_default()
+        }
+        _ => vec![],
+    };
+    let outline = drawn(sketches, case.outline);
+    if case.outline.is_some() && outline.is_none() {
+        return Err("The sketch for the outside has no closed line.".into());
+    }
+    let made = crate::case::build(case, values, outline.as_ref(), &caps)?;
+    let empty = Arc::new(Part::sculpt(Arc::new(SculptMesh::new(Default::default()))));
+    let parts = made.parts.into_iter().enumerate().map(|(i, p)| match (p, step.outs.get(i)) {
+        (None, _) => Ok(empty.clone()),
+        (Some(p), Some(o)) if o.color.is_some() || !o.faces.is_empty() => p.copy().painted(o.color, &o.faces).map(Arc::new),
+        (Some(p), _) => Ok(p),
+    });
+    let note = Some(made.notes.join(" ")).filter(|n| !n.is_empty());
+    Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: made.spots, note, sign: None, track: None, case: Some(Arc::new(made.facts)) })
 }
 
 fn make_keys(step: &Step, keys: &crate::keyset::KeySet, values: &[f64]) -> Result<Made, String> {
@@ -688,7 +725,7 @@ fn make_keys(step: &Step, keys: &crate::keyset::KeySet, values: &[f64]) -> Resul
         _ => Ok(p),
     });
     let note = Some(made.notes.join(" ")).filter(|n| !n.is_empty());
-    Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: made.spots, note, sign: None, track: None })
+    Ok(Made { key: 0, parts: parts.collect::<Result<_, String>>()?, base: Placement::default(), spots: made.spots, note, sign: None, track: None, case: None })
 }
 
 fn copies(step: &Step, body: &Body, join: bool, layout: &Layout) -> Result2 {
@@ -750,7 +787,7 @@ fn make_new(step: &Step, inputs: &[Body], values: &[f64], sketches: &HashMap<Ste
             });
             Ok((parts.collect::<Result<_, _>>()?, note))
         }
-        Op::Sketch { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Object { .. } | Op::Keys { .. } => Err("This makes no body of its own.".into()),
+        Op::Sketch { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } => Err("This makes no body of its own.".into()),
         Op::Stretch { by, shift, .. } => Ok((vec![finish(inputs[0].part.stretched(*by, *shift)?, 0)?], None)),
         Op::Feature { form, join, .. } => {
             let plane = form.profiles().first().and_then(|p| sketches.get(&p.sketch)).map(|d| d.plane).unwrap_or_default();

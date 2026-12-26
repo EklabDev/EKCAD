@@ -1,6 +1,6 @@
 # EKCAD 1.1 and 1.2 plan
 
-Reviewed on 2026-12-25, with your decisions in it. Stages 8 and 9 are built, the rest is not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 10 are built, the rest is not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
 
 ## 1. What is in it
 
@@ -97,7 +97,19 @@ KeyV2 is GPL-3 and takes 14 seconds for one cap with your installed OpenSCAD (me
 | KB-11 | Gasket and top mounting | Should |
 | KB-12 | Split keyboards: left and right halves, mirrored, with tenting | Should |
 
-Checked with your boards (read only): the 30-key steno board and KisledG6 both contain a complete outline, and all 28 and 18 switches with their positions. The KiCad file is the better source, because **a Gerber file does not say what a switch is**. Your present steno case is 262 mm wide, wider than a 256 mm bed, so KB-9 matters from the start.
+Checked with your boards (read only): the 30-key steno board and KisledG6 both contain a complete outline, and all 28 and 18 switches with their positions. The KiCad file is the better source, because **a Gerber file does not say what a switch is**. Your present steno case is 262 mm wide, wider than a 256 mm bed.
+
+**Built in stage 10 on 2026-12-25.** What to know about it:
+
+- **Start.** Keyboard, then "Case for a board". The case stands on its own wedge at 6°. The flat view shows the board, and openings, posts and switches are clicked and dragged there.
+- **Your boards.** KisledG6, the 30-key steno board and the Scotto board each get a case without a warning, held by screws in the board, by a lip, by a top frame and by gaskets. The Gerber files of KisledG6 and the steno board give the same case size as their KiCad files.
+- **Gerber files** do not say what a part is. A controller is found by its two rows of pins, so the plate is open above it, but you put in the USB opening. Diodes near a post are not known either: KisledG6 gets M3 screws from its Gerber files and M2.5 from KiCad, where a diode is seen to be in the way of M3.
+- **Two halves in one file** each get their own case. Splitting works from left to right only: a case that is too deep for the printer stays whole, and the app says so.
+- **The steno case is 269 mm wide.** It fits on a 256 mm bed if it is turned by about 34°, and the app says so. Splitting it is a choice.
+- **Stabilizers.** The two 2U keys of KisledG6 have no stabilizer holes in the board. The plate gets cutouts for clip-in ones instead. If you use none, choose "None" under Plate.
+- **Not printed yet.** Four of the cases were sliced with Bambu Studio without supports and without a warning. No real board was put into one. Print the plate first and try a switch and the screw holes.
+- **Sizes that are not confirmed:** the Choc plate cutout (14.0 mm, makers disagree between 13.8 and 14.0), the room for clips in a plate thicker than the switch allows, the bumps of the snap-in tray, the gasket tabs and strips, and the room for the grip of a micro-USB cable.
+- **Fixed from stage 9.** Keycaps of the "own" profile had the wrong width if the distance between keys was not 19.05 mm.
 
 ## 5. Lithophane plugin
 

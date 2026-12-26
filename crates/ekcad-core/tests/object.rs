@@ -75,7 +75,8 @@ fn every_maker_describes_itself_well() {
 
 #[test]
 fn every_maker_makes_what_it_says() {
-    for m in MAKERS.iter() {
+    // A case needs a board. It has its own test.
+    for m in MAKERS.iter().filter(|m| m.key != "keyboardCase") {
         let start = Object::new(m.key).unwrap();
         let mut all = vec![start.clone()];
         all.extend(m.presets.iter().map(|p| {

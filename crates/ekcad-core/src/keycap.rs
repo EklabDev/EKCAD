@@ -201,6 +201,10 @@ impl Cap {
         units.iter().map(|[x, y, a, b]| DVec2::new(*x, *y) * self.pitch + DVec2::new(*a, *b) * gap).collect()
     }
 
+    pub(crate) fn rim(&self) -> Vec<DVec2> {
+        self.corners(self.form.base)
+    }
+
     /// The top plane.
     fn frame(&self) -> DAffine3 {
         DAffine3::from_translation(DVec3::new(0.0, self.form.skew, self.form.height)) * DAffine3::from_rotation_x(self.form.tilt.to_radians())

@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
+mod casing;
 mod features;
 mod finishing;
 mod keying;
@@ -32,6 +33,8 @@ mod planes;
 mod signing;
 mod sketching;
 mod tracking;
+pub use casing::{CaseEdit, CaseState, Thing};
+use casing::Casing;
 pub use features::Make;
 pub use looking::{Facing, Menu};
 pub use keying::{KeyEdit, KeyRowState, KeyState};
@@ -184,6 +187,8 @@ pub enum Command {
     Track { action: TrackEdit, gesture: u64 },
     /// The same for the set of keycaps that is open.
     Keys { action: KeyEdit, gesture: u64 },
+    /// The same for the keyboard case that is open.
+    Case { action: CaseEdit, gesture: u64 },
     SetSketch { step: StepId, name: Option<String>, hidden: Option<bool> },
     SetParameter { old: Option<String>, name: String, formula: String },
     RemoveParameter { name: String },
@@ -406,6 +411,7 @@ pub struct State {
     pub mechanism: Option<MechState>,
     pub track: Option<TrackState>,
     pub keys: Option<KeyState>,
+    pub case: Option<CaseState>,
     /// Where the mechanism is while it runs.
     #[serde(skip)]
     pub bench: Bench,
@@ -564,6 +570,7 @@ pub struct Engine {
     moving: Option<Moving>,
     tracking: Option<Tracking>,
     keying: Option<Keying>,
+    casing: Option<Casing>,
     /// The user's own presets, by the key of the maker.
     presets: HashMap<String, Vec<String>>,
     /// The user's own track systems and pieces.
@@ -681,6 +688,7 @@ impl Engine {
             moving: None,
             tracking: None,
             keying: None,
+            casing: None,
             presets: HashMap::new(),
             track_files: Default::default(),
             mover,
@@ -775,6 +783,7 @@ impl Engine {
                 self.moving.iter_mut().for_each(|s| s.follow = true);
                 self.tracking.iter_mut().for_each(|s| s.follow = true);
                 self.keying.iter_mut().for_each(|s| s.follow = true);
+                self.casing.iter_mut().for_each(|s| s.follow = true);
                 if self.moving.is_some() { self.fit_mechanism() } else { self.fit() }
             }
             C::Turn { yaw, pitch } => self.turn_to(yaw, pitch),
@@ -874,12 +883,14 @@ impl Engine {
             C::Mechanism { action, .. } if self.moving.is_none() && !matches!(action, MechEdit::Open { .. }) => {}
             C::Track { action, .. } if self.tracking.is_none() && !matches!(action, TrackEdit::Open { .. }) => {}
             C::Keys { action, .. } if self.keying.is_none() && !matches!(action, KeyEdit::Open { .. }) => {}
+            C::Case { action, .. } if self.casing.is_none() && !matches!(action, CaseEdit::Open { .. } | CaseEdit::Import { .. } | CaseEdit::Around { .. }) => {}
             C::Sign { action, gesture } => {
                 self.leave_sculpt();
                 self.finish_open();
                 self.close_mechanism();
                 self.close_track();
                 self.close_keys();
+                self.close_case();
                 self.sign_with(action, gesture);
             }
             C::Mechanism { action, gesture } => {
@@ -888,6 +899,7 @@ impl Engine {
                 self.close_sign();
                 self.close_track();
                 self.close_keys();
+                self.close_case();
                 self.mech_with(action, gesture);
             }
             C::Track { action, gesture } => {
@@ -896,6 +908,7 @@ impl Engine {
                 self.close_sign();
                 self.close_mechanism();
                 self.close_keys();
+                self.close_case();
                 self.track_with(action, gesture);
             }
             C::Keys { action, gesture } => {
@@ -904,7 +917,17 @@ impl Engine {
                 self.close_sign();
                 self.close_mechanism();
                 self.close_track();
+                self.close_case();
                 self.key_with(action, gesture);
+            }
+            C::Case { action, gesture } => {
+                self.leave_sculpt();
+                self.finish_open();
+                self.close_sign();
+                self.close_mechanism();
+                self.close_track();
+                self.close_keys();
+                self.case_with(action, gesture);
             }
             C::Make { action } => {
                 self.leave_sculpt();
@@ -912,6 +935,7 @@ impl Engine {
                 self.close_mechanism();
                 self.close_track();
                 self.close_keys();
+                self.close_case();
                 self.make(action);
             }
             C::SetParameter { old, name, formula } => self.set_parameters(|d| d.set_parameter(old.as_deref(), &name, &formula)),
@@ -924,6 +948,7 @@ impl Engine {
                 self.close_mechanism();
                 self.close_track();
                 self.close_keys();
+                self.close_case();
                 self.edit(other);
             }
         }
@@ -965,7 +990,11 @@ impl Engine {
                 let ids = self.movable();
                 if !ids.is_empty() {
                     let spots = self.plane_spots();
+                    // A case goes when all the pieces it really has are gone.
+                    let left = |id: StepId| self.shown.bodies.iter().any(|b| b.id.0 == id && !ids.contains(&b.id));
+                    let empty: Vec<StepId> = self.design.steps.iter().filter(|s| matches!(s.op, Op::Case { .. }) && ids.iter().any(|i| i.0 == s.id) && !left(s.id)).map(|s| s.id).collect();
                     self.change(|d, s| {
+                        empty.iter().for_each(|id| d.remove_step(*id));
                         d.note_planes(|id| spots.get(&id).copied());
                         ids.iter().for_each(|&id| d.remove_body(id));
                         s.clear();
@@ -978,15 +1007,17 @@ impl Engine {
                     return;
                 }
                 let by = Placement::at(self.plane.rot * DVec3::new(10.0, 10.0, 0.0));
+                let all = self.with_empty(&ids);
                 self.change(|d, s| {
                     // A copy of a group's member leaves the group.
-                    let outer: Vec<_> = ids.iter().map(|&id| outer(d, id)).collect();
-                    *s = d.duplicate(&ids);
-                    for (id, outer) in s.iter().zip(outer) {
+                    let outer: Vec<_> = all.iter().map(|&id| outer(d, id)).collect();
+                    let new = d.duplicate(&all);
+                    for (id, outer) in new.iter().zip(outer) {
                         if let Some(o) = d.out_mut(*id) {
                             o.place = by.then(&outer).then(&o.place);
                         }
                     }
+                    *s = all.iter().zip(new).filter(|(old, _)| ids.contains(old)).map(|(_, new)| new).collect();
                 });
             }
             C::Combine { kind } => {
@@ -1156,6 +1187,7 @@ impl Engine {
                 Some(Op::Mechanism { .. }) => self.open_mechanism(Some(step)),
                 Some(Op::Track { .. }) => self.open_track(Some(step)),
                 Some(Op::Keys { .. }) => self.open_keys(Some(step)),
+                Some(Op::Case { .. }) => self.open_case(step),
                 Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. }) => {
                     self.open_step(step)
                 }
@@ -1217,11 +1249,45 @@ impl Engine {
         if was == serde_json::to_string(&self.design).unwrap_or_default() {
             return;
         }
+        self.bring_slots(&before.design);
         self.revs += 1;
         self.rev = self.revs;
         self.state.warning = None;
         self.push_undo(Entry::Design(Box::new(before)));
         self.changed();
+    }
+
+    /// What is copied when bodies are: also the places of a case that are empty
+    /// now, or the copy would take them for pieces that were deleted.
+    fn with_empty(&self, ids: &[BodyId]) -> Vec<BodyId> {
+        let steps = self.design.steps.iter().filter(|s| ids.iter().any(|b| b.0 == s.id));
+        let slots = steps.flat_map(|s| (0..s.outs.len()).map(move |i| (matches!(s.op, Op::Case { .. }) && !s.outs[i].removed, BodyId(s.id, i as u8))));
+        slots.filter(|(case, b)| ids.contains(b) || *case && self.shown.body(*b).is_none()).map(|s| s.1).collect()
+    }
+
+    /// Pieces a case does not have now go along with the ones it has, so that
+    /// they fit when a setting makes them.
+    fn bring_slots(&mut self, before: &Design) {
+        for s in self.design.steps.iter_mut().filter(|s| matches!(s.op, Op::Case { .. })) {
+            let id = s.id;
+            let old = before.step(id);
+            // A copy has no bodies yet, but what was copied is selected.
+            let real = |i: usize| {
+                let b = BodyId(id, i as u8);
+                if old.is_some() { self.shown.body(b).is_some() } else { self.selection.contains(&b) }
+            };
+            let Some(first) = (0..s.outs.len()).find(|&i| real(i) && !s.outs[i].removed) else { continue };
+            let (place, was) = (s.outs[first].place, old.and_then(|o| o.outs.get(first)).map(|o| o.place));
+            if was == Some(place) {
+                continue;
+            }
+            // One that was moved by itself keeps its place.
+            for (i, o) in s.outs.iter_mut().enumerate().filter(|(i, _)| !real(*i)) {
+                if was.is_none() || old.and_then(|s| s.outs.get(i)).map(|o| o.place) == was {
+                    o.place = place;
+                }
+            }
+        }
     }
 
     /// Named numbers can change while a sketch or a feature is open.
@@ -1250,6 +1316,10 @@ impl Engine {
         self.check_sign();
         self.check_mechanism();
         self.check_track();
+        // The case that was open went with undo.
+        if self.case_step().is_none() && let Some(c) = self.casing.take() {
+            self.camera = c.camera;
+        }
         self.job(Job::Evaluate { rev: self.rev, design: self.design.clone() });
         // Movements show at once, without waiting for the rebuild.
         if !self.holding {
@@ -1290,6 +1360,7 @@ impl Engine {
         }
         self.finish_stroke();
         self.pending = None;
+        self.casing.iter_mut().for_each(|c| (c.next, c.put) = (vec![], None));
         let top = if forward { self.redo.last() } else { self.undo.last() };
         match top {
             None => return,
@@ -1336,6 +1407,7 @@ impl Engine {
         self.moving = None;
         self.tracking = None;
         self.keying = None;
+        self.casing = None;
         self.begin_next = None;
         self.drag = None;
         self.pending = None;
@@ -1459,8 +1531,9 @@ impl Engine {
         let Some(b) = self.selected_box(&self.plane) else { return };
         // Store it standing on the origin, so it lands neatly wherever it is dropped.
         let home = Placement::at(DVec3::new(-b[0][1], -b[1][1], -b[2][0])).then(&self.plane.inverse());
-        let mut part = self.design.extract(&self.selection);
-        for id in &self.selection {
+        let all = self.with_empty(&self.selection);
+        let mut part = self.design.extract(&all);
+        for id in &all {
             let place = home.then(&outer(&self.design, *id));
             if let Some(o) = part.out_mut(*id) {
                 o.place = place.then(&o.place);
@@ -1478,6 +1551,9 @@ impl Engine {
                 }
                 self.shown = result;
                 self.shown_rev = rev;
+                // A part from the library comes with the empty places of its case.
+                let empty = |b: &BodyId| self.shown.body(*b).is_none() && matches!(self.design.step(b.0).map(|s| &s.op), Some(Op::Case { .. }));
+                self.selection.retain(|b| !empty(b));
                 if std::mem::take(&mut self.holding) && self.drag.is_none() {
                     self.pending = None;
                 }
@@ -1492,6 +1568,7 @@ impl Engine {
                 self.mark_sign();
                 self.track_made();
                 self.keys_made();
+                self.case_made();
             }
             Done::Stopped { rev } => {
                 if rev == self.rev && self.shown_rev != rev {
@@ -2036,6 +2113,9 @@ impl Engine {
         if let Some(step) = self.tracking.as_ref().and_then(|t| t.step) {
             return i.id.0 == step;
         }
+        if let Some(mine) = self.in_case(i.id.0) {
+            return mine;
+        }
         if let Some(step) = self.keys_step() {
             return i.id.0 == step;
         }
@@ -2079,6 +2159,8 @@ impl Engine {
                     self.press_track(at, shift)
                 } else if self.keying.is_some() {
                     self.press_keys(at, shift)
+                } else if self.casing.is_some() {
+                    Some(Drag::Orbit { click: false })
                 } else if self.shaping() {
                     self.press_feature(at)
                 } else {
@@ -2326,7 +2408,7 @@ impl Engine {
         if self.tracking.is_some() {
             return self.hover_track(at);
         }
-        if self.keying.is_some() {
+        if self.keying.is_some() || self.casing.is_some() {
             return;
         }
         if self.open.is_some() {
@@ -2531,6 +2613,7 @@ impl Engine {
         self.moving.iter_mut().for_each(|s| s.follow = false);
         self.tracking.iter_mut().for_each(|s| s.follow = false);
         self.keying.iter_mut().for_each(|s| s.follow = false);
+        self.casing.iter_mut().for_each(|s| s.follow = false);
     }
 
     fn fit(&mut self) {
@@ -2570,6 +2653,7 @@ impl Engine {
             mechanism: self.mech_state(),
             track: self.track_state(),
             keys: self.key_state(),
+            case: self.case_state(),
             bench: self.bench.clone(),
             feature: self.feature_state(),
             sketches: self.sketch_rows(),
@@ -2606,6 +2690,10 @@ impl Engine {
             return None;
         }
         let part = self.shown.body(id).map(|b| &b.part);
+        // A case has a place for every piece it could have.
+        if part.is_none() && matches!(step.op, Op::Case { .. }) {
+            return None;
+        }
         Some(Row {
             id: (id.0, id.1),
             name: body_name(&self.design, id),
@@ -2655,6 +2743,7 @@ impl Engine {
                 Op::Track { .. } => "Track".into(),
                 Op::Object { object } => object.name().into(),
                 Op::Keys { keys } => keys.name.clone(),
+                Op::Case { case } => case.name.clone(),
                 Op::Pair { pair } => match pair.kind {
                     PairKind::Bevel => "Bevel gears",
                     PairKind::Worm => "Worm and wheel",
@@ -2667,7 +2756,11 @@ impl Engine {
             // A step that is still being filled in is unfinished, not broken.
             problem: self.shown.problems.get(&s.id).filter(|_| !self.unfinished(s.id)).cloned(),
             note: self.shown.notes.get(&s.id).cloned(),
-            bodies: (0..s.outs.len()).filter(|&k| !s.outs[k].removed).map(|k| (s.id, k as u8)).collect(),
+            bodies: match s.op {
+                // It has a place for every piece it could have.
+                Op::Case { .. } => self.shown.bodies.iter().filter(|b| b.id.0 == s.id).map(|b| (s.id, b.id.1)).collect(),
+                _ => (0..s.outs.len()).filter(|&k| !s.outs[k].removed).map(|k| (s.id, k as u8)).collect(),
+            },
         });
         rows.collect()
     }
@@ -2908,6 +3001,7 @@ impl Engine {
             && self.moving.is_none()
             && self.tracking.is_none()
             && self.keying.is_none()
+            && self.casing.is_none()
             && self.open.is_none()
             && self.state.mode == Mode::Select
             && self.pending.is_none()

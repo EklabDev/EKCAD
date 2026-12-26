@@ -501,7 +501,8 @@ pub fn switches(board: &str) -> Result<Vec<Switch>, String> {
     Ok(out)
 }
 
-fn switch(text: &str) -> Option<Switch> {
+/// The switch a footprint stands for, by its name.
+pub(crate) fn switch(text: &str) -> Option<Switch> {
     let quoted = |after: &str| -> Option<&str> {
         let rest = text.split_once(after)?.1.trim_start();
         Some(if let Some(r) = rest.strip_prefix('"') { r.split('"').next()? } else { rest.split([' ', ')', '\n']).next()? })
@@ -523,7 +524,7 @@ fn switch(text: &str) -> Option<Switch> {
         (c == '(' && deep == 2 && text[i..].starts_with("(at ")).then(|| &text[i + 4..])
     })?;
     let at: Vec<f64> = at.split(')').next()?.split_whitespace().filter_map(|n| n.parse().ok()).collect();
-    let (x, y, mut turn) = (*at.first()?, *at.get(1)?, at.get(2).copied().unwrap_or(0.0));
+    let (x, y, turn) = (*at.first()?, *at.get(1)?, at.get(2).copied().unwrap_or(0.0));
     let units = words.windows(2).find_map(|w| {
         // "2.00u" was split at its point.
         let u = w[1].strip_suffix('u')?;
@@ -534,16 +535,25 @@ fn switch(text: &str) -> Option<Switch> {
     if words.contains(&"90deg") || words.contains(&"vertical") {
         size = size.perp().abs();
     }
-    // A cap looks the same after half a turn, and legends are read from the front.
-    turn = (turn + 90.0).rem_euclid(180.0) - 90.0;
-    if (turn.abs() - 90.0).abs() < 1.0 {
-        (size, turn) = (DVec2::new(size.y, size.x), 0.0);
+    if name.contains("isoenter") || name.contains("iso_enter") {
+        size = DVec2::new(1.25, 2.0);
     }
+    let (turn, size) = upright(turn, size);
     Some(Switch { name: reference, at: DVec2::new(x, -y), turn, size })
 }
 
+/// A cap looks the same after half a turn, and legends are read from the front.
+pub(crate) fn upright(turn: f64, size: DVec2) -> (f64, DVec2) {
+    let turn = (turn + 90.0).rem_euclid(180.0) - 90.0;
+    if (turn.abs() - 90.0).abs() < 1.0 { (0.0, DVec2::new(size.y, size.x)) } else { (turn, size) }
+}
+
 pub fn from_board(board: &str) -> Result<Vec<Key>, String> {
-    let found = switches(board)?;
+    // The names of footprints are enough if the rest of the board is damaged.
+    crate::board::from_kicad(board).and_then(|b| b.keys()).or_else(|_| keys_of(switches(board)?))
+}
+
+pub(crate) fn keys_of(found: Vec<Switch>) -> Result<Vec<Key>, String> {
     if found.is_empty() {
         return Err("No switches were found on this board. Their footprints need a name with MX, Choc, Alps or Cherry in it.".into());
     }

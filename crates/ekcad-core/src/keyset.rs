@@ -306,6 +306,11 @@ pub fn cap(g: &Given, key: &Key, notes: &mut Vec<String>) -> Result<Cap, String>
         }
     }
     let pitch = DVec2::new(n("pitchX"), n("pitchY"));
+    if own_form {
+        // Sizes are for the usual distance between keys, and these are not.
+        let by = DVec2::splat(crate::keycap::PITCH) - pitch;
+        (f.base, f.top) = (f.base + by, f.top + by);
+    }
     let size = match key.outline {
         Outline::IsoEnter => DVec2::new(1.25, 2.0),
         Outline::Stepped => DVec2::new(1.75, key.size.y),
@@ -465,6 +470,18 @@ pub struct Built {
     pub parts: Vec<Arc<Part>>,
     pub spots: Vec<Placement>,
     pub notes: Vec<String>,
+}
+
+/// Where the rims of all caps are, seen from above.
+pub fn rims(set: &KeySet, values: &[f64]) -> Result<Vec<crate::case::Cap>, String> {
+    let g = set.style.given(values, None)?;
+    let pitch = DVec2::new(g.number("pitchX"), g.number("pitchY"));
+    let one = |k: &Key| {
+        let c = cap(&g, k, &mut vec![])?;
+        let (at, way) = (k.at * pitch, DVec2::from_angle(k.turn.to_radians()));
+        Ok(crate::case::Cap { at, shape: vec![c.rim().into_iter().map(|p| at + way.rotate(p)).collect()], rim: c.stem.up })
+    };
+    set.keys.iter().map(one).collect()
 }
 
 pub fn build(set: &KeySet, values: &[f64]) -> Result<Built, String> {

@@ -160,7 +160,8 @@ impl Engine {
             }
             part
         };
-        let (whole, part) = (place(self.design.extract(&ids)), place(self.design.extract_part(&ids)));
+        let all = self.with_empty(&ids);
+        let (whole, part) = (place(self.design.extract(&all)), place(self.design.extract_part(&all)));
         self.clip = Some(Clip { whole, part, ids, family: self.family, pasted: 0 });
         true
     }

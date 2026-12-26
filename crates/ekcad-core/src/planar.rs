@@ -62,11 +62,11 @@ pub fn triangles(loops: &Loops) -> Vec<[u32; 3]> {
     let plain: Vec<Vec<[f64; 2]>> = loops.iter().map(|l| l.iter().map(|p| p.to_array()).collect()).collect();
     let mut out = triangulate_polygons(&plain, 1e-9).unwrap_or_default();
     let all: Vec<DVec2> = loops.iter().flatten().copied().collect();
-    for t in &mut out {
-        let [a, b, c] = t.map(|i| all[i as usize]);
-        if (b - a).perp_dot(c - a) < 0.0 {
-            t.swap(1, 2);
-        }
+    // All or none are turned. Points in one row give triangles without an area,
+    // and one of them turned alone would not fit its neighbours any more.
+    let twice: f64 = out.iter().map(|t| t.map(|i| all[i as usize])).map(|[a, b, c]| (b - a).perp_dot(c - a)).sum();
+    if twice < 0.0 {
+        out.iter_mut().for_each(|t| t.swap(1, 2));
     }
     out
 }
