@@ -19,6 +19,8 @@ pub mod font;
 pub mod formula;
 pub mod geom;
 pub mod gerber;
+pub mod head;
+pub mod heads;
 pub mod import;
 pub mod keycap;
 pub mod keyset;

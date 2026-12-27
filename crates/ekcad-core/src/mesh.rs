@@ -56,6 +56,26 @@ impl TriMesh {
 
     /// Joins vertices at the same position. Also returns each triangle's colour,
     /// because joined vertices can no longer hold two colours.
+    /// What is at the side where x is positive, and what is at the other. Nothing may go across.
+    pub fn sides(&self) -> [TriMesh; 2] {
+        [true, false].map(|right| {
+            let mut new = self.clone();
+            new.tris.retain(|t| (t.iter().map(|i| self.positions[*i as usize].x).sum::<f32>() > 0.0) == right);
+            let mut at = vec![u32::MAX; self.positions.len()];
+            let mut used = vec![];
+            for i in new.tris.iter_mut().flatten() {
+                if at[*i as usize] == u32::MAX {
+                    at[*i as usize] = used.len() as u32;
+                    used.push(*i as usize);
+                }
+                *i = at[*i as usize];
+            }
+            let mut left = TriMesh::new(used.iter().map(|i| self.positions[*i]).collect(), new.tris, [0; 4]);
+            left.colors = used.iter().map(|i| self.colors[*i]).collect();
+            left
+        })
+    }
+
     pub fn weld(&self) -> (Vec<Vec3>, Vec<[u32; 3]>, Vec<Rgba>) {
         let mut ids = std::collections::HashMap::with_capacity(self.positions.len());
         let mut positions = Vec::new();
@@ -302,6 +322,23 @@ impl SculptMesh {
             tris: self.tris.clone(),
             mask: if self.has_mask() { self.mask.clone() } else { vec![] },
         }
+    }
+
+    /// Differs when the shape, paint or protection does. The order of the points
+    /// does not count, because it changes when a file is opened.
+    pub fn fingerprint(&self) -> u64 {
+        // The mixing step of splitmix64.
+        let mix = |v: u64| {
+            let v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let points = (0..self.positions.len()).into_par_iter().map(|i| {
+            let [x, y, z] = self.positions[i].to_array().map(|v| v.to_bits() as u64);
+            let look = u32::from_le_bytes(self.colors[i]) as u64 | (self.mask[i] as u64) << 32;
+            mix(mix(mix(x | y << 32) ^ z) ^ look)
+        });
+        points.reduce(|| 0, u64::wrapping_add).wrapping_add(self.tris.len() as u64)
     }
 
     pub fn has_mask(&self) -> bool {

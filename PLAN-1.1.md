@@ -1,6 +1,6 @@
 # EKCAD 1.1 and 1.2 plan
 
-Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, which is all of version 1.1. Heads, version 1.2, are not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, which is all of version 1.1. Heads, version 1.2, are begun. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
 
 ## 1. What is in it
 
@@ -197,26 +197,31 @@ It fits well: the app already runs on a list of commands, and the official Rust 
 
 | ID | Requirement | Priority |
 |---|---|---|
-| HD-1 | Two families: anime character and furry | Must |
-| HD-2 | Your measurements first: head circumference, width, depth, chin to crown, eye distance, glasses. The inside is made to fit them, with padding | Must |
-| HD-3 | Face settings: face width, cheeks, chin, forehead, nose, eye shape, size, tilt, height and spacing, mouth shape and position, ears | Must |
+| HD-1 | Three styles: anime, doll (like a ball-jointed doll, with a fuller nose, lids and lips) and furry | Must |
+| HD-2 | Your measurements first: head circumference, width, depth, chin to crown, eye distance, glasses. The inside is made to fit them, with padding. The padding is not the same everywhere: the measurements set the least, and forehead and mouth get as much more as the shape has (decided 2026-12-26) | Must |
+| HD-3 | Face settings: face width, cheeks, chin, forehead, how far mouth and chin stand out seen from the side, nose, eye shape, size, tilt, height and spacing, mouth shape and position, ears | Must |
 | HD-4 | A shelf of ready parts to pick by picture: face shapes, eyes, mouths, ears | Must |
-| HD-5 | Coverage: full first, then 3/4 and half face | Must |
+| HD-5 | Coverage: full first, then 3/4 and half face. A half face is worn with an elastic band through slots at the sides | Must |
 | HD-6 | Opening: a hinge between front and back first, then a lift-off back. Closed by magnets, latches or screws on the seam | Must |
 | HD-7 | Reference picture, front and side, lying over the model. Drag marks for eyes, mouth and chin, and the settings follow | Must |
-| HD-8 | Eye openings with a rim for mesh, separate iris parts, and a view from inside showing what you can see | Must |
+| HD-8 | The eyes of the head are open. The eye pieces are models of their own, put in from inside after printing and held by small magnets. They are flat, so they print with the colors on the bed. Small holes to look through lie only in the dark part of the eye. How well one sees through them does not limit the shape (decided 2026-12-26) | Must |
+| HD-16 | The ears belong to the front half, and the seam passes behind them | Must |
+| HD-18 | Shape and proportions come first. The only limit on them is that the head of the wearer fits | Must |
+| HD-17 | The side view counts as much as the front: a hollow at the eyes, a nose that stands clear of the face, and a jaw line that rises from chin to ear. It is traced from pictures of real masks and kept to within 1 mm | Must |
 | HD-9 | Openings for air, and a warning if they are too small or if the head cannot be taken off quickly | Must |
 | HD-10 | Even wall, cut into parts for your bed, with pegs and numbers | Must |
-| HD-11 | Furry: muzzle length, width and angle, nose, teeth, ears, cheek shape, thicker muzzle wall | Must |
+| HD-11 | Furry: an upper muzzle and a shorter jaw with an open mouth between them. Muzzle length, width and angle, nose, teeth, ears, cheek shape, thicker muzzle wall. The base is a cat: whisker pads with holes for whiskers, a split lip, slit pupils, and ears as pieces of their own on pins | Must |
 | HD-13 | **Sculpt only the outside.** The inside, the seam, the hinge, the closing and the eye rims are fixed, and no brush can move them. A brush also stops where the wall would become too thin. Sculpting stays when a setting changes | Must |
 | HD-14 | Suggest settings from the picture, through a connected AI app. You see the suggestion over the picture before it is used | Must |
 | HD-15 | Wig line and attachment points for hair | Must |
+
+**State on 2026-12-26 (pre-release 1.2.0-rc-1).** Built: three styles, your measurements, the face settings, the shelf, the full face, the hinge with magnets and pegs, open eyes with flat eye pieces, the side view, ears on the front half, and an opening for a neck of 38 cm. Not built yet: 3/4 and half face (HD-5), the lift-off back, latches and screws (HD-6), reference pictures with marks (HD-7), openings for air and their warning (HD-9), cutting for the bed (HD-10), sculpting only the outside (HD-13), settings from a picture (HD-14), and the wig line (HD-15). No head has been printed or worn yet.
 
 **About choosing settings from a picture.** I do not expect a reliable automatic result, because one drawing does not show depth and face finders are made for real faces. HD-7 is the dependable way: you place about ten marks and the face follows. HD-14 uses the AI connection from stage 13: the AI looks at the picture, proposes settings, and compares its result with the picture. So it needs an AI app that can see pictures, and its quality depends on that app. HD-7 works without one.
 
 **The fixed inside.** A head is two surfaces: the inside, made from your measurements, and the outside, which you shape. Sculpt works on the outside only. The wall between them is checked after every stroke, so padding, hinge and fit stay as they were set.
 
-**Base models.** Many head bases sold online forbid changes, so none are used. The bases are made for EKCAD. My first ones will be plain. How good they look depends on your corrections, or on a base you own.
+**Base models.** Many head bases online forbid changes or business use, so none are used. The ones you sent are only looked at. The bases are made for EKCAD. My first ones will be plain. How good they look depends on your corrections, or on a base you own.
 
 ## 9. Risks
 
@@ -246,7 +251,7 @@ Editing boards or switch wiring, making keycap molds, hair and wigs as models, a
 | P4 | Pinned at first | Keyboard and Mechanism |
 | P5 | Color lithophane | Bambu PLA Basic cyan, magenta, yellow and white |
 | P6 | First AI app | Claude |
-| P7 | First head | Anime, full face, with hinge |
+| P7 | First head | Anime, full face, with hinge. Doll and furry were added on 2026-12-26 |
 | P8 | License | Free for personal use. Business use needs written approval from Edward Wong or EKLAB. See [LICENSE.md](LICENSE.md) |
 | P9 | Removed | Print position for caps, lamp cylinder and filament change count for lithophanes, SCAD colors, AI setup button, AI without a window, moving jaw |
 

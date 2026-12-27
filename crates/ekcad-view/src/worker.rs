@@ -392,6 +392,7 @@ pub fn body_name(design: &Design, id: BodyId) -> String {
         Op::Track { track } => track.slots.get(id.1 as usize).copied().flatten().map_or("Track".into(), |s| track.slot_name(s)),
         Op::Object { object } => object.piece_name(id.1 as usize, &design.parameters).into(),
         Op::Keys { keys } => keys.body_name(id.1),
+        Op::Head { .. } => ekcad_core::heads::piece_name(id.1 as usize),
         Op::Case { .. } => ekcad_core::case::piece_name(id.1 as usize),
         Op::Pair { pair } => pair.name(id.1 as usize).into(),
         Op::Sculpt { input, .. } => format!("{} sculpt", body_name(design, *input)),

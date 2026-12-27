@@ -2,10 +2,11 @@ import type { ReactNode } from "react";
 import { BenchView, type MechTool } from "./BenchView";
 import { BoardView, CasePanel, casePicked, CaseTools, current, nudgeThing, picked, thing, tool } from "./Case";
 import type { Column } from "./Columns";
-import { casing, type CaseState, type Catalog, gestureFor, keys, light, mech, newGesture, type OwnTrack, rail, scad as script, send, sign as edit, type State, type TrackKind } from "./engine";
+import { casing, type CaseState, type Catalog, gestureFor, head, keys, light, mech, newGesture, type OwnTrack, rail, scad as script, send, sign as edit, type State, type TrackKind } from "./engine";
 import { importInto } from "./files";
 import { FlatView } from "./FlatView";
 import { keyPicked, KeysView, KeyTools, nudge, SetPanel } from "./Keyboard";
+import { HeadPanel, HeadTools } from "./Head";
 import type { Item } from "./Menu";
 import { LightPanel, LightTools, LightView } from "./Litho";
 import { MechPanel, mechPicked, MechTools } from "./Mechanism";
@@ -38,6 +39,8 @@ export type Plugin = {
   beside?: (c: Ctx) => ReactNode;
   /** That it is on the right of the 3D view, and not on the left. */
   after?: boolean;
+  /** That nothing can be picked in it, so there is only one column. */
+  single?: boolean;
   /** What stands in the place of the selection while there is none. */
   hint?: string | ((state: State) => string);
   /** Over the 3D view. */
@@ -425,7 +428,24 @@ const scad: Plugin = {
   keys: (key) => key === "escape" && script({ do: "close" }),
 };
 
-export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign, lithophane, scad];
+// ---- Heads ----
+
+const heads: Plugin = {
+  key: "heads",
+  name: "Heads",
+  about: "Heads to wear, made to fit your measurements: anime, doll and furry",
+  steps: ["head"],
+  single: true,
+  isOpen: (s) => s.head !== null,
+  open: (step) => (step === null ? head({ do: "open", step }) : send({ type: "editStep", step })),
+  close: () => head({ do: "close" }),
+  tools: ({ state, catalog }) => <HeadTools state={state} h={state.head!} catalog={catalog} />,
+  columns: ({ state, catalog }) => [{ key: "whole", title: "Head", panel: <HeadPanel state={state} h={state.head!} catalog={catalog} /> }],
+  menu: () => ({ items: [{ label: "Done", run: () => head({ do: "close" }) }] }),
+  keys: (key) => key === "escape" && head({ do: "close" }),
+};
+
+export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign, lithophane, scad, heads];
 
 export const openPlugin = (state: State) => PLUGINS.find((p) => p.isOpen(state));
 

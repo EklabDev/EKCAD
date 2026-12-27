@@ -546,6 +546,10 @@ impl Engine {
                 match op {
                     Op::Keys { keys } => out += &keys_text(keys),
                     Op::Case { .. } => out += &self.case_text(step),
+                    Op::Head { .. } => {
+                        let rows = self.shown.heads.get(&step).map(|f| f.rows.clone()).unwrap_or_default();
+                        rows.iter().for_each(|(name, value)| _ = writeln!(out, "{name}: {value}"));
+                    }
                     _ => {}
                 }
             }
@@ -606,7 +610,7 @@ impl Engine {
         };
         let Some(kind) = kind.map(plain) else {
             let mut out = String::from("Objects for add_object. Call this again with a key to see its settings.\n");
-            MAKERS.iter().filter(|m| !m.place.is_empty()).for_each(|m| _ = writeln!(out, "  {} \"{}\": {}", m.key, m.name, m.about));
+            MAKERS.iter().filter(|m| !m.place.is_empty() || m.key == ekcad_core::heads::MAKER).for_each(|m| _ = writeln!(out, "  {} \"{}\": {}", m.key, m.name, m.about));
             out += "\nWith tools of their own: keycaps (keycaps), keyboardCase (keyboard_case).\n\nShapes for add_shapes, with their sizes:\n";
             Kind::ALL.iter().for_each(|k| _ = writeln!(out, "  {}", shape_line(*k)));
             return Ok(out);
@@ -750,7 +754,7 @@ impl Engine {
 
     /// Turns the view so that new bodies can be seen, if they are outside it.
     fn show_new(&mut self, ids: &[BodyId]) {
-        let quiet = self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() && self.keying.is_none() && self.casing.is_none() && self.lighting.is_none() && self.scripting.is_none();
+        let quiet = self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() && self.keying.is_none() && self.casing.is_none() && self.heading.is_none() && self.lighting.is_none() && self.scripting.is_none();
         if !quiet || self.turning.is_some() {
             return;
         }
@@ -882,12 +886,19 @@ impl Engine {
     fn make_object(&mut self, w: t::AddObject) -> Made<Next> {
         let wanted = plain(&w.kind);
         let maker = MAKERS.iter().find(|m| plain(m.key) == wanted || plain(m.name) == wanted).ok_or("There is no such object. list_objects has them.")?;
-        if maker.place.is_empty() {
+        let is_head = maker.key == ekcad_core::heads::MAKER;
+        if maker.place.is_empty() && !is_head {
             return Err(format!("Use the tool {} for this.", if maker.key == "keycaps" { "keycaps" } else { "keyboard_case" }));
         }
         let color = self.paint;
-        let ids = self.with(&[], |e| e.add_object(maker.key, Placement::default(), color));
-        let step = ids.first().ok_or("This could not be added.")?.0;
+        let step = if is_head {
+            let mut made = 0;
+            self.with(&[], |e| made = e.new_head());
+            made
+        } else {
+            let ids = self.with(&[], |e| e.add_object(maker.key, Placement::default(), color));
+            ids.first().ok_or("This could not be added.")?.0
+        };
         self.set_all(step, w.preset.as_deref(), &w.settings)?;
         Ok(rebuilt(move |e| {
             let ids = e.all_of(step);

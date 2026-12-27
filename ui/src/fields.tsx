@@ -144,6 +144,7 @@ export function Dialog(p: { title: string; wide?: boolean; children: ReactNode; 
 }
 
 const ICONS: Record<string, string> = {
+  head: "M12 3c-5 0-8 4-8 8 0 5 4 10 8 10s8-5 8-10c0-4-3-8-8-8M8.500 11v2M15.500 11v2M10 17h4",
   thread: "M8 3h8v18H8zM6.500 7.500l11-3M6.500 11.500l11-3M6.500 15.500l11-3M6.500 19.500l11-3",
   screwHole: "M3 5h4l3 4v11M21 5h-4l-3 4v11M10 20h4M7 5h10",
   path: "M3 19C6 8 14 18 20 5M2 14h4v4H2zM10 10h4v4h-4zM18 3h4v4h-4z",

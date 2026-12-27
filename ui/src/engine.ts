@@ -250,6 +250,25 @@ export type CaseEdit =
   | { do: "outline"; sketch: number | null }
   | { do: "caps"; step: number | null }
   | { do: "showCaps"; on: boolean };
+/** The head that is open. */
+export type HeadState = {
+  step: number;
+  name: string;
+  style: ObjectState;
+  facts: { rows: [name: string, value: string][] };
+  /** What of the shelf it has now. */
+  picked: [group: string, name: string][];
+  removed: boolean;
+};
+export type HeadEdit =
+  | { do: "open"; step: number | null }
+  | { do: "close" | "restore" }
+  | { do: "style"; action: ObjectEdit }
+  | { do: "pick"; group: string; name: string }
+  | { do: "look"; yaw: number }
+  | { do: "rename"; name: string };
+/** A shape for a head, to pick by its picture. */
+export type Ready = { group: string; name: string; values: Record<string, Value> };
 export type PairState = { step: number; pair: Pair; facts: [string, string][] };
 
 /** Artwork (0 for the plate), one of its shapes, and a part of what is left of that. */
@@ -578,6 +597,7 @@ export type Command =
   | { type: "track"; action: TrackEdit; gesture: number }
   | { type: "keys"; action: KeyEdit; gesture: number }
   | { type: "case"; action: CaseEdit; gesture: number }
+  | { type: "head"; action: HeadEdit; gesture: number }
   | { type: "light"; action: LightEdit; gesture: number }
   | { type: "scad"; action: ScadEdit; gesture: number }
   | { type: "ai"; action: AiEdit }
@@ -808,6 +828,7 @@ export type State = {
   track: TrackState | null;
   keys: KeyState | null;
   case: CaseState | null;
+  head: HeadState | null;
   light: LightState | null;
   scad: ScadState | null;
   /** OpenSCAD is at work. */
@@ -817,7 +838,7 @@ export type State = {
   sketches: { id: number; name: string; hidden: boolean }[];
   parameters: [name: string, formula: string, value: string][];
 };
-export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[]; objects: [key: string, name: string, about: string, place: string][]; keyboards: [sizes: [string, string][], languages: [string, string][]] };
+export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[]; objects: [key: string, name: string, about: string, place: string][]; keyboards: [sizes: [string, string][], languages: [string, string][]]; shelf: Ready[] };
 /** A color that is not in the printer is only offered where it is used already. */
 export type Color = [name: string, css: string, loaded?: boolean];
 
@@ -834,6 +855,8 @@ export const rail = (action: TrackEdit, gesture = 0) => send({ type: "track", ac
 /** The same for the set of keycaps that is open. */
 export const keys = (action: KeyEdit, gesture = 0) => send({ type: "keys", action, gesture });
 export const casing = (action: CaseEdit, gesture = 0) => send({ type: "case", action, gesture });
+/** The same for the head that is open. */
+export const head = (action: HeadEdit, gesture = 0) => send({ type: "head", action, gesture });
 /** The same for the lithophane or card that is open. */
 export const light = (action: LightEdit, gesture = 0) => send({ type: "light", action, gesture });
 /** The same for the SCAD file that is open. */

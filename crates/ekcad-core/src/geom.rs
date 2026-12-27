@@ -324,6 +324,44 @@ impl Part {
         Ok(Self { geom: Geom::Mesh(mesh), vertices, tris, tri_face: vec![], faces: vec![], edges: vec![], bounds, marks: vec![] })
     }
 
+    /// A mesh whose rounded surfaces look smooth. Only corners sharper than this look crisp.
+    pub fn smooth(mesh: TriMesh) -> Result<Self, String> {
+        let mut part = Self::mesh(mesh, None)?;
+        const SAME: f32 = 0.82;
+        let Geom::Mesh(mesh) = &part.geom else { return Ok(part) };
+        let mut ids = std::collections::HashMap::with_capacity(mesh.positions.len());
+        let id: Vec<u32> = mesh.positions.iter().map(|p| {
+            let next = ids.len() as u32;
+            *ids.entry((*p + 0.0).to_array().map(f32::to_bits)).or_insert(next)
+        }).collect();
+        let mut fans = vec![vec![]; ids.len()];
+        let faces: Vec<Vec3> = mesh.tris.iter().map(|t| {
+            let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+            (b - a).cross(c - a)
+        }).collect();
+        for (i, t) in mesh.tris.iter().enumerate() {
+            t.iter().for_each(|v| fans[id[*v as usize] as usize].push(i as u32));
+        }
+        for (i, t) in mesh.tris.iter().enumerate() {
+            let own = faces[i].normalize_or_zero();
+            for (k, v) in t.iter().enumerate() {
+                let near = fans[id[*v as usize] as usize].iter().map(|f| faces[*f as usize]);
+                part.vertices[i * 3 + k].normal = near.filter(|n| n.normalize_or_zero().dot(own) > SAME).sum::<Vec3>().normalize_or(own);
+            }
+        }
+        Ok(part)
+    }
+
+    /// The same mesh in another color, with the light on it as before.
+    pub fn recolored(&self, color: u8) -> Self {
+        let mut new = self.copy();
+        if let Geom::Mesh(m) = &mut new.geom {
+            m.colors.fill(color::rgba(color));
+            new.vertices.iter_mut().for_each(|v| v.color = color::rgba(color));
+        }
+        new
+    }
+
     pub fn sculpt(mesh: Arc<SculptMesh>) -> Self {
         let bounds = mesh.bounds();
         Self { geom: Geom::Sculpt(mesh), vertices: vec![], tris: vec![], tri_face: vec![], faces: vec![], edges: vec![], bounds, marks: vec![] }

@@ -583,7 +583,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         )}
       </div>
 
-      <Columns list={columns} fixed={!!plugin?.beside} reserve={plugin ? (plugin.beside ? undefined : `${plugin.key} picked`) : sculpting || sketch ? undefined : "picked"} />
+      <Columns list={columns} fixed={!!plugin?.beside} reserve={plugin ? (plugin.beside || plugin.single ? undefined : `${plugin.key} picked`) : sculpting || sketch ? undefined : "picked"} />
 
       <Timeline state={state} busy={!!sketch || !!feature || !!plugin} onMenu={stepMenu} />
 

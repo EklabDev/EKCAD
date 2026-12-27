@@ -10,7 +10,8 @@ A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQU
 - **Lithophane:** pictures that show when light comes through them, in white or in color, flat, curved, double curved or wavy, with a frame, a foot or a stand, a preview lit from behind, and a card to measure your filaments (new in 1.1)
 - **SCAD:** shapes from OpenSCAD files, with a settings panel, the code beside the view, and a new result when a file changes. Needs a current [OpenSCAD](https://openscad.org/downloads.html#snapshots) on the Mac (new in 1.1)
 - **AI:** AI apps on this Mac, such as Claude, can work in the open design over MCP. Off until you switch it on (new in 1.1)
-- **Keyboard, Lithophane, Mechanism, SCAD, Sign, Track:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
+- **Heads:** heads to wear in anime, doll or furry style, made to your measurements, with separate eye pieces and a hinge (first version, in the 1.2.0 pre-release)
+- **Heads, Keyboard, Lithophane, Mechanism, SCAD, Sign, Track:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
 
 It imports STL, 3MF, OBJ, STEP, SVG, DXF and pictures, and boards from KiCad and Gerber files for the Keyboard plugin, and exports STL, 3MF, GLB and STEP.
 
@@ -29,7 +30,7 @@ cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 ## Release
 
 1. Set the new version in `src-tauri/tauri.conf.json` and the four `Cargo.toml` files of the crates, and commit.
-2. Tag it and push the tag: `git tag 1.1 && git push origin 1.1`.
+2. Tag it and push the tag: `git tag 1.1 && git push origin 1.1`. A version with a dash, such as `1.2.0-rc-1`, becomes a pre-release.
 
 [GitHub Actions](.github/workflows/release.yml) then tests and builds the app and puts a DMG on the tag's release page. It stops if the tag and the version differ. The app is not notarized, so macOS blocks the first start until you click "Open Anyway" in System Settings > Privacy & Security.
 

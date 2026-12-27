@@ -76,6 +76,13 @@ select.wide { margin-top: 10px; }
 .tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -0.02em; }
 svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
 .tile span { font-size: 11px; }
+.tile.face svg { width: 44px; height: 36px; }
+.tile.face .filled { fill: currentColor; stroke: none; }
+.tile.face .heavy { stroke-width: 2.6; }
+.gears.facts tr { display: flex; justify-content: space-between; gap: 8px; }
+.gears.facts td:first-child { max-width: none; white-space: normal; }
+.library .toolgrid + .toolgrid { margin-top: 6px; }
+.library .toolgrid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .tile svg { width: 30px; height: 30px; color: var(--accent); }
 
 .objects h2 { display: flex; justify-content: space-between; align-items: center; min-height: 24px; margin-bottom: 6px; }
@@ -133,6 +140,7 @@ section > .slider ~ .swatches { margin-top: 14px; }
 .swatches button[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .stack { display: grid; gap: 6px; }
+.stack.names button { min-width: 0; overflow-wrap: anywhere; }
 .toolgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .tool { display: flex; align-items: center; gap: 5px; padding: 4px 5px; text-align: left; font-size: 12px; min-width: 0; }
 .tool svg { flex: none; width: 17px; height: 17px; color: var(--accent); }

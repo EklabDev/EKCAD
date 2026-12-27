@@ -45,6 +45,16 @@ impl Engine {
         self.go_to(to);
     }
 
+    /// Fits the view after something was rebuilt. A turn that is on its way still gets
+    /// to the side that was asked for.
+    pub(super) fn fit_again(&mut self) {
+        let Some(t) = self.turning.take() else { return self.fit() };
+        let now = std::mem::replace(&mut self.camera, t.to);
+        self.fit();
+        let to = std::mem::replace(&mut self.camera, now);
+        self.go_to(to);
+    }
+
     pub(super) fn go_to(&mut self, to: Camera) {
         self.turning = Some(Turning { from: self.camera, to, start: Instant::now(), last: self.camera });
     }
@@ -91,7 +101,7 @@ impl Engine {
             self.menu_track(at);
         } else if self.keying.is_some() {
             self.menu_keys(at);
-        } else if self.casing.is_some() || self.lighting.is_some() || self.scripting.is_some() {
+        } else if self.casing.is_some() || self.heading.is_some() || self.lighting.is_some() || self.scripting.is_some() {
         } else if !self.shaping() {
             match self.pick(at) {
                 Some((id, ..)) if self.selection.contains(&id) => {}

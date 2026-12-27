@@ -208,21 +208,35 @@ fn sculpting_is_part_of_the_design() {
         app.point(Phase::Leave, Vec2::ZERO, false);
         app.shot(name)
     };
-    // The first frame of a heavy mesh can differ in a few edge pixels.
-    picture(&app, "8-clean");
-    let clean = picture(&app, "8-clean");
+    // While the Mac is busy, a frame of a heavy mesh can differ in a few single pixels. The
+    // next one is right again, but a wrong shape would stay wrong in all of them.
+    let still = |app: &App, name: &str| {
+        let mut last = picture(app, name);
+        for _ in 0..10 {
+            let next = picture(app, name);
+            if next == last {
+                break;
+            }
+            last = next;
+        }
+        last
+    };
+    let same = |app: &App, name: &str, wanted: &[u8]| (0..10).any(|_| picture(app, name) == wanted);
+    let clean = still(&app, "8-clean");
     let brush = |tool: &str| Command::Brush { tool: tool.into(), radius: 5.0, strength: 0.8, color: 1 };
     app.send(brush("draw"));
     app.drag(at(-20.0, 0.0, 20.0), at(-5.0, 5.0, 20.0));
     app.send(brush("paint"));
     app.drag(at(10.0, 0.0, 20.0), at(20.0, 5.0, 20.0));
-    let sculpted = picture(&app, "9-sculpted");
+    let sculpted = still(&app, "9-sculpted");
+    assert!(sculpted != clean);
     app.act(Command::Undo);
     app.act(Command::Undo);
-    assert!(picture(&app, "10-undone") == clean);
+    assert!(same(&app, "10-undone", &clean));
+    assert!(!same(&app, "10-undone", &sculpted), "another shape is never taken for the same");
     app.act(Command::Redo);
     app.act(Command::Redo);
-    assert!(picture(&app, "10-redone") == sculpted);
+    assert!(same(&app, "10-redone", &sculpted));
 
     let s = app.act(Command::LeaveSculpt);
     assert!(!s.sculpting && s.steps.len() == 2);
@@ -247,6 +261,37 @@ fn sculpting_is_part_of_the_design() {
     app.until("remeshed", |s| s.sculpting && s.busy.is_none() && s.triangles < 60_000);
     app.act(Command::SpeedTest);
     app.until("speed test", |s| s.notice.as_deref().is_some_and(|n| n.contains("frames per second")));
+}
+
+/// Two sculpts of the same body must never be mistaken for each other.
+#[test]
+fn sculpting_again_after_undo_shows_the_new_sculpt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path());
+    let a = app.add(Kind::Box, Some(at(0.0, 0.0, 0.0)), 0);
+    app.set(a, "width", 60.0);
+    app.set(a, "depth", 40.0);
+    let session = |app: &mut App, inward: bool| {
+        app.send(Command::Sculpt { triangles: 100_000 });
+        app.until("sculpting", |s| s.sculpting && s.busy.is_none());
+        app.send(Command::Brush { tool: "draw".into(), radius: 6.0, strength: 1.0, color: 1 });
+        // Up on top, or out at the side.
+        if inward {
+            app.drag(at(15.0, -20.0, 10.0), at(20.0, -20.0, 12.0));
+        } else {
+            app.drag(at(-20.0, 0.0, 20.0), at(-5.0, 5.0, 20.0));
+        }
+        app.act(Command::LeaveSculpt)
+    };
+    let s = session(&mut app, false);
+    let up = size(&s);
+    assert!(up[2] > 20.8, "{up:?}");
+    let s = app.act(Command::Undo);
+    assert!(size(&s)[2] < 20.1);
+    app.select(&[BodyId(s.steps[1].id, 0)]);
+    let s = session(&mut app, true);
+    let side = size(&s);
+    assert!(side[2] < 20.4 && side[1] > 40.4, "first {up:?}, then {side:?}");
 }
 
 #[test]
@@ -365,6 +410,13 @@ fn commands_match_what_the_interface_sends() {
         r##"{"type":"light","gesture":0,"action":{"do":"measured","spool":3,"half":0.05}}"##,
         r##"{"type":"light","gesture":0,"action":{"do":"measured","spool":3,"half":null}}"##,
         r##"{"type":"filaments","filaments":[{"name":"a","color":[1,2,3],"loaded":true,"light":0.7}]}"##,
+        r##"{"type":"head","gesture":0,"action":{"do":"open","step":null}}"##,
+        r##"{"type":"head","gesture":0,"action":{"do":"close"}}"##,
+        r##"{"type":"head","gesture":0,"action":{"do":"style","action":{"do":"set","key":"cheeks","value":"104"}}}"##,
+        r##"{"type":"head","gesture":0,"action":{"do":"pick","group":"Eyes","name":"Large"}}"##,
+        r##"{"type":"head","gesture":0,"action":{"do":"rename","name":"a"}}"##,
+        r##"{"type":"head","gesture":0,"action":{"do":"restore"}}"##,
+        r##"{"type":"head","gesture":0,"action":{"do":"look","yaw":-1.57}}"##,
         r##"{"type":"case","gesture":0,"action":{"do":"open","step":1}}"##,
         r##"{"type":"case","gesture":0,"action":{"do":"close"}}"##,
         r##"{"type":"case","gesture":0,"action":{"do":"import","path":"/a","new":true}}"##,

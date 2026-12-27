@@ -12,11 +12,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
+use crate::heads::{Facts, Head};
 use std::path::Path;
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -24,6 +25,9 @@ struct Header {
     version: u32,
     design: Design,
     results: Vec<SavedResult>,
+    /// The settings of the last good heads. They are made again if the present ones have a problem.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    heads: Vec<(StepId, Head, Vec<f64>)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,7 +76,7 @@ pub fn write_whole(path: &Path, write: impl FnOnce(&mut BufWriter<File>) -> std:
 
 pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Result<(), String> {
     // Laid out copies and signs are quick to make again.
-    let saved = |m: &&Made| m.sign.is_none() && m.case.is_none() && m.spots.is_empty() && m.parts.iter().all(|p| !matches!(p.geom, Geom::Sculpt(_)));
+    let saved = |m: &&Made| m.sign.is_none() && m.case.is_none() && m.head.is_none() && m.spots.is_empty() && m.parts.iter().all(|p| !matches!(p.geom, Geom::Sculpt(_)));
     let results: Vec<(StepId, &Made)> =
         design.steps.iter().filter_map(|s| Some((s.id, last.get(&s.id).filter(saved)?))).collect();
     let header = Header {
@@ -89,6 +93,7 @@ pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Resul
                 parts: m.parts.iter().map(|p| if p.is_solid() { Kind::Solid } else { Kind::Mesh }).collect(),
             })
             .collect(),
+        heads: design.steps.iter().filter_map(|s| last.get(&s.id)?.head.as_ref()?.from.clone().map(|(h, v)| (s.id, h, v))).collect(),
     };
     write_whole(path, |out| {
         let mut zip = zip::ZipWriter::new(out);
@@ -193,8 +198,12 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
             })
             .collect();
         if let Some(parts) = parts {
-            last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None, track: None, case: None });
+            last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None, track: None, case: None, head: None });
         }
+    }
+    for (step, head, values) in header.heads {
+        let facts = Facts { rows: vec![], from: Some((head, values)) };
+        last.insert(step, Made { key: 0, parts: vec![], base: Placement::default(), spots: vec![], note: None, sign: None, track: None, case: None, head: Some(Arc::new(facts)) });
     }
     Ok((design, last))
 }

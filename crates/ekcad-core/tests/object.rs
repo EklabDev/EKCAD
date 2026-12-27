@@ -84,8 +84,8 @@ fn every_setting_has_a_key_of_its_own() {
 
 #[test]
 fn every_maker_makes_what_it_says() {
-    // A case needs a board, and a lithophane a picture. They have their own tests.
-    for m in MAKERS.iter().filter(|m| !["keyboardCase", "lithophane"].contains(&m.key)) {
+    // A case needs a board, a lithophane a picture, and a head is a step of its own. They have their own tests.
+    for m in MAKERS.iter().filter(|m| !["keyboardCase", "lithophane", "head"].contains(&m.key)) {
         let start = Object::new(m.key).unwrap();
         let mut all = vec![start.clone()];
         all.extend(m.presets.iter().map(|p| {

@@ -26,6 +26,7 @@ mod casing;
 mod doing;
 mod features;
 mod finishing;
+mod heading;
 mod helping;
 mod keying;
 mod lighting;
@@ -39,6 +40,8 @@ mod sketching;
 mod tracking;
 pub use casing::{CaseEdit, CaseState, Thing};
 use casing::Casing;
+pub use heading::{HeadEdit, HeadState};
+use heading::Heading;
 pub use features::Make;
 pub use looking::{Facing, Menu};
 pub use keying::{KeyEdit, KeyRowState, KeyState};
@@ -201,6 +204,8 @@ pub enum Command {
     Keys { action: KeyEdit, gesture: u64 },
     /// The same for the keyboard case that is open.
     Case { action: CaseEdit, gesture: u64 },
+    /// The same for the head that is open.
+    Head { action: HeadEdit, gesture: u64 },
     /// Lithophanes and the card for their filaments.
     Light { action: LightEdit, gesture: u64 },
     /// SCAD files, which OpenSCAD runs.
@@ -300,6 +305,8 @@ pub struct Catalog {
     objects: Vec<[&'static str; 4]>,
     /// Sizes and languages of ready-made keyboards.
     keyboards: [Vec<(&'static str, &'static str)>; 2],
+    /// Shapes for heads.
+    shelf: Vec<ekcad_core::heads::Ready>,
 }
 
 pub fn catalog() -> Catalog {
@@ -309,6 +316,7 @@ pub fn catalog() -> Catalog {
         colors: PALETTE.iter().map(|(n, c)| (*n, format!("rgb({} {} {})", c[0], c[1], c[2]))).collect(),
         objects: ekcad_core::object::MAKERS.iter().filter(|m| !m.place.is_empty()).map(|m| [m.key, m.name, m.about, m.place]).collect(),
         keyboards: [ekcad_core::layouts::SIZES.into(), ekcad_core::layouts::LANGUAGES.into()],
+        shelf: ekcad_core::heads::SHELF.clone(),
     }
 }
 
@@ -435,6 +443,7 @@ pub struct State {
     pub track: Option<TrackState>,
     pub keys: Option<KeyState>,
     pub case: Option<CaseState>,
+    pub head: Option<HeadState>,
     pub light: Option<LightState>,
     /// What the lithophane looks like, which the interface asks for separately.
     #[serde(skip)]
@@ -615,6 +624,7 @@ pub struct Engine {
     tracking: Option<Tracking>,
     keying: Option<Keying>,
     casing: Option<Casing>,
+    heading: Option<Heading>,
     lighting: Option<Lighting>,
     scripting: Option<Scripting>,
     scripts: Scripts,
@@ -747,6 +757,7 @@ impl Engine {
             tracking: None,
             keying: None,
             casing: None,
+            heading: None,
             lighting: None,
             scripting: None,
             scripts,
@@ -853,6 +864,7 @@ impl Engine {
                 self.tracking.iter_mut().for_each(|s| s.follow = true);
                 self.keying.iter_mut().for_each(|s| s.follow = true);
                 self.casing.iter_mut().for_each(|s| s.follow = true);
+                self.heading.iter_mut().for_each(|s| s.follow = true);
                 self.lighting.iter_mut().for_each(|s| s.follow = true);
                 self.scripting.iter_mut().for_each(|s| s.follow = true);
                 if self.moving.is_some() { self.fit_mechanism() } else { self.fit() }
@@ -962,6 +974,7 @@ impl Engine {
             C::Track { action, .. } if self.tracking.is_none() && !matches!(action, TrackEdit::Open { .. }) => {}
             C::Keys { action, .. } if self.keying.is_none() && !matches!(action, KeyEdit::Open { .. }) => {}
             C::Case { action, .. } if self.casing.is_none() && !matches!(action, CaseEdit::Open { .. } | CaseEdit::Import { .. } | CaseEdit::Around { .. }) => {}
+            C::Head { action, .. } if self.heading.is_none() && !matches!(action, HeadEdit::Open { .. }) => {}
             C::Sign { action, gesture } => {
                 self.leave_sculpt();
                 self.finish_open();
@@ -969,6 +982,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_head();
                 self.close_light();
                 self.close_scad();
                 self.sign_with(action, gesture);
@@ -980,6 +994,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_head();
                 self.close_light();
                 self.close_scad();
                 self.mech_with(action, gesture);
@@ -991,6 +1006,7 @@ impl Engine {
                 self.close_mechanism();
                 self.close_keys();
                 self.close_case();
+                self.close_head();
                 self.close_light();
                 self.close_scad();
                 self.track_with(action, gesture);
@@ -1002,6 +1018,7 @@ impl Engine {
                 self.close_mechanism();
                 self.close_track();
                 self.close_case();
+                self.close_head();
                 self.close_light();
                 self.close_scad();
                 self.key_with(action, gesture);
@@ -1013,9 +1030,22 @@ impl Engine {
                 self.close_mechanism();
                 self.close_track();
                 self.close_keys();
+                self.close_head();
                 self.close_light();
                 self.close_scad();
                 self.case_with(action, gesture);
+            }
+            C::Head { action, gesture } => {
+                self.leave_sculpt();
+                self.finish_open();
+                self.close_sign();
+                self.close_mechanism();
+                self.close_track();
+                self.close_keys();
+                self.close_case();
+                self.close_light();
+                self.close_scad();
+                self.head_with(action, gesture);
             }
             C::Light { action, .. } if self.lighting.is_none() && !matches!(action, LightEdit::Open { .. } | LightEdit::Card { .. }) => {}
             C::Light { action, gesture } => {
@@ -1026,6 +1056,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_head();
                 self.close_scad();
                 self.light_with(action, gesture);
             }
@@ -1038,6 +1069,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_head();
                 self.close_light();
                 self.scad_with(action, gesture);
             }
@@ -1051,6 +1083,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_head();
                 self.close_light();
                 self.close_scad();
                 self.make(action);
@@ -1066,6 +1099,7 @@ impl Engine {
                 self.close_track();
                 self.close_keys();
                 self.close_case();
+                self.close_head();
                 self.close_light();
                 self.close_scad();
                 self.edit(other);
@@ -1307,6 +1341,7 @@ impl Engine {
                 Some(Op::Track { .. }) => self.open_track(Some(step)),
                 Some(Op::Keys { .. }) => self.open_keys(Some(step)),
                 Some(Op::Case { .. }) => self.open_case(step),
+                Some(Op::Head { .. }) => self.open_head(Some(step)),
                 Some(Op::Scad { .. }) => self.open_scad(Some(step)),
                 Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. }) => {
                     self.open_step(step)
@@ -1441,6 +1476,9 @@ impl Engine {
         if self.case_step().is_none() && let Some(c) = self.casing.take() {
             self.camera = c.camera;
         }
+        if self.head_step().is_none() && let Some(h) = self.heading.take() {
+            self.camera = h.camera;
+        }
         self.unlit = true;
         self.job(Job::Evaluate { rev: self.rev, design: self.design.clone() });
         // Movements show at once, without waiting for the rebuild.
@@ -1545,6 +1583,7 @@ impl Engine {
         self.tracking = None;
         self.keying = None;
         self.casing = None;
+        self.heading = None;
         self.lighting = None;
         self.scripting = None;
         self.scripts.forget();
@@ -1710,6 +1749,7 @@ impl Engine {
                 self.track_made();
                 self.keys_made();
                 self.case_made();
+                self.head_made();
                 self.light_made();
                 self.scad_made();
             }
@@ -2269,7 +2309,7 @@ impl Engine {
         if let Some(mine) = self.in_case(i.id.0) {
             return mine;
         }
-        if let Some(step) = self.keys_step().or(self.light_step()).or(self.scad_step()) {
+        if let Some(step) = self.keys_step().or(self.head_step()).or(self.light_step()).or(self.scad_step()) {
             return i.id.0 == step;
         }
         // An open mechanism draws its parts itself.
@@ -2312,7 +2352,7 @@ impl Engine {
                     self.press_track(at, shift)
                 } else if self.keying.is_some() {
                     self.press_keys(at, shift)
-                } else if self.casing.is_some() || self.lighting.is_some() || self.scripting.is_some() {
+                } else if self.casing.is_some() || self.heading.is_some() || self.lighting.is_some() || self.scripting.is_some() {
                     Some(Drag::Orbit { click: false })
                 } else if self.shaping() {
                     self.press_feature(at)
@@ -2561,7 +2601,7 @@ impl Engine {
         if self.tracking.is_some() {
             return self.hover_track(at);
         }
-        if self.keying.is_some() || self.casing.is_some() || self.lighting.is_some() || self.scripting.is_some() {
+        if self.keying.is_some() || self.casing.is_some() || self.heading.is_some() || self.lighting.is_some() || self.scripting.is_some() {
             return;
         }
         if self.open.is_some() {
@@ -2767,6 +2807,7 @@ impl Engine {
         self.tracking.iter_mut().for_each(|s| s.follow = false);
         self.keying.iter_mut().for_each(|s| s.follow = false);
         self.casing.iter_mut().for_each(|s| s.follow = false);
+        self.heading.iter_mut().for_each(|s| s.follow = false);
         self.lighting.iter_mut().for_each(|s| s.follow = false);
         self.scripting.iter_mut().for_each(|s| s.follow = false);
     }
@@ -2813,6 +2854,7 @@ impl Engine {
             track: self.track_state(),
             keys: self.key_state(),
             case: self.case_state(),
+            head: self.head_state(),
             light: self.light_state(),
             lit: self.lit(),
             scad: self.scad_state(),
@@ -2856,7 +2898,7 @@ impl Engine {
             return None;
         }
         let part = self.shown.body(id).map(|b| &b.part);
-        let built = matches!(step.op, Op::Case { .. }) || self.shown.bodies.iter().any(|b| b.id.0 == step.id);
+        let built = matches!(step.op, Op::Case { .. } | Op::Head { .. }) || self.shown.bodies.iter().any(|b| b.id.0 == step.id);
         if part.is_none() && has_places(&step.op) && built {
             return None;
         }
@@ -2910,6 +2952,7 @@ impl Engine {
                 Op::Object { object } => object.name().into(),
                 Op::Keys { keys } => keys.name.clone(),
                 Op::Case { case } => case.name.clone(),
+                Op::Head { head } => head.name.clone(),
                 Op::Pair { pair } => match pair.kind {
                     PairKind::Bevel => "Bevel gears",
                     PairKind::Worm => "Worm and wheel",
@@ -3180,6 +3223,7 @@ impl Engine {
             && self.tracking.is_none()
             && self.keying.is_none()
             && self.casing.is_none()
+            && self.heading.is_none()
             && self.lighting.is_none()
             && self.scripting.is_none()
             && self.open.is_none()
@@ -3261,7 +3305,7 @@ impl Engine {
 /// These have a place for every piece they could have. A picture may do without
 /// one of its colors.
 fn has_places(op: &Op) -> bool {
-    matches!(op, Op::Case { .. }) || matches!(op, Op::Object { object } if object.is_lit())
+    matches!(op, Op::Case { .. } | Op::Head { .. }) || matches!(op, Op::Object { object } if object.is_lit())
 }
 
 fn tone(c: Rgba) -> Vec4 {
