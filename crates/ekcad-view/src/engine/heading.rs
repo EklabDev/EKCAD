@@ -4,12 +4,15 @@
 use super::objects::ObjectEdit;
 use super::*;
 use super::liking::{LikeState, Liking};
-use ekcad_core::heads::{Facts, Head, SHELF, has};
+use ekcad_core::heads::{Facts, Head, PARTS, SHELF, has, piece_kind};
+use ekcad_core::object::{Kind as Sort, Value};
 
 pub(super) struct Heading {
     step: StepId,
     pub camera: Camera,
     pub follow: bool,
+    /// The part of the face whose settings are shown.
+    part: &'static str,
     pub liking: Liking,
 }
 
@@ -22,6 +25,10 @@ pub enum HeadEdit {
     Style { action: ObjectEdit },
     /// Something from the shelf.
     Pick { group: String, name: String },
+    /// Shows the settings of one part of the face, and looks at it.
+    Focus { part: String },
+    /// All numbers of one part as they are at first. Its colors stay.
+    Reset { part: String },
     Rename { name: String },
     /// Looks at the head from this side, wherever it faces itself.
     Look { yaw: f32 },
@@ -50,6 +57,7 @@ pub struct HeadState {
     pub facts: Arc<Facts>,
     /// Which of the shelf it has now, as the group and the name.
     pub picked: Vec<(&'static str, &'static str)>,
+    pub part: &'static str,
     pub removed: bool,
     /// The pieces with a skin to sculpt, and whether that was done.
     pub skins: Vec<(u8, String, bool)>,
@@ -89,7 +97,7 @@ impl Engine {
         self.state.mode = Mode::Select;
         self.cut = None;
         self.selection.clear();
-        self.heading = Some(Heading { step, camera, follow: true, liking: Liking::default() });
+        self.heading = Some(Heading { step, camera, follow: true, part: PARTS[0], liking: Liking::default() });
         self.fit();
     }
 
@@ -119,11 +127,32 @@ impl Engine {
         match action {
             E::Open { .. } => {}
             E::Close => self.close_head(),
-            E::Style { action } => self.set_object(step, action, gesture),
+            E::Style { action } => {
+                let shown = |e: &Self| e.head().and_then(|h| h.1.style.values.get("show").cloned());
+                let before = shown(self);
+                self.set_object(step, action, gesture);
+                // The pieces go elsewhere, so the view follows them.
+                if shown(self) != before {
+                    self.heading.iter_mut().for_each(|h| h.follow = true);
+                }
+            }
             E::Pick { group, name } => {
                 let Some(ready) = SHELF.iter().find(|r| r.group == group && r.name == name) else { return };
                 let Some(mut style) = self.head().map(|h| h.1.style.clone()) else { return };
                 style.apply(&ready.values);
+                self.put_object(step, style, None, None, 0);
+            }
+            E::Focus { part } => {
+                if let Some(part) = PARTS.iter().find(|p| **p == part) {
+                    self.focus(part, true);
+                }
+            }
+            E::Reset { part } => {
+                let Some(mut style) = self.head().map(|h| h.1.style.clone()) else { return };
+                let all = style.maker().map_or(&[][..], |m| &m.settings);
+                for s in all.iter().filter(|s| s.group == part && matches!(s.kind, Sort::Number { .. } | Sort::Switch)) {
+                    s.start.iter().for_each(|v| _ = style.set(&s.key, v.clone()));
+                }
                 self.put_object(step, style, None, None, 0);
             }
             E::Rename { name } => {
@@ -176,13 +205,125 @@ impl Engine {
 
     /// Turns the view to a side of the head, wherever it faces itself.
     pub(super) fn look_at_head(&mut self, yaw: f64) {
-        let Some(step) = self.head_step() else { return };
-        let Some(front) = self.items.iter().find(|i| i.id.0 == step && i.id.1 < 16) else { return };
-        let way = front.place.rot * DVec3::new(yaw.cos(), yaw.sin(), 0.0);
+        if let Some((yaw, pitch)) = self.head_angles(yaw) {
+            self.turn_to(yaw, pitch);
+        }
+    }
+    fn head_angles(&self, yaw: f64) -> Option<(f32, f32)> {
+        let way = self.head_place()?.rot * DVec3::new(yaw.cos(), yaw.sin(), 0.0);
         // From right above, any way around is as good.
         let around = if way.truncate().length() < 1e-6 { yaw } else { way.y.atan2(way.x) };
-        self.turn_to(around as f32, way.z.clamp(-1.0, 1.0).asin() as f32);
+        Some((around as f32, way.z.clamp(-1.0, 1.0).asin() as f32))
     }
+
+    // ---- One part of the face ----
+
+    /// The pieces of the head that stand together, with their slots.
+    fn head_pieces(&self) -> Vec<(u8, &Item)> {
+        let Some(step) = self.head_step() else { return vec![] };
+        self.items.iter().filter(|i| self.of_head(step, i.id)).filter_map(|i| {
+            let slot = if i.id.0 == step { i.id.1 } else if let Some(Op::Sculpt { input, .. }) = self.design.step(i.id.0).map(|s| &s.op) { input.1 } else { return None };
+            Some((slot, i))
+        }).collect()
+    }
+    /// Where the front of the head is, as it is shown.
+    pub(super) fn head_place(&self) -> Option<Placement> {
+        self.head_pieces().iter().filter(|p| p.0 < 16).min_by_key(|p| p.0).map(|p| p.1.place)
+    }
+    /// Where a part of the face is, as the head itself counts, and from where one sees it best.
+    /// None for the whole face.
+    fn part_box(&self, part: &str) -> Option<(Aabb, f64)> {
+        use std::f64::consts::PI;
+        let (_, head) = self.head()?;
+        let is = |key: &str, v: &str| head.style.values.get(key) == Some(&v.into());
+        let all = self.head_pieces();
+        let of = |kinds: &[&str]| all.iter().filter(|(s, _)| kinds.contains(&piece_kind(*s as usize))).map(|(_, i)| i.part.bounds).reduce(Aabb::union);
+        let grown = |b: Aabb, by: f32| Aabb { min: b.min - by, max: b.max + by };
+        let furry = is("style", "furry");
+        let k = self.shown.heads.get(&self.head_step()?).map_or(1.0, |f| f.larger.max(1.0)) as f32;
+        let front = -PI / 2.0;
+        let found: (Aabb, f64) = match part {
+            "Brows" => (of(&["Brows"])?, front),
+            "Eyes" | "Iris" | "Lashes" => (of(&["Eye", "Lashes"])?, front),
+            "Nose" if furry => (of(&["Nose"])?, front),
+            "Mouth" if furry => {
+                let n = of(&["Nose"])?;
+                (Aabb { min: Vec3::new(-44.0 * k, n.min.y, n.min.z - 38.0 * k), max: Vec3::new(44.0 * k, n.max.y + 30.0 * k, n.min.z) }, front)
+            }
+            "Mouth" => (of(&["Mouth"])?, front),
+            "Nose" => {
+                let (eyes, mouth) = (of(&["Eye"])?, of(&["Mouth"])?);
+                let low = mouth.max.z + 2.0;
+                (Aabb { min: Vec3::new(-15.0 * k, of(&["Front"])?.min.y, low), max: Vec3::new(15.0 * k, mouth.max.y, eyes.center().z.max(low + 5.0)) }, -PI * 0.72)
+            }
+            "Ears" if furry => (of(&["Ear"])?, front),
+            // The one that is seen from there.
+            "Ears" if head.style.values.get("ears") != Some(&Value::On(false)) => {
+                let (wide, at) = (of(&["Front"])?, ekcad_core::head::EAR.as_vec2());
+                (Aabb { min: Vec3::new(wide.min.x, at.x - 26.0 * k, at.y - 40.0 * k), max: Vec3::new(0.75 * wide.min.x, at.x + 26.0 * k, at.y + 40.0 * k) }, -PI)
+            }
+            _ => return None,
+        };
+        Some((grown(found.0, 1.0), found.1))
+    }
+    /// Shows a part of the face large, from its best side, or as one looks at it already.
+    fn focus(&mut self, part: &'static str, turn: bool) {
+        let Some(h) = &mut self.heading else { return };
+        h.part = part;
+        // A picture stays where it lies over the head.
+        if self.is_matching() || self.head().is_none_or(|h| h.1.style.values.get("show") == Some(&"apart".into())) {
+            return;
+        }
+        let near = self.part_box(part);
+        let place = self.head_place();
+        let angles = self.head_angles(near.map_or(-std::f64::consts::FRAC_PI_2, |n| n.1)).filter(|_| turn);
+        let now = self.camera;
+        if let Some((yaw, pitch)) = angles {
+            (self.camera.yaw, self.camera.pitch) = (yaw, pitch);
+        }
+        match (near, place) {
+            (Some((b, _)), Some(place)) => {
+                // The view leaves room around a box by itself, more than is needed here.
+                let around = 8.0 - b.size().max_element() * 0.12;
+                let corners = (0..8).map(|i| {
+                    let pick = |k: usize| if i >> k & 1 == 0 { b.min[k] - around } else { b.max[k] + around };
+                    place.point(Vec3::new(pick(0), pick(1), pick(2)).as_dvec3()).as_vec3()
+                });
+                self.fit_box(Aabb::of(corners));
+            }
+            _ => self.fit(),
+        }
+        let to = std::mem::replace(&mut self.camera, now);
+        self.heading.iter_mut().for_each(|h| h.follow = near.is_none());
+        // The short way around.
+        let by = (to.yaw - now.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        self.go_to(Camera { yaw: now.yaw + by, ..to });
+    }
+    /// The part of the face that was clicked.
+    pub(super) fn click_head(&mut self, at: Vec2) {
+        let Some((id, point, ..)) = self.pick(at) else { return };
+        let Some((slot, place)) = self.head_pieces().iter().find(|p| p.1.id == id).map(|p| (p.0, p.1.place)) else { return };
+        let p = place.inverse().point(point).as_vec3();
+        let part = match piece_kind(slot as usize) {
+            "Eye" => "Eyes",
+            "Iris" | "Dark" => "Iris",
+            "Ear" => "Ears",
+            "Lashes" => "Lashes",
+            "Brows" => "Brows",
+            "Mouth" => "Mouth",
+            "Nose" => "Nose",
+            "Front" => {
+                // On the skin counts what is near, and the two eyes have a nose between them.
+                let near = |part: &str, by: f32| self.part_box(part).is_some_and(|(b, _)| (p.cmpge(b.min - by) & p.cmple(b.max + by)).all());
+                let eye = self.head_pieces().iter().any(|(s, i)| piece_kind(*s as usize) == "Eye" && (p.x - i.part.bounds.center().x).abs() < i.part.bounds.size().x * 0.55 && (p.z - i.part.bounds.center().z).abs() < i.part.bounds.size().z * 0.6);
+                let ear = self.part_box("Ears").is_some_and(|(b, _)| { let q = Vec3::new(-p.x.abs(), p.y, p.z); (q.cmpge(b.min) & q.cmple(b.max)).all() });
+                if near("Nose", 0.0) { "Nose" } else if eye { "Eyes" } else if near("Mouth", 5.0) { "Mouth" } else if near("Brows", 4.0) { "Brows" } else if ear { "Ears" } else { "Face" }
+            }
+            _ => "Face",
+        };
+        self.focus(part, false);
+    }
+
     /// The sculpt made from a body.
     fn sculpt_of(&self, id: BodyId) -> Option<BodyId> {
         self.design.active().iter().find(|s| s.alive() && matches!(s.op, Op::Sculpt { input, .. } if input == id)).map(|s| BodyId(s.id, 0))
@@ -265,6 +406,7 @@ impl Engine {
             style: self.object_state(step, &h.style),
             like: self.like_state(),
             facts: self.shown.heads.get(&step).cloned().unwrap_or_default(),
+            part: self.heading.as_ref().map_or(PARTS[0], |h| h.part),
             picked: SHELF.iter().filter(|r| has(&h.style, r)).map(|r| (r.group, r.name)).collect(),
             removed: self.design.step(step).is_some_and(|s| s.outs.iter().any(|o| o.removed)),
             skins: self.shown.bodies.iter().filter(|b| b.id.0 == step && b.part.keep.is_some() && self.design.out(b.id).is_some_and(|o| !o.removed))

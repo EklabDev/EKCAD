@@ -56,7 +56,7 @@ pub use keying::{KeyEdit, KeyRowState, KeyState};
 use keying::Keying;
 pub use helping::{AiEdit, AiState, Answer, Call, Question, RequestState, Working};
 use helping::Helping;
-pub use lighting::{LightEdit, LightState, Lit, Pictures};
+pub use lighting::{Inks, LightEdit, LightState, Lit, Pictures};
 pub use scripting::{Code, ScadEdit, ScadFile, ScadSetting, ScadState, Typed};
 use scripting::{Scripting, Scripts};
 use lighting::Lighting;
@@ -2561,6 +2561,8 @@ impl Engine {
                         self.mech_with(MechEdit::Pick { parts: vec![], plane: None, extend: false }, 0);
                     } else if self.tracking.is_some() {
                         self.clear_track_pick();
+                    } else if self.heading.is_some() {
+                        self.click_head(at);
                     } else {
                         self.selection.clear();
                     }
@@ -3276,6 +3278,15 @@ impl Engine {
         for i in self.items.iter().filter(|i| self.is_drawn(i)) {
             let model = self.preview(i).as_affine3();
             let mut style = Style { model: glam::Mat4::from(model), ..Default::default() };
+            if self.is_opened(i.id) {
+                // Only a breath of the white, so that one sees where the colors are.
+                if i.id.1 == 0 {
+                    style.look.x = 0.10;
+                    f.clear.push((&i.drawn.model, style));
+                }
+                continue;
+            }
+            style.model = glam::Mat4::from_translation(self.spread(i.id)) * style.model;
             if let Some(live) = self.live.as_ref().filter(|l| l.id == i.id) {
                 style.look.w = 1.0;
                 f.solids.push((&live.drawn, style));

@@ -20,9 +20,35 @@ pub(super) struct Lighting {
     camera: Camera,
     pub follow: bool,
     glow: bool,
+    /// Without the white, so that one sees the layers of color inside, all or only one.
+    inks: Inks,
     lit: Lit,
     /// The surface that glows in the 3D view.
     model: Option<Rc<Model>>,
+}
+
+/// What of a picture in color is shown in the 3D view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Inks {
+    /// All that is printed. The white hides the colors.
+    Print,
+    #[default]
+    All,
+    Cyan,
+    Magenta,
+    Yellow,
+    Black,
+}
+impl Inks {
+    /// Whether a piece is shown, by its place in the lithophane.
+    fn shows(self, piece: u8) -> bool {
+        match self {
+            Inks::Print => true,
+            Inks::All => piece != 0,
+            one => piece > 4 || piece == one as u8 - 1,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -36,6 +62,8 @@ pub enum LightEdit {
     Crop { left: f64, right: f64, top: f64, bottom: f64 },
     /// Light behind it in the 3D view.
     Glow { on: bool },
+    /// The layers of color without the white around them, in the 3D view.
+    Inks { show: Inks },
     /// The card that measures a filament, by its place in the palette.
     Card { spool: u8 },
     /// After how many millimetres half of the light is left. None is the usual value again.
@@ -49,6 +77,8 @@ pub struct LightState {
     pub card: bool,
     pub style: ObjectState,
     pub glow: bool,
+    /// None while it is not in color.
+    pub inks: Option<Inks>,
     /// The pictures have changed when this has.
     pub revision: u64,
     pub problem: Option<String>,
@@ -194,13 +224,13 @@ impl Engine {
             self.state.warning = Some("This lithophane is turned off, or comes after the point the timeline is rolled back to.".into());
             return;
         }
-        let (camera, glow) = self.lighting.as_ref().map_or((self.camera, false), |s| (s.camera, s.glow));
+        let (camera, glow, inks) = self.lighting.as_ref().map_or((self.camera, false, Inks::default()), |s| (s.camera, s.glow, s.inks));
         self.state.mode = Mode::Select;
         self.cut = None;
         self.drag = None;
         self.selection.clear();
         let draft = Object::new(PICTURE).expect("it is in the list");
-        self.lighting = Some(Lighting { step, draft, camera, follow: true, glow, lit: Lit { revision: self.next_light(), ..Default::default() }, model: None });
+        self.lighting = Some(Lighting { step, draft, camera, follow: true, glow, inks, lit: Lit { revision: self.next_light(), ..Default::default() }, model: None });
         self.light_up();
         self.fit();
     }
@@ -282,6 +312,39 @@ impl Engine {
         self.gpu.model(&points, &tris)
     }
 
+    fn in_color(&self, object: &Object) -> bool {
+        object.is_lit() && object.values.get("kind") == Some(&"color".into())
+    }
+    /// What is shown of the colors. Black counts only while there is some.
+    fn inks(&self) -> Inks {
+        let chosen = self.lighting.as_ref().map_or(Inks::default(), |l| l.inks);
+        let black = self.lit_object().is_some_and(|(_, o)| o.shown().any(|s| s.key == "black"));
+        if chosen == Inks::Black && !black { Inks::All } else { chosen }
+    }
+    /// Whether this piece of the open lithophane is left out of the view, to show what is inside.
+    pub(super) fn is_opened(&self, id: BodyId) -> bool {
+        if self.lighting.as_ref().is_none_or(|l| l.glow) {
+            return false;
+        }
+        // A picture without any color in it has nothing inside.
+        let any = || self.items.iter().any(|i| i.id.0 == id.0 && (1..5).contains(&i.id.1));
+        self.lit_object().is_some_and(|(s, o)| s == id.0 && self.in_color(o)) && !self.inks().shows(id.1) && any()
+    }
+    /// The layers lie on each other, so all of them together are drawn apart. This is how far
+    /// one of them is moved.
+    pub(super) fn spread(&self, id: BodyId) -> Vec3 {
+        let layers = || self.items.iter().filter(|i| i.id.0 == id.0 && (1..5).contains(&i.id.1));
+        let all = self.lighting.as_ref().is_some_and(|l| !l.glow) && self.inks() == Inks::All && (1..5).contains(&id.1);
+        if !all || !self.lit_object().is_some_and(|(s, o)| s == id.0 && self.in_color(o)) {
+            return Vec3::ZERO;
+        }
+        let Some(b) = layers().map(|i| i.part.bounds).reduce(ekcad_core::mesh::Aabb::union) else { return Vec3::ZERO };
+        // Lying ones upward, and standing ones toward whoever looks at them.
+        let way = if b.size().z < b.size().y { DVec3::Z } else { DVec3::NEG_Y };
+        let nth = layers().filter(|i| i.id.1 < id.1).count();
+        let place = self.items.iter().find(|i| i.id == id).map(|i| i.place).unwrap_or_default();
+        (place.rot * way * place.scale).as_vec3() * (b.size().max_element() * 0.20 * nth as f32)
+    }
     /// While the light is on, bodies are dark, and the picture is drawn over them.
     pub(super) fn is_glowing(&self, id: BodyId) -> bool {
         self.lighting.as_ref().is_some_and(|l| l.glow && l.model.is_some()) && self.light_step() == Some(id.0)
@@ -302,6 +365,7 @@ impl Engine {
             E::Open { step } => self.open_light(step),
             E::Close => self.close_light(),
             E::Glow { on } => self.lighting.iter_mut().for_each(|l| l.glow = on),
+            E::Inks { show } => self.lighting.iter_mut().for_each(|l| (l.inks, l.glow) = (show, false)),
             E::Style { action } => {
                 if let Some(step) = self.light_step() {
                     return self.set_object(step, action, gesture);
@@ -449,6 +513,7 @@ impl Engine {
             card,
             style: self.object_state(step.unwrap_or(0), object),
             glow: l.glow,
+            inks: self.in_color(object).then_some(self.inks()),
             revision: l.lit.revision,
             problem: l.lit.problem.clone(),
             size: l.lit.look.as_ref().map_or([0.0; 2], |l| l.size),

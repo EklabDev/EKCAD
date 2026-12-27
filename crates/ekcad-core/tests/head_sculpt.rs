@@ -111,8 +111,9 @@ fn sculpting_stays_when_a_setting_changes() {
     let still = h.point.y - out(&new);
     assert!((still - raised).abs() < 0.5, "{raised} became {still}");
     assert!(report.kept > 100);
-    // All that is fixed is where the new shape has it.
+    // All that is fixed is where the new shape has it. The points are counted in another order
+    // now, so one right at the border may differ in its last digit.
     let new = new.guarded(keep);
     let g = new.guard.clone().unwrap();
-    assert!((0..new.rest.len()).all(|v| g.free[v] > 0.0 || new.positions[v] == new.rest[v]));
+    assert!((0..new.rest.len()).all(|v| g.free[v] > 0.0 || new.positions[v].distance(new.rest[v]) < 1e-4));
 }

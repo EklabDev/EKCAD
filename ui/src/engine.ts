@@ -72,7 +72,7 @@ export type SettingKind =
   | { type: "color"; pieces: string[] }
   | { type: "picture" }
   | { type: "font" };
-export type Setting = { key: string; name: string; group: string; kind: SettingKind; value: Value | null; result: string | null; problem: string | null };
+export type Setting = { key: string; name: string; group: string; kind: SettingKind; value: Value | null; start: Value | null; result: string | null; problem: string | null };
 /** Something made from settings. Only those that matter now are here. */
 export type ObjectState = { step: number; maker: string; name: string; settings: Setting[]; presets: string[]; own: string[] };
 export type ObjectEdit =
@@ -183,6 +183,8 @@ export type LightState = {
   card: boolean;
   style: ObjectState;
   glow: boolean;
+  /** What of the colors is shown in 3D. Nothing while it is not in color. */
+  inks: Inks | null;
   /** Both pictures have changed when this has. */
   revision: number;
   problem: string | null;
@@ -193,12 +195,14 @@ export type LightState = {
   reading: { spool: number; tint: [number, number, number]; half: number; steps: number } | null;
 };
 export type Crop = [left: number, right: number, top: number, bottom: number];
+export type Inks = "print" | "all" | "cyan" | "magenta" | "yellow" | "black";
 export type LightEdit =
   | { do: "open"; step: number | null }
   | { do: "close" }
   | { do: "style"; action: ObjectEdit }
   | { do: "crop"; left: number; right: number; top: number; bottom: number }
   | { do: "glow"; on: boolean }
+  | { do: "inks"; show: Inks }
   | { do: "card"; spool: number }
   | { do: "measured"; spool: number; half: number | null };
 type Shown = [address: string, size: [number, number]] | null;
@@ -262,6 +266,8 @@ export type LikeState = {
 };
 /** The head that is open. */
 export type HeadState = {
+  /** The part of the face whose settings are shown. */
+  part: string;
   step: number;
   name: string;
   style: ObjectState;
@@ -338,6 +344,7 @@ export type HeadEdit =
   | { do: "close" | "restore" }
   | { do: "style"; action: ObjectEdit }
   | { do: "pick"; group: string; name: string }
+  | { do: "focus" | "reset"; part: string }
   | { do: "look"; yaw: number }
   | { do: "sculpt"; slot: number; triangles: number }
   | { do: "picture"; side: boolean; path: string }

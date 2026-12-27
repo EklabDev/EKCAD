@@ -91,7 +91,7 @@ fn the_open_head_swings_back() {
 fn the_shelf_sets_what_its_group_needs() {
     let start = Head::default().style;
     let settings = maker().settings;
-    for group in ["Face", "Eyes", "Nose", "Mouth", "Ears"] {
+    for group in PARTS {
         let all: Vec<_> = SHELF.iter().filter(|r| r.group == group).collect();
         assert!(all.len() > 3 && has(&start, all[0]) && all[1..].iter().all(|r| !has(&start, r)), "{group}");
         for r in all {
@@ -284,4 +284,70 @@ fn how_much_of_a_head_there_is() {
     let e = run(&design(&[("cover", "most".into())]));
     let facts = e.heads.values().next().unwrap();
     assert!(!slots(&e).contains(&16) && facts.rows.iter().any(|r| r.0 == "Opening to put it on"));
+}
+
+#[test]
+fn every_part_of_the_face_can_be_tuned() {
+    // Many at once, first all toward one end and then toward the other.
+    let all = maker().settings;
+    for (style, end) in [("anime", 0.85), ("doll", 0.15), ("furry", 0.8)] {
+        let mut change: Vec<(&str, Value)> = vec![("style", style.into())];
+        let quiet = ["hole", "holeStep", "eyeWide", "eyeApart", "half", "cheeks", "eyeTall"];
+        for s in all.iter().filter(|s| PARTS.contains(&s.group.as_str()) && !quiet.contains(&s.key.as_str())) {
+            if let Kind::Number { least, most, .. } = s.kind {
+                change.push((&s.key, Value::Text(format!("{:.1}", least + (most - least) * end))));
+            }
+        }
+        let e = run(&design(&change));
+        assert!(e.bodies.iter().all(|b| b.part.trimesh().unwrap().is_watertight()), "{style}");
+    }
+}
+
+#[test]
+fn lashes_have_their_own_color() {
+    let e = run(&design(&[("lashColor", Value::Color(5))]));
+    let color = |slot: u8| e.bodies.iter().find(|b| b.id.1 == slot).unwrap().part.trimesh().unwrap().colors[0];
+    assert_eq!((color(48), color(41)), (ekcad_core::color::rgba(5), ekcad_core::color::rgba(7)));
+    // Older files have one color for both.
+    let mut d = design(&[("dark", Value::Color(4))]);
+    if let Op::Head { head } = &mut d.steps[0].op {
+        head.style.values.remove("lashColor");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.ekcad");
+    file::save(&path, &d, &Default::default()).unwrap();
+    let d = file::load(&path).unwrap();
+    let Op::Head { head } = &d.0.steps[0].op else { panic!() };
+    assert_eq!(head.style.values["lashColor"], Value::Color(4));
+}
+
+#[test]
+fn the_last_good_head_of_an_older_version_is_not_lost() {
+    // Their list of numbers is shorter, because there were fewer settings.
+    let mut d = design(&[("eyeWide", "104".into())]);
+    let mut e = Evaluator::default();
+    e.run(&d);
+    let mut last = e.last.clone();
+    let made = last.values_mut().next().unwrap();
+    let mut facts = (**made.head.as_ref().unwrap()).clone();
+    facts.from.as_mut().unwrap().1.truncate(24);
+    made.head = Some(std::sync::Arc::new(facts));
+    if let Op::Head { head } = &mut d.steps[0].op {
+        head.style.set("holeStep", "1.6".into()).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.ekcad");
+    file::save(&path, &d, &last).unwrap();
+    let (again, last) = file::load(&path).unwrap();
+    let e = Evaluator::with(last).run(&again);
+    assert!(e.problems.len() == 1 && e.bodies.len() == 11, "{:?} {}", e.problems, e.bodies.len());
+}
+
+#[test]
+fn large_ears_close_together_stay_two() {
+    let change = [("style", "furry"), ("earSize", "135"), ("earApart", "75"), ("earTurn", "-24"), ("earLean", "-15")].map(|(k, v)| (k, Value::from(v)));
+    let e = run(&design(&change));
+    for slot in [52, 53] {
+        assert!(e.bodies.iter().find(|b| b.id.1 == slot).unwrap().part.trimesh().unwrap().is_watertight());
+    }
 }

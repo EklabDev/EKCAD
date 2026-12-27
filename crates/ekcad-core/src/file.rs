@@ -162,6 +162,9 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
         {
             s.file = Some(FileBytes(Arc::new(read(&format!("import/{}", s.id))?)));
         }
+        if let Op::Head { head } = &mut s.op {
+            renew(head);
+        }
         if let Op::Head { head } = &s.op {
             s.kept = (0..head.sheets.len()).map(|i| Ok(FileBytes(Arc::new(read(&format!("picture/{}/{i}", s.id))?)))).collect::<Result<_, String>>()?;
         }
@@ -206,11 +209,26 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
             last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None, track: None, case: None, head: None, map: None });
         }
     }
-    for (step, head, values) in header.heads {
+    for (step, mut head, mut values) in header.heads {
+        renew(&mut head);
+        // The numbers have no names, so they do not fit once there are other settings.
+        let formulas = head.style.formulas();
+        if formulas.len() != values.len() {
+            let Ok(again) = formulas.into_iter().map(|f| crate::formula::evaluate(f, &design.parameters)).collect() else { continue };
+            values = again;
+        }
         let facts = Facts { from: Some((head, values)), ..Default::default() };
         last.insert(step, Made { key: 0, parts: vec![], base: Placement::default(), spots: vec![], note: None, sign: None, track: None, case: None, head: Some(Arc::new(facts)), map: None });
     }
     Ok((design, last))
+}
+
+/// Brings a head from an older version up to date: lashes once had the color of the pupils.
+fn renew(head: &mut Head) {
+    let all = &mut head.style.values;
+    if !all.contains_key("lashColor") && let Some(dark) = all.get("dark").cloned() {
+        all.insert("lashColor".into(), dark);
+    }
 }
 
 fn write_mesh(out: &mut impl Write, positions: &[Vec3], rest: &[Vec3], colors: &[[u8; 4]], tris: &[[u32; 3]], mask: &[u8]) -> std::io::Result<()> {

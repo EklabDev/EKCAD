@@ -407,7 +407,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     // From the Edit menu of the Mac. In a field it means the typed text.
     const stop = listen<"undo" | "redo">("edit", ({ payload }) => {
       const at = document.activeElement;
-      if (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement) document.execCommand(payload);
+      if ((at instanceof HTMLInputElement && at.type !== "range") || at instanceof HTMLTextAreaElement) document.execCommand(payload);
       else send({ type: payload });
     });
     return () => {

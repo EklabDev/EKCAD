@@ -6,9 +6,9 @@
 
 use crate::geom::{Part, Placement};
 use crate::guard::Keep;
-use crate::head::{self, Closing, Cover, Face, Opens, Place, Wearer, Wig};
+use crate::head::{self, Closing, Cover, Face, Fine, Opens, Place, Wearer, Wig};
 use crate::object::{Given, Maker, Object, Setting, Value, Values};
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -93,8 +93,13 @@ pub fn piece_name(slot: usize) -> String {
 
 const HUMAN: [&str; 2] = ["anime", "doll"];
 
+/// The parts of a face that are changed one at a time. Their settings are in groups of
+/// the same names, and so are the shapes on the shelf.
+pub const PARTS: [&str; 8] = ["Face", "Brows", "Eyes", "Iris", "Lashes", "Nose", "Mouth", "Ears"];
+
 pub fn maker() -> Maker {
-    let (you, face, nose, eyes, mouth, ears, wear, print, color) = ("Your head", "Face", "Nose", "Eyes", "Mouth", "Ears", "Wearing it", "Making it", "Colors");
+    let [face, brows, eyes, iris, lashes, nose, mouth, ears] = PARTS;
+    let (you, wear, print) = ("Your head", "Wearing it", "Making it");
     let share = |group: &str, key: &str, name: &str, limits: [f64; 2]| Setting::amount(group, key, name, "100", limits, "%");
     Maker {
         key: MAKER,
@@ -119,17 +124,40 @@ pub fn maker() -> Maker {
             share(face, "jaw", "Jaw", [85.0, 118.0]),
             share(face, "point", "Pointed chin", [80.0, 125.0]),
             Setting::length(face, "profile", "Mouth and chin forward by", "0", [-8.0, 10.0]),
+            Setting::color(face, "skin", "Head", 0, &["Front", "Back", "Ear", "Peg"]),
             share(nose, "nose", "Nose, forward", [40.0, 170.0]).when("style", &HUMAN),
             share(nose, "noseWide", "Width of the nose", [70.0, 145.0]),
             Setting::length(nose, "noseUp", "Nose higher by", "0", [-6.0, 7.0]).when("style", &HUMAN),
+            share(nose, "noseWings", "Sides of the nose", [30.0, 200.0]).when("style", &["doll"]),
+            Setting::color(nose, "noseColor", "Nose", 1, &["Nose"]).when("style", &["furry"]),
             share(eyes, "eyeWide", "Width of the eyes", [75.0, 125.0]),
             share(eyes, "eyeTall", "Height of the eyes", [60.0, 135.0]),
             share(eyes, "eyeApart", "Distance of the eyes", [92.0, 108.0]),
             Setting::length(eyes, "eyeUp", "Eyes higher by", "0", [-10.0, 14.0]),
             Setting::angle(eyes, "eyeTilt", "Outer corners up by", "0", [-10.0, 12.0]),
-            Setting::length(eyes, "browUp", "Brows higher by", "0", [-3.0, 10.0]).when("style", &HUMAN),
-            Setting::length(eyes, "hole", "Holes to look through", "1.5", [0.8, 2.5]),
-            Setting::length(eyes, "holeStep", "From hole to hole", "2.4", [1.6, 4.0]),
+            Setting::amount(eyes, "eyeFront", "Eyes turned to the front", "40", [0.0, 70.0], "%"),
+            Setting::length(eyes, "eyeDeep", "Eyes behind the lids by", "3.4", [3.0, 9.0]),
+            share(eyes, "lids", "Edge of the lids", [30.0, 200.0]).when("style", &["doll", "furry"]),
+            Setting::color(eyes, "white", "White of the eyes", 6, &["Eye"]),
+            Setting::length(brows, "browUp", "Brows higher by", "0", [-3.0, 10.0]).when("style", &HUMAN),
+            Setting::length(brows, "browOut", "Brows further apart by", "0", [-6.0, 6.0]).when("style", &HUMAN),
+            Setting::angle(brows, "browTilt", "Brows, outer ends up by", "0", [-15.0, 15.0]).when("style", &HUMAN),
+            share(brows, "browWide", "Length of the brows", [60.0, 125.0]).when("style", &HUMAN),
+            share(brows, "browThick", "Thickness of the brows", [50.0, 220.0]).when("style", &HUMAN),
+            Setting::color(brows, "brows", "Brows", 5, &["Brows"]).when("style", &HUMAN),
+            share(iris, "irisWide", "Width of the iris", [60.0, 135.0]),
+            share(iris, "irisTall", "Height of the iris", [60.0, 135.0]),
+            Setting::length(iris, "irisOut", "Iris outward by", "0", [-6.0, 6.0]),
+            Setting::length(iris, "irisUp", "Iris higher by", "0", [-6.0, 6.0]),
+            share(iris, "pupil", "Size of the pupil", [50.0, 170.0]),
+            share(iris, "shine", "Size of the shine", [50.0, 170.0]),
+            Setting::length(iris, "hole", "Holes to look through", "1.5", [0.8, 2.5]),
+            Setting::length(iris, "holeStep", "From hole to hole", "2.4", [1.6, 4.0]),
+            Setting::color(iris, "iris", "Iris", 3, &["Iris"]),
+            Setting::color(iris, "dark", "Pupil and rim", 7, &["Dark"]),
+            share(lashes, "lash", "Thickness of the lashes", [50.0, 200.0]),
+            share(lashes, "wing", "Tip of the lashes", [0.0, 160.0]),
+            Setting::color(lashes, "lashColor", "Lashes", 7, &["Lashes"]),
             share(mouth, "mouthWide", "Width of the mouth", [60.0, 135.0]),
             Setting::length(mouth, "mouthUp", "Mouth higher by", "0", [-5.0, 6.0]),
             Setting::length(mouth, "smile", "Corners up by", "0", [-5.0, 6.0]),
@@ -137,8 +165,16 @@ pub fn maker() -> Maker {
             share(mouth, "muzzle", "Muzzle, forward", [40.0, 130.0]).when("style", &["furry"]),
             share(mouth, "muzzleWide", "Width of the muzzle", [85.0, 120.0]).when("style", &["furry"]),
             Setting::length(mouth, "mouthOpen", "Mouth open", "10", [4.0, 16.0]).when("style", &["furry"]),
+            share(mouth, "mouthLine", "Thickness of the mouth", [60.0, 280.0]).when("style", &["anime"]),
+            Setting::color(mouth, "lipColor", "Mouth", 1, &["Mouth"]).when("style", &HUMAN),
             Setting::switch(ears, "ears", "With ears", true),
             share(ears, "earSize", "Size of the ears", [60.0, 135.0]).when_on("ears"),
+            Setting::length(ears, "earUp", "Ears higher by", "0", [-8.0, 12.0]).when("style", &HUMAN),
+            Setting::angle(ears, "earOut", "Ears standing off by", "0", [-6.0, 25.0]).when("style", &HUMAN),
+            Setting::angle(ears, "earBack", "Ears leaning back by", "0", [-10.0, 20.0]).when("style", &HUMAN),
+            share(ears, "earApart", "Distance of the ears", [75.0, 125.0]).when("style", &["furry"]),
+            Setting::angle(ears, "earLean", "Ears leaning outward by", "0", [-15.0, 20.0]).when("style", &["furry"]),
+            Setting::angle(ears, "earTurn", "Ears turned to the side by", "0", [-24.0, 30.0]).when("style", &["furry"]),
             Setting::choice(wear, "cover", "How much of it", &[("full", "Whole head"), ("most", "3/4, pulled on from above"), ("half", "Half face, with bands")]),
             Setting::choice(wear, "opens", "Opens with", &[("hinge", "A hinge on the crown"), ("lift", "A back that lifts off")]).when("cover", &["full"]),
             Setting::choice(wear, "closing", "Closes with", &[("magnets", "Magnets"), ("latches", "Latches"), ("screws", "Screws")]).when("cover", &["full"]),
@@ -152,13 +188,6 @@ pub fn maker() -> Maker {
             Setting::length(print, "bedY", "Printer, depth", "256", [120.0, 1000.0]).when_on("fit"),
             Setting::length(print, "bedZ", "Printer, height", "256", [120.0, 1000.0]).when_on("fit"),
             Setting::choice(print, "show", "Show it", &[("closed", "Closed"), ("open", "Open"), ("apart", "Taken apart, for printing")]),
-            Setting::color(color, "skin", "Head", 0, &["Front", "Back", "Ear", "Peg"]),
-            Setting::color(color, "white", "White of the eyes", 6, &["Eye"]),
-            Setting::color(color, "iris", "Iris", 3, &["Iris"]),
-            Setting::color(color, "dark", "Pupils and lashes", 7, &["Dark", "Lashes"]),
-            Setting::color(color, "brows", "Brows", 5, &["Brows"]).when("style", &HUMAN),
-            Setting::color(color, "lipColor", "Mouth", 1, &["Mouth"]).when("style", &HUMAN),
-            Setting::color(color, "noseColor", "Nose", 1, &["Nose"]).when("style", &["furry"]),
         ],
         presets: vec![],
         pieces: |_| vec![],
@@ -180,13 +209,20 @@ pub struct Ready {
 pub static SHELF: LazyLock<Vec<Ready>> = LazyLock::new(|| {
     /// The settings of a group, and the names in it with what they set these to.
     type Group = (&'static str, &'static [&'static str], &'static [(&'static str, &'static [f64])]);
-    let groups: [Group; 5] = [
+    let groups: [Group; 8] = [
         ("Face", &["half", "chin", "forehead", "cheeks", "jaw", "point"], &[
             ("Standard", &[100.0, 100.0, 100.0, 100.0, 100.0, 100.0]),
             ("Round", &[103.0, 95.0, 102.0, 110.0, 106.0, 86.0]),
             ("Slim", &[95.0, 103.0, 98.0, 94.0, 93.0, 106.0]),
             ("Heart", &[101.0, 100.0, 105.0, 103.0, 91.0, 116.0]),
             ("Strong jaw", &[99.0, 103.0, 99.0, 97.0, 114.0, 84.0]),
+        ]),
+        ("Brows", &["browUp", "browTilt", "browWide", "browThick"], &[
+            ("Standard", &[0.0, 0.0, 100.0, 100.0]),
+            ("Thin", &[1.0, 0.0, 104.0, 60.0]),
+            ("Thick", &[0.0, 0.0, 100.0, 175.0]),
+            ("Stern", &[-1.0, 10.0, 100.0, 130.0]),
+            ("Worried", &[2.0, -11.0, 92.0, 110.0]),
         ]),
         ("Eyes", &["eyeWide", "eyeTall", "eyeTilt"], &[
             ("Standard", &[100.0, 100.0, 0.0]),
@@ -195,6 +231,19 @@ pub static SHELF: LazyLock<Vec<Ready>> = LazyLock::new(|| {
             ("Sharp", &[108.0, 80.0, 7.0]),
             ("Gentle", &[104.0, 98.0, -7.0]),
             ("Sleepy", &[106.0, 66.0, -3.0]),
+        ]),
+        ("Iris", &["irisWide", "irisTall", "pupil"], &[
+            ("Standard", &[100.0, 100.0, 100.0]),
+            ("Large", &[120.0, 116.0, 100.0]),
+            ("Small", &[78.0, 80.0, 100.0]),
+            ("Wide pupil", &[104.0, 104.0, 145.0]),
+            ("Narrow pupil", &[100.0, 100.0, 62.0]),
+        ]),
+        ("Lashes", &["lash", "wing"], &[
+            ("Standard", &[100.0, 100.0]),
+            ("Fine", &[62.0, 60.0]),
+            ("Full", &[155.0, 120.0]),
+            ("Winged", &[115.0, 155.0]),
         ]),
         ("Nose", &["nose", "noseWide", "noseUp"], &[
             ("Standard", &[100.0, 100.0, 0.0]),
@@ -275,6 +324,28 @@ fn measured(g: &Given) -> (Face, Wearer) {
         eye_up: more("eyeUp", base.eye_up),
         eye_tilt: more("eyeTilt", base.eye_tilt),
         brow_up: more("browUp", base.brow_up),
+        eye_front: n("eyeFront") / 100.0,
+        eye_deep: n("eyeDeep"),
+        lids: share("lids", base.lids),
+        wings: share("noseWings", base.wings),
+        fine: Fine {
+            iris: DVec2::new(n("irisWide"), n("irisTall")) / 100.0,
+            iris_at: DVec2::new(n("irisOut"), n("irisUp")),
+            pupil: share("pupil", 1.0),
+            shine: share("shine", 1.0),
+            lash: share("lash", 1.0),
+            wing: share("wing", 1.0),
+            brow_wide: share("browWide", 1.0),
+            brow_thick: share("browThick", 1.0),
+            brow_out: more("browOut", 0.0),
+            brow_tilt: more("browTilt", 0.0),
+            line: share("mouthLine", 1.0),
+            ear_up: more("earUp", 0.0),
+            // Those of an animal are other settings, and what is not asked for adds nothing.
+            ear_out: more("earOut", 0.0) + more("earTurn", 0.0),
+            ear_lean: more("earBack", 0.0) + more("earLean", 0.0),
+            ear_apart: share("earApart", 1.0),
+        },
         hole: n("hole"),
         hole_step: n("holeStep"),
         mouth_wide: share("mouthWide", base.mouth_wide),

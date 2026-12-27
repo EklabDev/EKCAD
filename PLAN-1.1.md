@@ -123,6 +123,7 @@ Checked with your boards (read only): the 30-key steno board and KisledG6 both c
 | LI-4 | White only: brightness becomes thickness, corrected for the filament | Must |
 | LI-5 | Color: thin cyan, magenta and yellow layers under a white relief. Dark comes from the white thickness, with black as an option | Must |
 | LI-6 | Every color is a separate body with its filament, so Bambu Studio needs no color matching | Must |
+| LI-10 | The layers of color can be seen in the 3D view: all drawn apart, or one alone, without the white around them | Must |
 | LI-7 | Calibration card to measure your filaments, and one saved value per filament | Must |
 
 Color works best **flat**. Lying on the bed, each color is a few layers and needs few filament changes. A curved one is printed standing, so the printer changes filament on nearly every layer. That is possible, but slow and wasteful. EKCAD says so once when you choose it.
@@ -208,6 +209,8 @@ It fits well: the app already runs on a list of commands, and the official Rust 
 | HD-7 | Reference picture, front and side, lying over the model. Drag marks for eyes, mouth and chin, and the settings follow | Must |
 | HD-8 | The eyes of the head are open. The eye pieces are models of their own, put in from inside after printing and held by small magnets. They are flat, so they print with the colors on the bed. Small holes to look through lie only in the dark part of the eye. How well one sees through them does not limit the shape (decided 2026-12-26) | Must |
 | HD-16 | The ears belong to the front half, and the seam passes behind them | Must |
+| HD-19 | **Tune each part.** Pick a part (face, brows, eyes, iris, lashes, nose, mouth, ears) in the panel or by clicking it on the head. The view goes to it, with its ready shapes, and a slider with a value to type for each setting | Must |
+| HD-20 | The face around the eyes turns to the front instead of following the round of the head, so the eye pieces lie close behind the lids | Must |
 | HD-18 | Shape and proportions come first. The only limit on them is that the head of the wearer fits | Must |
 | HD-17 | The side view counts as much as the front: a hollow at the eyes, a nose that stands clear of the face, and a jaw line that rises from chin to ear. It is traced from pictures of real masks and kept to within 1 mm | Must |
 | HD-9 | Openings for air, and a warning if they are too small or if the head cannot be taken off quickly | Must |
@@ -218,6 +221,8 @@ It fits well: the app already runs on a list of commands, and the official Rust 
 | HD-15 | Wig line and attachment points for hair | Must |
 
 **State on 2026-12-26, in 1.2.0-rc-2.** All of the table is built. New since 1.2.0-rc-1: 3/4 and half face (HD-5), a lift-off back, latches and screws (HD-6), reference pictures with marks (HD-7), openings for air with a warning (HD-9), cutting for the bed with pegs and numbers (HD-10), sculpting only the outside (HD-13), suggestions from an AI app (HD-14), and the wig line (HD-15). The ears of anime and doll heads now follow the line of the face. When a sculpted half is cut into pieces later, the sculpting goes on over all of them. No head has been printed or worn yet.
+
+**New in 1.2.0-rc-3 (2026-12-27).** HD-19 and HD-20, a color of their own for lashes, and the layers of a color lithophane in the 3D view. Heads from earlier versions get the new area around the eyes when they are opened. How far it turns is a setting (Eyes turned to the front), and at 0 the face follows the round of the head as before. The deepest corner of an eye now lies about 7 to 9 mm behind the skin, where it was up to 15 mm.
 
 **About choosing settings from a picture.** I do not expect a reliable automatic result, because one drawing does not show depth and face finders are made for real faces. HD-7 is the dependable way: you place about ten marks and the face follows. HD-14 uses the AI connection from stage 13: the AI looks at the picture, proposes settings, and compares its result with the picture. So it needs an AI app that can see pictures, and its quality depends on that app. HD-7 works without one.
 

@@ -1,6 +1,6 @@
 //! Heads: they fit who they are made for, one can look out, and the halves open and close.
 
-use ekcad_core::head::{Built, Face, Style, Wearer, axis, build, clash, fitted, peepholes, seated, side_line, skin, spare};
+use ekcad_core::head::{Built, Face, Style, Wearer, axis, build, clash, eye_depths, fitted, peepholes, seated, side_line, skin, spare};
 use ekcad_core::mesh::TriMesh;
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
@@ -355,4 +355,18 @@ fn magnets_and_pegs_stay_out_of_a_wide_head() {
             }
         }
     });
+}
+
+#[test]
+fn eyes_face_the_front_and_lie_close_behind_the_skin() {
+    for f in styles() {
+        let (deep, [side, _]) = eye_depths(&f);
+        assert!(deep.iter().all(|d| (3.0..10.0).contains(d)) && side < 24.0, "{:?} {deep:?} {side}", f.style);
+        // Following the round of the head, they look farther to the side.
+        let (_, [round, _]) = eye_depths(&Face { eye_front: 0.0, ..f.clone() });
+        assert!(round > side + 5.0, "{:?} {round} {side}", f.style);
+        // The line of the middle, as seen from the side, stays.
+        let [a, b] = [f.eye_front, 0.0].map(|eye_front| side_line(&Face { eye_front, ..f.clone() }));
+        assert!(a.iter().zip(&b).all(|(a, b)| a.distance(*b) < 0.8), "{:?}", f.style);
+    }
 }

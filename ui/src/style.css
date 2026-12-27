@@ -651,3 +651,12 @@ dialog .switch small { display: block; margin-top: 2px; color: var(--quiet); fon
 .swatches + .toolgrid { margin-top: 10px; }
 .mirror { display: flex; justify-content: space-between; align-items: center; min-height: 30px; }
 .mirror button { width: 30px; padding: 2px 0; margin-left: 4px; }
+.inks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.inks button { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; }
+.inks i { width: 10px; height: 10px; border-radius: 50%; }
+.library .toolgrid.parts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.toolgrid.parts button { padding: 5px 0; }
+.dial { margin-top: 10px; }
+.dial .number { margin: 0; }
+.dial input[type="range"] { width: 100%; margin: 3px 0 0; accent-color: var(--accent); }
+.dials + .reset { margin-top: 12px; }

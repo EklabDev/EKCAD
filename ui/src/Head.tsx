@@ -1,7 +1,7 @@
 import { type Catalog, head as edit, type HeadState, type LikeState, type Ready, type State } from "./engine";
 import { TextField } from "./fields";
 import { askPicture } from "./files";
-import { ObjectPanel } from "./Object";
+import { Dials, ObjectPanel } from "./Object";
 
 const STYLES: [string, string][] = [["anime", "Anime"], ["doll", "Doll"], ["furry", "Furry"]];
 const SHOWN: [string, string, string][] = [
@@ -12,6 +12,11 @@ const SHOWN: [string, string, string][] = [
 /** From where one looks. From the side the face looks to the right. */
 const VIEWS: [string, number][] = [["Front", -Math.PI / 2], ["Turned", -Math.PI * 0.72], ["Side", -Math.PI]];
 
+/** The parts of a face. Their settings are in groups of the same names. */
+const PARTS = ["Face", "Brows", "Eyes", "Iris", "Lashes", "Nose", "Mouth", "Ears"];
+/** What does not matter without ears. */
+const EARLESS = ["earUp", "earOut", "earBack", "earApart", "earLean", "earTurn"];
+
 const valueOf = (h: HeadState, key: string) => h.style.settings.find((s) => s.key === key)?.value;
 const set = (key: string, value: string) => edit({ do: "style", action: { do: "set", key, value } });
 
@@ -21,7 +26,8 @@ export function HeadTools({ state, h, catalog }: { state: State; h: HeadState; c
   const style = String(valueOf(h, "style") ?? "anime");
   const show = valueOf(h, "show");
   const others = state.steps.filter((s) => s.kind === "head" && s.id !== h.step && s.active && !s.suppressed);
-  const groups = [...new Set(catalog.shelf.map((r) => r.group))].filter((g) => g !== "Nose" || style !== "furry");
+  const parts = PARTS.filter((p) => h.style.settings.some((s) => s.group === p));
+  const part = parts.includes(h.part) ? h.part : parts[0];
   return (
     <aside className="library" aria-label="Head">
       <section>
@@ -35,19 +41,25 @@ export function HeadTools({ state, h, catalog }: { state: State; h: HeadState; c
           ))}
         </div>
       </section>
-      {groups.map((group) => (
-        <section key={group} aria-label={group}>
-          <h2>{group}</h2>
-          <div className="tiles">
-            {catalog.shelf.filter((r) => r.group === group).map((r) => (
-              <button key={r.name} className="tile face" title={r.name} aria-pressed={h.picked.some((p) => p[0] === group && p[1] === r.name)} onClick={() => edit({ do: "pick", group, name: r.name })}>
-                <Picture style={style} ready={r} />
-                <span>{r.name}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-      ))}
+      <section>
+        <h2>Change a part</h2>
+        <div className="toolgrid parts">
+          {parts.map((p) => <button key={p} aria-pressed={p === part} title="Or click it on the head" onClick={() => edit({ do: "focus", part: p })}>{p}</button>)}
+        </div>
+      </section>
+      <section aria-label={part}>
+        <h2>{part}</h2>
+        <div className="tiles">
+          {catalog.shelf.filter((r) => r.group === part && (part !== "Nose" || style !== "furry")).map((r) => (
+            <button key={r.name} className="tile face" title={r.name} aria-pressed={h.picked.some((p) => p[0] === part && p[1] === r.name)} onClick={() => edit({ do: "pick", group: part, name: r.name })}>
+              <Picture style={style} ready={r} />
+              <span>{r.name}</span>
+            </button>
+          ))}
+        </div>
+        <Dials key={part} object={h.style} group={part} except={part === "Ears" && valueOf(h, "ears") === false ? EARLESS : ["style"]} catalog={catalog} edit={(action, gesture) => edit({ do: "style", action }, gesture)} />
+        <button className="wide reset" title="Sets the numbers of this part back. Its colors stay." onClick={() => edit({ do: "reset", part })}>Reset {part.toLowerCase()}</button>
+      </section>
       <section>
         <h2>Look at it</h2>
         <div className="toolgrid three">
@@ -165,6 +177,35 @@ function Picture({ style, ready: r }: { style: string; ready?: Ready }) {
       </svg>
     );
   }
+  if (r?.group === "Brows") {
+    const [w, t, turn] = [13 * share(r, "browWide"), 3 * share(r, "browThick"), more(r, "browTilt")];
+    return (
+      <svg viewBox="0 0 40 30" aria-hidden="true">
+        <g transform={`translate(20 ${11 - more(r, "browUp")}) rotate(${-turn * 1.3})`}>
+          <path className="filled" d={`M${-w} ${t / 2 + 2}Q${-w * 0.1} ${t / 2 - 2} ${w} 3Q${-w * 0.1} ${-t / 2 - 3} ${-w} ${-t / 2 + 2}z`} />
+        </g>
+        <path d="M9 25Q20 13 31 23" />
+      </svg>
+    );
+  }
+  if (r?.group === "Iris") {
+    const [w, h, p] = [8 * share(r, "irisWide"), 9.5 * share(r, "irisTall"), share(r, "pupil")];
+    return (
+      <svg viewBox="0 0 40 30" aria-hidden="true">
+        <ellipse cx={20} cy={15} rx={w} ry={h} />
+        <ellipse className="filled" cx={20} cy={15} rx={w * (cat ? 0.22 : 0.42) * p} ry={h * (cat ? Math.min(0.9, 0.75 * p) : 0.46 * p)} />
+      </svg>
+    );
+  }
+  if (r?.group === "Lashes") {
+    const [t, out] = [3.4 * share(r, "lash"), 5 * share(r, "wing")];
+    return (
+      <svg viewBox="0 0 40 30" aria-hidden="true">
+        <path className="filled" d={`M6 20C9 10 24 7 30 16L${30 + out} ${16 - out * 0.6}C${28 + out * 0.3} ${13 - t} 12 ${10 - t * 1.6} 6 20z`} />
+        <path d="M7 20C12 26 26 26 30 17" />
+      </svg>
+    );
+  }
   if (r?.group === "Nose") {
     const [out, up] = [9 * share(r, "nose"), more(r, "noseUp") * 0.9];
     return (
@@ -231,7 +272,7 @@ export function HeadPanel({ state, h, catalog }: { state: State; h: HeadState; c
         <span className="label">Name</span>
         <TextField label="Name" value={h.name} maxLength={40} multiline={false} onChange={(name) => edit({ do: "rename", name })} />
       </section>
-      <ObjectPanel object={h.style} catalog={catalog} onEdit={(action, gesture) => edit({ do: "style", action }, gesture)} />
+      <ObjectPanel object={h.style} catalog={catalog} without={PARTS} onEdit={(action, gesture) => edit({ do: "style", action }, gesture)} />
       {h.facts.needs && (
         <section>
           <p className="hint first">{h.facts.needs}</p>

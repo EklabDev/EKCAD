@@ -169,6 +169,40 @@ pub enum Style {
     Furry,
 }
 
+/// What makes a face its own. 1 is as the style has it, and lengths, in mm, and angles
+/// are what is added to that.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fine {
+    /// How wide and tall the iris is, and how far it is moved outward and up.
+    pub iris: DVec2,
+    pub iris_at: DVec2,
+    pub pupil: f64,
+    pub shine: f64,
+    /// How thick the lashes are, and how far their tip reaches out.
+    pub lash: f64,
+    pub wing: f64,
+    pub brow_wide: f64,
+    pub brow_thick: f64,
+    pub brow_out: f64,
+    pub brow_tilt: f64,
+    /// How thick a mouth is that is only a line.
+    pub line: f64,
+    pub ear_up: f64,
+    /// How far ears stand off, or how far those of an animal turn to the side.
+    pub ear_out: f64,
+    /// How far they lean back, or to the side.
+    pub ear_lean: f64,
+    pub ear_apart: f64,
+}
+impl Default for Fine {
+    fn default() -> Self {
+        Self {
+            iris: DVec2::ONE, iris_at: DVec2::ZERO, pupil: 1.0, shine: 1.0, lash: 1.0, wing: 1.0,
+            brow_wide: 1.0, brow_thick: 1.0, brow_out: 0.0, brow_tilt: 0.0, line: 1.0, ear_up: 0.0, ear_out: 0.0, ear_lean: 0.0, ear_apart: 1.0,
+        }
+    }
+}
+
 /// The sizes of a face, in mm.
 #[derive(Clone, Debug)]
 pub struct Face {
@@ -214,8 +248,12 @@ pub struct Face {
     pub muzzle_wide: f64,
     pub mouth_open: f64,
     pub ears: f64,
+    /// How far the face around the eyes turns to the front, from 0, where it follows
+    /// the round of the head, to 1.
+    pub eye_front: f64,
     /// The least depth from the skin to the eye pieces.
     pub eye_deep: f64,
+    pub fine: Fine,
     /// The holes to see through: how wide, and from one to the next.
     pub hole: f64,
     pub hole_step: f64,
@@ -248,7 +286,7 @@ impl Face {
             cheeks: 1.0, jaw: 1.0, point: 1.0, forehead: 1.0, profile: 0.0, nose: 1.0, nose_wide: 6.0, nose_up: 0.0, wings: 0.0,
             eye_apart: 98.0, eye_wide: 49.0, eye_tall: 35.0, eye_up: -25.0, eye_tilt: 4.0, lids: 0.0,
             mouth_wide: 32.0, mouth_at: 0.72, smile: 2.0, lips: 0.0, brow_up: 28.0, muzzle: 0.0, muzzle_wide: 45.0, mouth_open: 11.0,
-            ears: 1.0, eye_deep: 3.8, hole: 1.5, hole_step: 2.4, wall: 2.6, seam: 32.0, neck: 380.0,
+            ears: 1.0, eye_front: 0.40, eye_deep: 3.4, fine: Fine::default(), hole: 1.5, hole_step: 2.4, wall: 2.6, seam: 32.0, neck: 380.0,
             cover: Cover::Full, opens: Opens::Hinge, closing: Closing::Magnets, vents: false, parted: false, wig: Wig::None, band: 20.0, bed: None,
         }
     }
@@ -564,9 +602,8 @@ impl Details {
             // Only a hint of nostrils.
             out -= 0.18 * f.wings * bump(x - 0.80 * w, 0.45 * w) * bump(p.z - tip + 11.0 * k, 2.8 * k);
         }
-        // The eyes lie a little deeper than brow and cheek.
         let (ex, ez) = (f.eye_apart / 2.0, f.eye_up);
-        out -= 4.0 * k * bump(x - ex, 0.70 * f.eye_wide) * bump(p.z - ez, 0.80 * f.eye_tall);
+        out -= hollow(f, p);
         out += 2.5 * k * f.cheeks * bump(x - 0.52 * f.half, 32.0 * k) * bump(p.z - ez + 46.0 * k, 24.0 * k);
         if f.lids > 0.0 {
             // Like the edge of a lid, with a fold above it.
@@ -592,6 +629,114 @@ impl Details {
         }
         out
     }
+}
+
+/// The eyes lie a little deeper than brow and cheek.
+fn hollow(f: &Face, p: DVec3) -> f64 {
+    4.0 * f.size() * bump(p.x.abs() - f.eye_apart / 2.0, 0.70 * f.eye_wide) * bump(p.z - f.eye_up, 0.80 * f.eye_tall)
+}
+
+/// The face around an eye is flatter than the head and looks more to the front, so
+/// that the flat eye piece lies close behind it everywhere.
+struct Area {
+    /// Within this it is flat. It runs out from there.
+    edge: Vec<DVec2>,
+    /// How far the skin moves along y, as a square function around a middle.
+    by: [f64; 6],
+    middle: DVec2,
+    /// Where it begins beside the nose, and where all of it is reached.
+    from: [f64; 2],
+}
+impl Area {
+    /// How far around the opening it is even, and how far it runs out to the side, up and down.
+    const EVEN: f64 = 9.0;
+    const OUT: [f64; 3] = [42.0, 46.0, 58.0];
+    /// How much of the round of the head is left on it.
+    const ROUND: f64 = 0.10;
+
+    fn new(f: &Face, points: &[DVec3]) -> Option<Self> {
+        if f.eye_front <= 0.0 {
+            return None;
+        }
+        let opening = eye(f);
+        let edge = grow(&opening, Self::EVEN);
+        let near: Vec<DVec3> = points.iter().filter(|p| p.x > 0.0 && p.y < 0.0 && within(&edge, DVec2::new(p.x, p.z))).map(|p| *p + DVec3::Y * hollow(f, *p)).collect();
+        let was = plane(&near)?;
+        let middle = on_eye(f, [0.0, 0.0]);
+        let round = bowl(&near, middle, 1.0 / f.eye_wide)?;
+        // It turns about a line nearer to the nose, so what moves is the outer corner.
+        let at = on_eye(f, [-0.45, 0.0]);
+        let a = (was[0].atan() * (1.0 - f.eye_front.min(1.0))).tan();
+        let is = [a, was[1], was[2] + (was[0] - a) * at.x];
+        // From the round to the new plane, but for what is left of the round. A small turn leaves more.
+        let less = (1.0 - Self::ROUND) * ease(f.eye_front / 0.2);
+        let flat = |l: [f64; 3], k: f64| [k * (l[0] * middle.x + l[1] * middle.y + l[2]), k * l[0], k * l[1]];
+        let (new, old) = (flat(is, 1.0), flat(was, less - 1.0));
+        let by = std::array::from_fn(|i| new.get(i).unwrap_or(&0.0) + old.get(i).unwrap_or(&0.0) - less * round[i]);
+        let inner = opening.iter().map(|p| p.x).fold(f64::MAX, f64::min);
+        Some(Self { edge, by, middle, from: [0.0, inner - 2.0] })
+    }
+    /// How far the skin moves there, along y.
+    fn moves(&self, f: &Face, p: DVec3) -> f64 {
+        let q = DVec2::new(p.x.abs(), p.z);
+        if p.y > -4.0 {
+            return 0.0;
+        }
+        // Outside, it moves as much as the edge does on the way there, and less farther away.
+        let way = q - self.middle;
+        let edge = (0..self.edge.len()).find_map(|i| {
+            let (a, b) = (self.edge[i] - self.middle, self.edge[(i + 1) % self.edge.len()] - self.middle);
+            let (m, n) = (way.perp_dot(a), way.perp_dot(b));
+            let on = a.lerp(b, m / (m - n));
+            (m * n <= 0.0 && m != n && on.dot(way) > 0.0).then_some(on)
+        }).unwrap_or(DVec2::X);
+        // Without a corner where the one passes into the other.
+        let t = way.length() / edge.length();
+        let to = edge * if t < 0.8 { t } else { 0.8 + 0.3 * ((t - 0.8) / 0.3).tanh() };
+        let away = (way - edge * t.min(1.0)) / f.size();
+        let far = (away.x / Self::OUT[0]).hypot(away.y / Self::OUT[if away.y > 0.0 { 1 } else { 2 }]);
+        let share = ease(1.0 - far) * ease((q.x - self.from[0]) / (self.from[1] - self.from[0])) * ease((-4.0 - p.y) / 40.0);
+        let (d, b) = (to, self.by);
+        share * (b[0] + b[1] * d.x + b[2] * d.y + b[3] * d.x * d.x + b[4] * d.x * d.y + b[5] * d.y * d.y)
+    }
+}
+/// The square function around a middle that fits the depth of points best: what
+/// belongs to 1, x, z, x², x z and z². `scale` brings the measures near to 1.
+fn bowl(points: &[DVec3], middle: DVec2, scale: f64) -> Option<[f64; 6]> {
+    let mut m = [[0.0f64; 7]; 6];
+    for p in points {
+        let d = (DVec2::new(p.x, p.z) - middle) * scale;
+        let l = [1.0, d.x, d.y, d.x * d.x, d.x * d.y, d.y * d.y, p.y];
+        (0..6).for_each(|i| (0..7).for_each(|j| m[i][j] += l[i] * l[j]));
+    }
+    for i in 0..6 {
+        let best = (i..6).max_by(|a, b| m[*a][i].abs().total_cmp(&m[*b][i].abs()))?;
+        m.swap(i, best);
+        if m[i][i].abs() < 1e-9 {
+            return None;
+        }
+        let row = m[i];
+        for (_, other) in m.iter_mut().enumerate().filter(|(j, _)| *j != i) {
+            let k = other[i] / row[i];
+            other.iter_mut().zip(row).for_each(|(a, b)| *a -= k * b);
+        }
+    }
+    let s = [1.0, scale, scale, scale * scale, scale * scale, scale * scale];
+    Some(std::array::from_fn(|i| m[i][6] / m[i][i] * s[i]))
+}
+/// The plane y = a x + b z + c that fits points best.
+fn plane(points: &[DVec3]) -> Option<[f64; 3]> {
+    if points.len() < 3 {
+        return None;
+    }
+    let mid = points.iter().sum::<DVec3>() / points.len() as f64;
+    let (mut xx, mut xz, mut zz, mut xy, mut zy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for p in points.iter().map(|p| *p - mid) {
+        (xx, xz, zz, xy, zy) = (xx + p.x * p.x, xz + p.x * p.z, zz + p.z * p.z, xy + p.x * p.y, zy + p.z * p.y);
+    }
+    let d = xx * zz - xz * xz;
+    let (a, b) = ((xy * zz - zy * xz) / d, (zy * xx - xy * xz) / d);
+    (a.is_finite() && b.is_finite()).then(|| [a, b, mid.y - a * mid.x - b * mid.z])
 }
 
 /// A closed mesh around the middle, from the corner points of a cube that was blown up to a ball.
@@ -703,8 +848,16 @@ fn skin_of(f: &Face, fine: usize) -> Skin {
         let at = *p - DVec3::Z * up;
         Details::facing(f, *p) * (details.muzzle(f, at) + details.rest(f, at) + details.cat(f, *p))
     };
-    let shown = plain.iter().map(|p| *p - DVec3::Y * (near(p) + Details::facing(f, *p) * (details.nose(*p) + details.small(f, *p)))).collect();
+    let mut shown: Vec<DVec3> = plain.iter().map(|p| *p - DVec3::Y * (near(p) + Details::facing(f, *p) * (details.nose(*p) + details.small(f, *p)))).collect();
+    let bare: Vec<DVec3> = plain.iter().map(|p| *p - DVec3::Y * near(p)).collect();
     plain.iter_mut().for_each(|p| p.y -= near(p) + Details::facing(f, *p) * (0.5 * details.nose(*p) + details.small(f, *p).min(0.0)));
+    if let Some(area) = Area::new(f, &bare) {
+        let by: Vec<f64> = bare.par_iter().map(|p| area.moves(f, *p)).collect();
+        for ((p, q), by) in plain.iter_mut().zip(&mut shown).zip(by) {
+            p.y += by;
+            q.y += by;
+        }
+    }
     Skin { plain, shown, tris }
 }
 
@@ -809,13 +962,13 @@ fn lashes(f: &Face) -> Vec<DVec2> {
     let along: Vec<DVec2> = (2..=62).step_by(4).map(|i| edge[i]).collect();
     let n = along.len();
     let outer = grow(&edge, 1.0);
-    let thick = match f.style { Style::Anime => 0.10, Style::Doll => 0.055, Style::Furry => 0.075 } * f.eye_wide;
+    let thick = match f.style { Style::Anime => 0.10, Style::Doll => 0.055, Style::Furry => 0.075 } * f.eye_wide * f.fine.lash;
     let high = (0..n).rev().map(|i| {
         let t = i as f64 / (n - 1) as f64;
         let k = 2 + 4 * i;
         let out = (outer[k] - edge[k]).normalize_or_zero();
         // Thickest before the outer corner, where it ends in a tip.
-        edge[k] + out * thick * (0.15 + 0.95 * (1.6 * t).sin().powi(2) * t.sqrt()) + DVec2::new(1.0, 0.55) * f.eye_wide * 0.10 * t.powi(10)
+        edge[k] + out * thick * (0.15 + 0.95 * (1.6 * t).sin().powi(2) * t.sqrt()) + DVec2::new(1.0, 0.55) * f.eye_wide * 0.10 * f.fine.wing * t.powi(10)
     });
     along.iter().map(|p| *p + DVec2::ZERO).chain(high).collect()
 }
@@ -825,8 +978,15 @@ fn brow(f: &Face) -> Vec<DVec2> {
         Style::Doll => [[-0.86, 0.00], [-0.12, 0.09], [0.48, 0.07], [1.10, -0.14], [0.52, 0.21], [-0.12, 0.27], [-0.86, 0.17]],
         _ => [[-0.78, 0.02], [-0.12, 0.14], [0.44, 0.13], [0.98, -0.06], [0.46, 0.22], [-0.12, 0.25], [-0.80, 0.14]],
     };
-    let c = DVec2::new(f.eye_apart / 2.0, f.eye_up + f.brow_up);
-    round(&l.map(|[u, v]| c + DVec2::new(u, v) * k), 8)
+    let c = DVec2::new(f.eye_apart / 2.0 + f.fine.brow_out, f.eye_up + f.brow_up);
+    let turn = DVec2::from_angle(f.fine.brow_tilt.to_radians());
+    // The first three lie below, and the last three above them, the other way around.
+    let l: [DVec2; 7] = std::array::from_fn(|i| {
+        let [u, v] = l[i];
+        let even = if i == 3 { v } else { (v + l[6 - i][1]) / 2.0 };
+        c + turn.rotate(DVec2::new(u * f.fine.brow_wide, even + (v - even) * f.fine.brow_thick) * k)
+    });
+    round(&l, 8)
 }
 fn mouth(f: &Face) -> Vec<DVec2> {
     let (w, z, s, l) = (f.mouth_wide / 2.0, -f.mouth_at * f.chin, f.smile, f.lips);
@@ -835,7 +995,7 @@ fn mouth(f: &Face) -> Vec<DVec2> {
         return round(&p.map(|[u, up, t]| DVec2::new(u * w, z + s * up + l * t)), 8);
     }
     let p = [[-1.0, 1.0, 0.0], [-0.5, 0.25, 0.6], [0.0, 0.0, 0.9], [0.5, 0.25, 0.6], [1.0, 1.0, 0.0], [0.5, 0.25, -0.7], [0.0, 0.0, -1.0], [-0.5, 0.25, -0.7]];
-    round(&p.map(|[u, up, t]| DVec2::new(u * w, z + s * up + 0.9 * t)), 8)
+    round(&p.map(|[u, up, t]| DVec2::new(u * w, z + s * up + 0.9 * f.fine.line * t)), 8)
 }
 
 /// A smooth outline, this much larger all around. It runs either way.
@@ -879,14 +1039,7 @@ impl Seat {
     pub fn new(f: &Face, s: &Skin, normals: &[DVec3]) -> Self {
         let edge = grow(&eye(f), REST + 0.5);
         let near: Vec<usize> = (0..s.shown.len()).filter(|i| normals[*i].y < 0.0 && s.shown[*i].y < 0.0 && within(&edge, DVec2::new(s.shown[*i].x, s.shown[*i].z))).collect();
-        // The plane that fits the skin around the eye best: y = a x + b z + c.
-        let mid = near.iter().map(|i| s.shown[*i]).sum::<DVec3>() / near.len() as f64;
-        let (mut xx, mut xz, mut zz, mut xy, mut zy) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        for p in near.iter().map(|i| s.shown[*i] - mid) {
-            (xx, xz, zz, xy, zy) = (xx + p.x * p.x, xz + p.x * p.z, zz + p.z * p.z, xy + p.x * p.y, zy + p.z * p.y);
-        }
-        let d = xx * zz - xz * xz;
-        let (a, b) = ((xy * zz - zy * xz) / d, (zy * xx - xy * xz) / d);
+        let [a, b, _] = plane(&near.iter().map(|i| s.shown[*i]).collect::<Vec<_>>()).unwrap_or_default();
         let out = DVec3::new(a, -1.0, b).normalize();
         let side = DVec3::Z.cross(out).normalize();
         let c = on_eye(f, [0.0, 0.0]);
@@ -928,6 +1081,21 @@ impl Seat {
         [0, 76, 96].map(|i| self.flat(edge[i])).to_vec()
     }
 }
+/// How far each corner of the eye lies behind the skin, and the way its piece faces, in
+/// degrees to the side and up: inner corner, top, outer corner, bottom.
+pub fn eye_depths(f: &Face) -> ([f64; 4], [f64; 2]) {
+    let s = skin(f);
+    let ns = normals(&s.shown, &s.tris);
+    let seat = Seat::new(f, &s, &ns);
+    let edge = eye(f);
+    let end = |by: fn(&DVec2) -> f64| *edge.iter().max_by(|a, b| by(a).total_cmp(&by(b))).unwrap();
+    let deep = [end(|p| -p.x), end(|p| p.y), end(|p| p.x), end(|p| -p.y)].map(|c| {
+        let near = (0..s.shown.len()).filter(|i| ns[*i].y < 0.0 && s.shown[*i].y < 0.0).map(|i| s.shown[i]);
+        let on = near.min_by(|a, b| DVec2::new(a.x, a.z).distance(c).total_cmp(&DVec2::new(b.x, b.z).distance(c))).unwrap();
+        (on - seat.at).dot(seat.out)
+    });
+    (deep, [seat.out.x.atan2(-seat.out.y).to_degrees(), seat.out.z.asin().to_degrees()])
+}
 /// The same on the other side of the head.
 fn mirrored(m: &Manifold) -> Result<Manifold, String> {
     let mut m = from_manifold(m)?;
@@ -953,7 +1121,7 @@ impl Drawn {
             Style::Doll => (DVec2::new(-0.03, 0.10), DVec2::splat(0.325 * f.eye_wide)),
             Style::Furry => (DVec2::new(0.0, 0.02), DVec2::new(0.36 * f.eye_wide, 0.50 * f.eye_tall)),
         };
-        let c = on_eye(f, [c.x, c.y]);
+        let (c, r) = (on_eye(f, [c.x, c.y]) + f.fine.iris_at, r * f.fine.iris);
         let oval = |c: DVec2, r: DVec2| -> Vec<DVec2> { (0..72).map(|i| c + DVec2::from_angle(i as f64 / 72.0 * std::f64::consts::TAU) * r).collect() };
         let flat = |l: Vec<DVec2>| -> Vec<DVec2> { l.into_iter().map(|p| seat.flat(p)).collect() };
         // The shadow of the lid: the upper part of the iris, with a round lower edge.
@@ -962,9 +1130,9 @@ impl Drawn {
         let mut cap: Vec<DVec2> = (0..=48).map(|i| from + (std::f64::consts::PI - 2.0 * from) * arc(i, 48)).map(|a| c + DVec2::from_angle(a) * r).collect();
         cap.extend((1..24).map(|i| -1.0 + 2.0 * arc(i, 24)).map(|u| c + DVec2::new(u * from.cos(), from.sin() + 0.24 * (1.0 - u * u)) * r));
         // A cat has a slit.
-        let pupil = if f.style == Style::Furry { oval(c, DVec2::new(0.25, 0.80) * r) } else { oval(c - DVec2::Y * 0.06 * r.y, DVec2::new(0.42, 0.46) * r) };
+        let pupil = if f.style == Style::Furry { oval(c, DVec2::new(0.25 * f.fine.pupil, 0.80 * f.fine.pupil.min(1.15)) * r) } else { oval(c - DVec2::Y * 0.06 * r.y, DVec2::new(0.42, 0.46) * f.fine.pupil * r) };
         let shine = [1.0, -1.0].map(|way: f64| {
-            vec![flat(oval(c + DVec2::new(-0.44 * way, 0.44) * r, DVec2::new(0.23, 0.21) * r)), flat(oval(c + DVec2::new(0.42 * way, -0.50) * r, DVec2::new(0.12, 0.11) * r))]
+            vec![flat(oval(c + DVec2::new(-0.44 * way, 0.44) * r, DVec2::new(0.23, 0.21) * f.fine.shine * r)), flat(oval(c + DVec2::new(0.42 * way, -0.50) * r, DVec2::new(0.12, 0.11) * f.fine.shine * r))]
         });
         Self { iris: flat(oval(c, r * 0.93)), ring: flat(oval(c, r)), dark: vec![flat(cap), flat(pupil)], shine }
     }
@@ -1301,9 +1469,9 @@ pub fn build_for(f: &Face, w: &Wearer, colors: [u8; 6]) -> Result<Built, String>
     let span = |l: &mut dyn Iterator<Item = f64>| l.fold([f64::MAX, f64::MIN], |[a, b], v| [a.min(v), b.max(v)]);
     let eyes_high = span(&mut front_ends.iter().map(|p| p.z));
     let eyes_wide = span(&mut front_ends.iter().map(|p| p.x.abs()));
-    let brow_top = lean(DVec3::new(0.0, -0.9 * f.front, f.eye_up + f.brow_up + 0.16 * f.eye_wide + 3.0), 1.0).z.max(eyes_high[1]);
+    let brow_top = lean(DVec3::new(0.0, -0.9 * f.front, self::brow(f).iter().map(|p| p.y).fold(f.eye_up + f.brow_up + 0.16 * f.eye_wide, f64::max) + 3.0), 1.0).z.max(eyes_high[1]);
     let hair = lean(DVec3::new(0.0, -0.9 * f.front, work::hairline(f, 0.0)), 1.0).z + 3.0;
-    let ear = lean(DVec3::new(0.0, EAR.x, EAR.y), 1.0).z;
+    let ear = lean(DVec3::new(0.0, EAR.x, EAR.y + f.fine.ear_up), 1.0).z;
     let has_front = |front: bool| front || f.cover == Cover::Most;
     let held: Vec<(DVec3, f64)> = work::posts(f, &su.plain, &up_normals, edge)?.iter().map(|p| (p.middle, p.r + 9.0)).collect();
     let plans: Vec<_> = halves.iter().map(|front| {
@@ -1458,7 +1626,7 @@ fn area(l: &[DVec2]) -> f64 {
 /// The opening between the lips.
 fn parted(f: &Face) -> Vec<DVec2> {
     let (w, z) = (f.mouth_wide / 2.0, -f.mouth_at * f.chin);
-    let (long, high) = if f.lips > 0.0 { (0.66, 0.34 * f.lips) } else { (0.95, 1.25) };
+    let (long, high) = if f.lips > 0.0 { (0.66, 0.34 * f.lips) } else { (0.95, 1.25 * f.fine.line.max(1.0)) };
     let edge = |i: i32, way: f64| {
         let u = i as f64 / 16.0;
         DVec2::new(u * long * w, z + f.smile * (u * long).powi(2) + way * high * (1.0 - u * u).max(0.0).sqrt())
@@ -1467,7 +1635,7 @@ fn parted(f: &Face) -> Vec<DVec2> {
 }
 
 /// The middle of the ears, to the back and up.
-const EAR: DVec2 = DVec2::new(4.0, -39.0);
+pub const EAR: DVec2 = DVec2::new(4.0, -39.0);
 
 /// How far the seam leans back toward the neck.
 const LEAN: f64 = 8.0;
@@ -1481,8 +1649,10 @@ fn lean(p: DVec3, way: f64) -> DVec3 {
 fn ears(f: &Face, s: &Skin, np: &[DVec3], color: u8) -> Result<Manifold, String> {
     let (ways, tris) = ball(40);
     let size = f.ears * DVec3::new(8.5, 18.5, 30.0);
+    let at = DVec2::new(EAR.x, EAR.y + f.fine.ear_up);
+    let (off, back_by) = (0.20 + f.fine.ear_out.to_radians().tan(), 0.16 + f.fine.ear_lean.to_radians().tan());
     // The plane that touches the skin where the ear is.
-    let under: Vec<usize> = (0..s.plain.len()).filter(|i| s.plain[*i].x > 0.0 && ((s.plain[*i].y - EAR.x) / size.y).hypot((s.plain[*i].z - EAR.y) / size.z) < 0.9).collect();
+    let under: Vec<usize> = (0..s.plain.len()).filter(|i| s.plain[*i].x > 0.0 && ((s.plain[*i].y - at.x) / size.y).hypot((s.plain[*i].z - at.y) / size.z) < 0.9).collect();
     if under.is_empty() {
         return Err("The head has no place for its ears.".into());
     }
@@ -1491,7 +1661,7 @@ fn ears(f: &Face, s: &Skin, np: &[DVec3], color: u8) -> Result<Manifold, String>
     let up = (DVec3::Z - out * out.z).normalize();
     let back = up.cross(out);
     let back = if back.y < 0.0 { -back } else { back };
-    let middle = DVec3::new((far - EAR.x * out.y - EAR.y * out.z) / out.x, EAR.x, EAR.y);
+    let middle = DVec3::new((far - at.x * out.y - at.y * out.z) / out.x, at.x, at.y);
     let place = |way: &DVec3, side: f64| {
         let (a, b) = (way.y, way.z);
         let r = a.hypot(b);
@@ -1499,7 +1669,7 @@ fn ears(f: &Face, s: &Skin, np: &[DVec3], color: u8) -> Result<Manifold, String>
         let relief = if way.x > 0.0 { 0.34 * bump(r - 0.80, 0.16) + 0.16 * bump(r - 0.46, 0.13) * (0.5 + 0.5 * b) - 0.95 * bump((a + 0.16).hypot(0.75 * (b + 0.16)), 0.42) } else { 0.0 };
         let p = DVec3::new(way.x + relief * way.x.max(0.0).sqrt(), a, b) * size;
         // Standing off a little at the rear edge, leaning back at the top, and narrower below.
-        let p = DVec3::new(p.x + 0.20 * p.y, p.y + 0.16 * p.z, p.z);
+        let p = DVec3::new(p.x + off * p.y, p.y + back_by * p.z, p.z);
         let p = if b < 0.0 { DVec3::new(p.x, p.y * (1.0 + b * 0.30), p.z) } else { p };
         let p = middle + out * (p.x + 2.0) + back * p.y + up * p.z;
         DVec3::new(p.x * side, p.y, p.z)
@@ -1518,7 +1688,7 @@ fn ears(f: &Face, s: &Skin, np: &[DVec3], color: u8) -> Result<Manifold, String>
 
 /// Where the ears of an animal stand, at the side where x is positive.
 fn cat_foot(f: &Face, s: &Skin) -> Result<DVec3, String> {
-    let spot = DVec2::new(0.55 * f.half, -0.06 * f.front);
+    let spot = DVec2::new(0.55 * f.fine.ear_apart * f.half, -0.06 * f.front);
     let far = |p: &DVec3| DVec2::new(p.x, p.y).distance_squared(spot);
     s.plain.iter().filter(|p| p.z > 0.4 * f.crown).min_by(|a, b| far(a).total_cmp(&far(b))).copied().ok_or("The head has no top.".into())
 }
@@ -1530,7 +1700,7 @@ fn cat_ears(f: &Face, s: &Skin, color: u8) -> Result<Vec<(Manifold, Manifold, Ma
     let (wide, tall, deep) = (41.0 * k, 78.0 * k, 4.0 * k);
     let foot = cat_foot(f, s)?;
     // Leaning out, and opening to the front and a little to the side.
-    let (lean, turn) = (20f64.to_radians(), 24f64.to_radians());
+    let (lean, turn) = ((20.0 + f.fine.ear_lean).to_radians(), (24.0 + f.fine.ear_out).to_radians());
     let up = DVec3::new(lean.sin(), 0.0, lean.cos());
     let ahead = DVec3::new(turn.sin(), -turn.cos(), 0.0);
     let ahead = (ahead - up * ahead.dot(up)).normalize();
@@ -1557,6 +1727,8 @@ fn cat_ears(f: &Face, s: &Skin, color: u8) -> Result<Vec<(Manifold, Manifold, Ma
     }).collect();
     let ear = solid(&points, &tris, color)?;
     let ear = if ear.volume() > 0.0 { ear } else { solid(&points, &tris.iter().map(|t| [t[0], t[2], t[1]]).collect::<Vec<_>>(), color)? };
+    // Large ones that stand close together do not grow into each other.
+    let ear = ear.trim_by_plane([1.0, 0.0, 0.0], 0.3);
     let pin = |r: f64, long: f64| -> Result<Manifold, String> {
         let l: Loops = [-0.45, 0.45].iter().map(|u| {
             let c = DVec2::new(u * wide, bowl(*u, 0.98 * wide) + 0.36 * wide);
@@ -1756,6 +1928,7 @@ pub fn spare(f: &Face, w: &Wearer) -> Vec<(&'static str, f64)> {
 /// their share of it, the wall and the hardware their size.
 pub fn fitted(f: &Face, w: &Wearer) -> (Face, f64) {
     let larger = |k: f64| {
+        let fine = Fine { iris_at: f.fine.iris_at * k, brow_out: f.fine.brow_out * k, ear_up: f.fine.ear_up * k, ..f.fine.clone() };
         // The ears of a cat grow with the head by themselves.
         let ears = if f.style == Style::Furry { f.ears } else { f.ears * k };
         Face {
@@ -1763,7 +1936,7 @@ pub fn fitted(f: &Face, w: &Wearer) -> (Face, f64) {
             nose_up: f.nose_up * k, nose_wide: f.nose_wide * k, brow_up: f.brow_up * k, wings: f.wings * k, lids: f.lids * k, lips: f.lips * k,
             muzzle_wide: f.muzzle_wide * k, mouth_open: f.mouth_open * k, seam: f.seam * k,
             eye_apart: f.eye_apart * k, eye_wide: f.eye_wide * k, eye_tall: f.eye_tall * k, eye_up: f.eye_up * k,
-            mouth_wide: f.mouth_wide * k, smile: f.smile * k, ears, neck: w.neck, ..f.clone()
+            mouth_wide: f.mouth_wide * k, smile: f.smile * k, ears, fine, neck: w.neck, ..f.clone()
         }
     };
     let fits = |k: f64, fine: usize| seated_in(&larger(k), w, fine).1.iter().all(|(_, r)| *r >= 0.0);

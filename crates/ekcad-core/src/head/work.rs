@@ -281,7 +281,7 @@ pub(super) fn bands(sh: &Shell, front: Manifold) -> Result<Manifold, String> {
     let Shell { f, s, np, outside, color, .. } = *sh;
     let long = f.band + 2.0;
     // Clear of the ear, which ends about here.
-    let above = lean(DVec3::new(0.0, EAR.x, EAR.y + 32.0 * f.ears.max(0.8)), 1.0).z + long / 2.0 + 7.0;
+    let above = lean(DVec3::new(0.0, EAR.x, EAR.y + f.fine.ear_up + 32.0 * f.ears.max(0.8)), 1.0).z + long / 2.0 + 7.0;
     let y = f.seam - 11.0;
     let find = |far: &dyn Fn(&DVec3) -> f64| s.plain.iter().zip(np).filter(|(p, _)| p.z > -20.0 && p.x > -0.1).min_by(|(a, _), (b, _)| far(a).total_cmp(&far(b))).ok_or("The head has no sides.");
     let side = find(&|p| (p.y - y).powi(2) + (p.z - above).powi(2) + if p.x < 5.0 { 1e6 } else { 0.0 })?;

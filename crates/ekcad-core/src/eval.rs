@@ -548,7 +548,7 @@ fn along_path(d: &Drawing, curves: &[crate::sketch::Id], n: usize, turn: bool) -
 
 /// Raise this when the same step starts giving a different shape, so that files
 /// saved by older versions are rebuilt instead of showing their old result.
-const RECIPE: u32 = 8;
+const RECIPE: u32 = 9;
 
 /// Changes whenever a step's own geometry would. Moving the result does not
 /// count, but moving something it was made from does.

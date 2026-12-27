@@ -7,10 +7,10 @@ A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQU
 - **Sculpt:** brushes, protected areas, painting, even remesh and fewer triangles
 - **Made to size:** objects made from a list of settings, with presets (new in 1.1)
 - **Keyboard:** keycaps in eight profiles, for one key or a whole ISO or ANSI set, from a KiCad board or a Keyboard Layout Editor file, with a clicker and a fit strip. A tilted case with a plate around your own board, from a KiCad file or from Gerber and drill files (new in 1.1)
-- **Lithophane:** pictures that show when light comes through them, in white or in color, flat, curved, double curved or wavy, with a frame, a foot or a stand, a preview lit from behind, and a card to measure your filaments (new in 1.1)
+- **Lithophane:** pictures that show when light comes through them, in white or in color, flat, curved, double curved or wavy, with a frame, a foot or a stand, a preview lit from behind and of each layer of color, and a card to measure your filaments (new in 1.1)
 - **SCAD:** shapes from OpenSCAD files, with a settings panel, the code beside the view, and a new result when a file changes. Needs a current [OpenSCAD](https://openscad.org/downloads.html#snapshots) on the Mac (new in 1.1)
 - **AI:** AI apps on this Mac, such as Claude, can work in the open design over MCP. Off until you switch it on (new in 1.1)
-- **Heads:** heads to wear in anime, doll or furry style, made to your measurements, with separate eye pieces, a hinge or a lift-off back, openings for air, marks on your own reference pictures, and sculpting that leaves the inside alone (new in 1.2)
+- **Heads:** heads to wear in anime, doll or furry style, made to your measurements, each part of the face tuned with sliders, with separate eye pieces, a hinge or a lift-off back, openings for air, marks on your own reference pictures, and sculpting that leaves the inside alone (new in 1.2)
 - **Maps:** a model of a real place from OpenStreetMap, with ground, buildings, roads, water and green areas as layers (new in 1.2)
 - **Blocks:** building with whole, part, slanted and round blocks that turn to the side they are put on, with mirrors (new in 1.2)
 - **Blocks, Heads, Keyboard, Lithophane, Maps, Mechanism, SCAD, Sign, Track:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar

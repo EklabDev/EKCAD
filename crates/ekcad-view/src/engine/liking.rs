@@ -185,6 +185,8 @@ impl Engine {
         if let Some(side) = there {
             self.heading.iter_mut().for_each(|h| h.follow = true);
             self.look_at_head(if side { -std::f64::consts::PI } else { -std::f64::consts::FRAC_PI_2 });
+            // It may have been close to one part of the face.
+            self.fit_again();
         }
     }
 
@@ -204,12 +206,12 @@ impl Engine {
     /// The plane of a side in the world, before the head, and how much larger it is than the settings say.
     fn sheet_plane(&self, side: bool) -> Option<(Placement, f64)> {
         let step = self.head_step()?;
-        let front = self.items.iter().filter(|i| i.id.0 == step && i.id.1 < 16).min_by_key(|i| i.id.1)?;
+        let front = self.head_place()?;
         let k = self.shown.heads.get(&step).map_or(1.0, |f| f.larger.max(1.0));
         let (x, y) = if side { (-DVec3::Y, DVec3::NEG_X) } else { (DVec3::X, DVec3::NEG_Y) };
         let rot = glam::DMat3::from_cols(x, DVec3::Z, y);
         let own = Placement { pos: y * 260.0, rot: DQuat::from_mat3(&rot), ..Placement::default() };
-        Some((front.place.then(&own), k))
+        Some((front.then(&own), k))
     }
     fn in_world(&self, side: bool, p: DVec2) -> Option<Vec3> {
         let (plane, k) = self.sheet_plane(side)?;
@@ -252,7 +254,7 @@ impl Engine {
     }
     pub(super) fn press_head(&mut self, at: Vec2) -> Option<Drag> {
         if !self.is_matching() {
-            return Some(Drag::Orbit { click: false });
+            return Some(Drag::Orbit { click: true });
         }
         // Turning the view would take the picture away from the head.
         let Some(mark) = self.mark_at(at) else { return Some(Drag::Pan) };

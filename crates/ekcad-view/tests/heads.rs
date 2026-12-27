@@ -24,7 +24,7 @@ fn a_head_from_start_to_done() {
     assert!(app.last.warning.is_none() && app.last.steps[0].problem.is_none(), "{:?}", app.last.steps);
     assert_eq!((app.last.steps.len(), app.last.steps[0].kind.as_ref(), app.last.bodies.len()), (1, "head", 11));
     assert!(h.facts.rows.len() > 4 && !h.removed);
-    assert_eq!(h.picked.len(), 5, "at first it is the standard of every group: {:?}", h.picked);
+    assert_eq!(h.picked.len(), 8, "at first it is the standard of every group: {:?}", h.picked);
 
     // Something from the shelf is one step for undo.
     let h = act(&mut app, HeadEdit::Pick { group: "Eyes".into(), name: "Large".into() });
@@ -270,4 +270,37 @@ fn sculpting_goes_on_over_all_pieces_of_a_cut_head() {
     app.act(Command::Undo);
     assert_eq!(sculpts(&app.last), 1);
     assert!(app.last.can_undo);
+}
+
+#[test]
+fn a_part_of_the_face_is_focused_and_tuned() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path());
+    let h = act(&mut app, HeadEdit::Open { step: None });
+    assert_eq!(h.part, "Face");
+    app.shot("part-face");
+    for part in ekcad_core::heads::PARTS {
+        let h = act(&mut app, HeadEdit::Focus { part: part.into() });
+        assert_eq!(h.part, part);
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        app.shot(&format!("part-{part}"));
+    }
+    // The view stays at the eyes while they change.
+    act(&mut app, HeadEdit::Focus { part: "Eyes".into() });
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    set(&mut app, "irisWide", "70".into());
+    let h = set(&mut app, "ears", Value::On(false));
+    assert_eq!((h.part, value(&h, "irisWide")), ("Eyes", Some("70".into())));
+    let h = act(&mut app, HeadEdit::Reset { part: "Iris".into() });
+    assert_eq!((value(&h, "irisWide"), value(&h, "ears")), (Some("100".into()), Some(Value::On(false))));
+    // A click on the head finds the part. The middle of the view lies between the eyes.
+    act(&mut app, HeadEdit::Focus { part: "Mouth".into() });
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    act(&mut app, HeadEdit::Rename { name: "A".into() });
+    app.click(SIZE / 2.0, false);
+    assert_eq!(app.last.head.as_ref().unwrap().part, "Mouth");
+    act(&mut app, HeadEdit::Focus { part: "Face".into() });
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    app.click(glam::Vec2::new(SIZE.x / 2.0, SIZE.y * 0.2), false);
+    assert_eq!(app.last.head.as_ref().unwrap().part, "Face");
 }
