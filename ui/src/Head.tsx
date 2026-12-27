@@ -1,12 +1,13 @@
-import { type Catalog, head as edit, type HeadState, type Ready, type State } from "./engine";
+import { type Catalog, head as edit, type HeadState, type LikeState, type Ready, type State } from "./engine";
 import { TextField } from "./fields";
+import { askPicture } from "./files";
 import { ObjectPanel } from "./Object";
 
 const STYLES: [string, string][] = [["anime", "Anime"], ["doll", "Doll"], ["furry", "Furry"]];
 const SHOWN: [string, string, string][] = [
   ["closed", "Closed", "As it is worn"],
-  ["open", "Open", "The back swung up on its hinge"],
-  ["apart", "Apart", "The pieces side by side, with the eyes flat on their faces"],
+  ["open", "Open", "The back swung up on its hinge, or taken off"],
+  ["apart", "Apart", "The pieces side by side as they lie on the bed, with the eyes flat on their faces"],
 ];
 /** From where one looks. From the side the face looks to the right. */
 const VIEWS: [string, number][] = [["Front", -Math.PI / 2], ["Turned", -Math.PI * 0.72], ["Side", -Math.PI]];
@@ -56,6 +57,19 @@ export function HeadTools({ state, h, catalog }: { state: State; h: HeadState; c
           {SHOWN.map(([key, name, about]) => <button key={key} title={about} aria-pressed={show === key} onClick={() => set("show", key)}>{name}</button>)}
         </div>
       </section>
+      {h.like && <Pictures like={h.like} />}
+      {h.skins.length > 0 && (
+        <section>
+          <h2>Sculpt the outside</h2>
+          <div className="stack names">
+            {h.skins.map(([slot, name, done]) => (
+              <button key={slot} title="Opens the brushes. Only the outside can change, and your work stays when you change a setting." onClick={() => edit({ do: "sculpt", slot, triangles: 200_000 })}>
+                {name}{done && <small> sculpted</small>}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       <section>
         <h2>Heads</h2>
         <div className="stack names">
@@ -67,6 +81,66 @@ export function HeadTools({ state, h, catalog }: { state: State; h: HeadState; c
         <button className="wide primary" onClick={() => edit({ do: "close" })}>Done</button>
       </section>
     </aside>
+  );
+}
+
+// ---- Making it like a picture ----
+
+function Pictures({ like }: { like: LikeState }) {
+  const choose = async (side: boolean) => {
+    const path = await askPicture();
+    if (path) edit({ do: "picture", side, path });
+  };
+  return (
+    <section>
+      <h2>Make it like a picture</h2>
+      {[false, true].map((side) => {
+        const name = side ? "Side" : "Front";
+        const sheet = like.sheets.find((s) => s.side === side);
+        if (!sheet) return <button key={name} className="wide" onClick={() => void choose(side)}>{side ? "Add a picture from the side" : "Add a picture from the front"}</button>;
+        const open = like.side === side;
+        const put = sheet.marks.filter((m) => m[1]).length;
+        return (
+          <div key={name} className="stack names">
+            <button aria-pressed={open} title={sheet.name} onClick={() => edit({ do: "match", side: open ? null : side })}>
+              {name} <small>{put} of {sheet.marks.length} marks</small>
+            </button>
+            {open && (
+              <>
+                <p className="hint">{like.hot !== null ? sheet.marks[like.hot]?.[0] : "Drag the blue marks to the same places on the picture. The head follows once there are three."}</p>
+                <label className="field">
+                  <span>See through</span>
+                  <input type="range" min={5} max={100} value={Math.round(sheet.opacity * 100)} onChange={(e) => edit({ do: "pictureLook", side, opacity: Number(e.target.value) / 100, flipped: null }, 7001 + Number(side))} />
+                </label>
+                {side && <button onClick={() => edit({ do: "pictureLook", side, opacity: null, flipped: !sheet.flipped })}>{sheet.flipped ? "Show it as it is" : "The face looks left: mirror it"}</button>}
+                {put > 0 && <button onClick={() => edit({ do: "unmark", side, mark: null })}>Take the marks off</button>}
+                <button onClick={() => void choose(side)}>Another picture</button>
+                <button onClick={() => edit({ do: "noPicture", side })}>Remove the picture</button>
+              </>
+            )}
+          </div>
+        );
+      })}
+      {like.off && <p className="hint">Marks and head are {like.off[0].toFixed(1)} mm apart on average. Farthest: {like.off[2].toLowerCase()}, {like.off[1].toFixed(1)} mm.</p>}
+      {like.sheets.length > 0 && <p className="hint">An AI app that is connected can also look at the pictures and suggest settings.</p>}
+    </section>
+  );
+}
+
+function Suggestion({ s }: { s: NonNullable<LikeState["suggestion"]> }) {
+  return (
+    <section className="report" aria-live="polite">
+      <h2>Suggested by {s.who}</h2>
+      <p className="hint first">{s.note}</p>
+      <table className="gears facts">
+        <tbody>{s.rows.map(([name, from, to]) => <tr key={name}><td>{name}</td><td>{from} → {to}</td></tr>)}</tbody>
+      </table>
+      <p className="hint">You see it on the head now. Nothing is changed until you use it.</p>
+      <div className="actions">
+        <button className="primary" onClick={() => edit({ do: "suggested", accept: true })}>Use it</button>
+        <button onClick={() => edit({ do: "suggested", accept: false })}>Decline</button>
+      </div>
+    </section>
   );
 }
 
@@ -142,24 +216,27 @@ export function HeadPanel({ state, h, catalog }: { state: State; h: HeadState; c
   const row = state.steps.find((s) => s.id === h.step);
   return (
     <>
-      <section className="report">
-        {row?.problem && <p className="warning first">{row.problem}</p>}
-        <table className="gears facts">
-          <tbody>{h.facts.rows.map(([name, value]) => <tr key={name}><td>{name}</td><td>{value}</td></tr>)}</tbody>
-        </table>
-        {row?.note && <p className="hint">{row.note}</p>}
-        {h.removed && <button className="wide" onClick={() => edit({ do: "restore" })}>Bring back deleted pieces</button>}
-      </section>
+      {h.like?.suggestion && <Suggestion s={h.like.suggestion} />}
+      {(h.facts.rows.length > 0 || row?.problem || h.removed) && (
+        <section className="report">
+          {row?.problem && <p className="warning first">{row.problem}</p>}
+          <table className="gears facts">
+            <tbody>{h.facts.rows.map(([name, value]) => <tr key={name}><td>{name}</td><td>{value}</td></tr>)}</tbody>
+          </table>
+          {row?.note && <p className="hint">{row.note}</p>}
+          {h.removed && <button className="wide" onClick={() => edit({ do: "restore" })}>Bring back deleted pieces</button>}
+        </section>
+      )}
       <section className="text">
         <span className="label">Name</span>
         <TextField label="Name" value={h.name} maxLength={40} multiline={false} onChange={(name) => edit({ do: "rename", name })} />
       </section>
       <ObjectPanel object={h.style} catalog={catalog} onEdit={(action, gesture) => edit({ do: "style", action }, gesture)} />
-      <section>
-        <p className="hint first">
-          The halves need a rod of 4 mm for the hinge, 50 mm long. The seam takes 2 pairs of magnets of 8 × 3 mm below and 2 pairs of 5 × 2 mm above. Each eye takes 3 pairs of 5 × 2 mm. Put the magnets in so that they pull.
-        </p>
-      </section>
+      {h.facts.needs && (
+        <section>
+          <p className="hint first">{h.facts.needs}</p>
+        </section>
+      )}
     </>
   );
 }

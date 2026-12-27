@@ -11,9 +11,12 @@ use crate::geom::{from_manifold, to_manifold};
 use crate::mesh::TriMesh;
 use crate::parts::slab;
 use crate::planar::Loops;
-use glam::{DVec2, DVec3, Vec3};
+use glam::{DQuat, DVec2, DVec3, Vec3};
 use manifold3d::Manifold;
 use rayon::prelude::*;
+
+mod work;
+pub use work::{AIR, AIR_APART, Air, Closing, Cover, Opens, Place, Wig, air, lie};
 
 /// How finely the skin is divided: squares along one edge of the cube it is made from.
 const FINE: usize = 136;
@@ -221,6 +224,17 @@ pub struct Face {
     pub seam: f64,
     /// How far around a neck may be that the closed head goes around.
     pub neck: f64,
+    pub cover: Cover,
+    pub opens: Opens,
+    pub closing: Closing,
+    /// Holes for air under the hair, and whether the lips are open a little.
+    pub vents: bool,
+    pub parted: bool,
+    pub wig: Wig,
+    /// How wide the bands of a half face are.
+    pub band: f64,
+    /// The size of the printer it is cut for.
+    pub bed: Option<DVec3>,
 }
 impl Default for Face {
     fn default() -> Self {
@@ -235,6 +249,7 @@ impl Face {
             eye_apart: 98.0, eye_wide: 49.0, eye_tall: 35.0, eye_up: -25.0, eye_tilt: 4.0, lids: 0.0,
             mouth_wide: 32.0, mouth_at: 0.72, smile: 2.0, lips: 0.0, brow_up: 28.0, muzzle: 0.0, muzzle_wide: 45.0, mouth_open: 11.0,
             ears: 1.0, eye_deep: 3.8, hole: 1.5, hole_step: 2.4, wall: 2.6, seam: 32.0, neck: 380.0,
+            cover: Cover::Full, opens: Opens::Hinge, closing: Closing::Magnets, vents: false, parted: false, wig: Wig::None, band: 20.0, bed: None,
         }
     }
     pub fn doll() -> Self {
@@ -700,6 +715,32 @@ pub fn side_line(f: &Face) -> Vec<DVec2> {
     (4..=180).map(|i| i as f64 / 200.0 * (f.crown + f.chin) - f.chin).map(|z| DVec2::new(details.side.at(z) + details.nose.at(z), z)).collect()
 }
 
+/// Where the marks of a picture belong, from the front and from the side.
+/// See `like` for what each of them is.
+pub(crate) fn spots(f: &Face) -> ([DVec2; 12], [DVec2; 5]) {
+    let sections = Sections::new(f);
+    let wide = |z: f64| sections.wide.at(z).max(0.0).sqrt();
+    let edge = eye(f);
+    let end = |high: bool| edge.iter().copied().max_by(|a, b| if high { a.y.total_cmp(&b.y) } else { b.y.total_cmp(&a.y) }).unwrap();
+    let lips = -f.mouth_at * f.chin;
+    let (w, j, m) = (wide(f.eye_up), wide(lips), f.mouth_wide / 2.0);
+    let front = [
+        DVec2::new(-w, f.eye_up), DVec2::new(w, f.eye_up), DVec2::new(-j, lips), DVec2::new(j, lips),
+        edge[60], edge[0], end(true), end(false),
+        DVec2::new(-m, lips + f.smile), DVec2::new(m, lips + f.smile), DVec2::new(0.0, lips), DVec2::new(0.0, -f.chin),
+    ];
+    let details = Details::new(f, &[[-f.chin, 0.0], [f.crown, 0.0]]);
+    let side = |z: f64| DVec2::new(details.side.at(z) + details.nose.at(z), z);
+    // On the outline of a style these are always at the same share of the height.
+    let shape = Outline::of(f);
+    let find = |low: f64, high: f64, out: bool| {
+        let near = shape.line.iter().filter(|p| p[0] >= low && p[0] <= high);
+        near.max_by(|a, b| if out { a[1].total_cmp(&b[1]) } else { b[1].total_cmp(&a[1]) }).map_or(low, |p| p[0]) * (f.crown + f.chin) - f.chin
+    };
+    let mouth = (f.chin + lips) / (f.crown + f.chin);
+    (front, [side(find(shape.tip, 0.60, false)), side(tip(f)), side(lips), side(find(0.02, mouth - 0.03, true)), side(find(0.45, 0.72, true))])
+}
+
 fn solid(points: &[DVec3], tris: &[[u32; 3]], color: u8) -> Result<Manifold, String> {
     to_manifold(&TriMesh::new(points.iter().map(|p| p.as_vec3()).collect(), tris.to_vec(), rgba(color)))
 }
@@ -956,12 +997,23 @@ pub fn peepholes(f: &Face) -> Vec<(DVec3, DVec3)> {
 
 pub struct Built {
     pub parts: Vec<(&'static str, TriMesh)>,
+    /// Which piece of the front each of them is let into, when that is cut.
+    pub into: Vec<usize>,
     /// The rod of the hinge, to the back and up.
     pub axis: DVec2,
     /// Where the front of the eye piece looks to at the side where x is positive.
     pub seat_out: DVec3,
     /// Around the outside where that is most.
     pub around: f64,
+    /// All openings for air but the one for the neck.
+    pub air: Vec<Air>,
+    /// How long and wide the opening of a shell without a seam is, and how much room it leaves
+    /// around the head that goes through.
+    pub way_in: Option<[f64; 3]>,
+    /// How many places have a peg, when it is cut for the bed.
+    pub pegs: usize,
+    /// The pins below the ears of an animal, from end to end.
+    pub pins: Vec<(DVec3, DVec3)>,
 }
 
 impl Built {
@@ -1027,6 +1079,11 @@ fn for_neck(f: &Face, inside: &[Vec3], line: &Line) -> Line {
 
 /// The parts, where they are when worn.
 pub fn build(f: &Face, colors: [u8; 6]) -> Result<Built, String> {
+    build_for(f, &Wearer::default(), colors)
+}
+/// The same with a wearer whose head the pegs of a cut head keep clear of. Halves that
+/// are cut come as several parts with the same name.
+pub fn build_for(f: &Face, w: &Wearer, colors: [u8; 6]) -> Result<Built, String> {
     let [skin_color, dark, white, iris, lips, brows] = colors;
     let s = skin(f);
     let (np, ns) = (normals(&s.plain, &s.tris), normals(&s.shown, &s.tris));
@@ -1043,7 +1100,31 @@ pub fn build(f: &Face, colors: [u8; 6]) -> Result<Built, String> {
     let line = Line::new(&jaw);
     let (from, to) = (jaw[0][0], jaw[jaw.len() - 1][0]);
     let higher = for_neck(f, &from_manifold(&inside)?.positions, &line);
-    let line = |y: f64| line.at(y) + higher.at(y);
+    let most = f.cover == Cover::Most;
+    let rims = from_manifold(&inside)?.positions;
+    let edge = |y: f64, k: f64| {
+        let z = line.at(y) + higher.at(y);
+        let up = |to: f64, from: f64, long: f64| z + (to * f.chin - z).max(0.0) * ease((y - from) / long);
+        match f.cover {
+            Cover::Full => z,
+            // It ends below the ears, and leaves no corner behind them.
+            Cover::Half => up(-0.36, 6.0, 26.0),
+            // And here below the back of the head, or nobody could get into it.
+            Cover::Most => up(-0.24 + 0.16 * k, 24.0 - 42.0 * k, 46.0),
+        }
+    };
+    // As much more open as the head needs to come in.
+    let mut ways: Vec<(f64, [f64; 3])> = vec![];
+    if most {
+        for k in (0..=8).map(|k| k as f64 / 8.0) {
+            ways.push((k, work::way_in(w, &rims, &|y| edge(y, k))));
+            if ways[ways.len() - 1].1[2] >= 0.0 {
+                break;
+            }
+        }
+    }
+    let way = ways.into_iter().max_by(|a, b| a.1[2].total_cmp(&b.1[2]));
+    let line = |y: f64| edge(y, way.map_or(0.0, |w| w.0));
     let mut below: Vec<DVec2> = (0..=160).map(|i| from + (to - from) * (i as f64 / 160.0).powf(1.4)).map(|y| DVec2::new(y, line(y))).collect();
     below.extend([DVec2::new(to, -2.0 * f.chin), DVec2::new(from, -2.0 * f.chin)]);
     below.reverse();
@@ -1053,8 +1134,11 @@ pub fn build(f: &Face, colors: [u8; 6]) -> Result<Built, String> {
     let mut lip = from_manifold(&inside.intersection(&raised(1.25)).difference(&raised(1.2)).intersection(&bar(vec![DVec2::new(-300.0, -300.0), DVec2::new(-0.35 * f.front, -300.0), DVec2::new(-0.35 * f.front, 300.0), DVec2::new(-300.0, 300.0)], true, -300.0, 300.0, skin_color)?))?;
     lip.positions.iter_mut().filter(|p| (p.z as f64) < line(p.y as f64) + 1.225).for_each(|p| p.z -= 3.0);
     shell = shell.difference(&hole).difference(&to_manifold(&lip)?);
+    let mut airs = vec![];
+    let mut ear_points: Vec<DVec3> = vec![];
     if f.ears > 0.0 && f.style != Style::Furry {
-        let ear = ears(f, &s, skin_color)?;
+        let ear = ears(f, &s, &np, skin_color)?;
+        ear_points = from_manifold(&ear)?.positions.iter().map(|p| lean(p.as_dvec3(), 1.0)).collect();
         shell = shell.union(&ear.difference(&inside));
     }
     // Each eye is open. Behind it is a flat seat that the eye piece lies on.
@@ -1132,6 +1216,7 @@ pub fn build(f: &Face, colors: [u8; 6]) -> Result<Built, String> {
             DVec2::new(x, z + up + way * f.mouth_open / 2.0 * (1.0 - u * u).max(0.0).powf(0.7))
         };
         let open: Vec<DVec2> = (-24..24).map(|i| edge(i, -1.0)).chain((-23..=24).rev().map(|i| edge(i, 1.0))).collect();
+        airs.push(Air { at: DVec3::new(0.0, -f.front, z), area: area(&open), place: Place::Mouth });
         shell = shell.difference(&through(open, 0.45 * f.front, skin_color)?);
         // Whiskers go into three holes on each side.
         for [x, up] in [[0.44, 7.0], [0.62, 11.5], [0.78, 7.5]] {
@@ -1143,13 +1228,38 @@ pub fn build(f: &Face, colors: [u8; 6]) -> Result<Built, String> {
         (lines, Manifold::empty(), nose)
     } else {
         shell = shell.difference(&lines).difference(&brow).difference(&mouth);
+        let mouth = if f.parted {
+            // Between the lips, where it is dark anyway. A mouth that is only a line is open as a whole.
+            let gap = parted(f);
+            airs.push(Air { at: DVec3::new(0.0, -f.front, -f.mouth_at * f.chin), area: area(&gap), place: Place::Mouth });
+            let gap = through(gap, 0.45 * f.front, skin_color)?;
+            shell = shell.difference(&gap);
+            if f.lips > 0.0 { mouth.difference(&gap) } else { Manifold::empty() }
+        } else {
+            mouth
+        };
         (lines, brow, mouth)
     };
+    for side in [1.0, -1.0] {
+        let n = holes(f, &seat, &drawn, side < 0.0).len() as f64;
+        airs.push(Air { at: seat.at * DVec3::new(side, 1.0, 1.0), area: n * std::f64::consts::PI * f.hole * f.hole / 4.0, place: Place::Eyes });
+    }
 
     // The ears of an animal stand on top. They are printed on their own and put on with pins.
     let mut on_top = Manifold::empty();
+    let mut rods = vec![];
     if f.ears > 0.0 && f.style == Style::Furry {
         for (ear, pins, holes) in cat_ears(f, &s, skin_color)? {
+            for one in pins.decompose() {
+                // Through the middle of the first and the last ring of corners.
+                let m = from_manifold(&one)?;
+                let (low, high) = m.positions.iter().map(|p| p.z as f64).fold((f64::MAX, f64::MIN), |(a, b), z| (a.min(z), b.max(z)));
+                let ring = |z: f64| {
+                    let l: Vec<DVec3> = m.positions.iter().map(|p| p.as_dvec3()).filter(|p| (p.z - z).abs() < 3.0).collect();
+                    l.iter().sum::<DVec3>() / l.len().max(1) as f64
+                };
+                rods.push((ring(low), ring(high)));
+            }
             on_top = on_top.union(&ear.difference(&outside)).union(&pins.intersection(&outside.union(&ear)).difference(&inside));
             shell = shell.difference(&holes);
         }
@@ -1159,33 +1269,201 @@ pub fn build(f: &Face, colors: [u8; 6]) -> Result<Built, String> {
     let turned = |m: &Manifold, way: f64| m.rotate(way * LEAN, 0.0, 0.0);
     let upright = |l: &[DVec3]| -> Vec<DVec3> { l.iter().map(|p| lean(*p, 1.0)).collect() };
     let su = Skin { plain: upright(&s.plain), shown: upright(&s.shown), tris: s.tris.clone() };
+    let up_normals = upright(&np);
     // Where the seam meets the lower edge. What holds the magnets has to stay above it.
     let edge = (0..=120).map(|i| lean(DVec3::new(0.0, i as f64, line(i as f64)), 1.0)).min_by(|a, b| (a.y - f.seam).abs().total_cmp(&(b.y - f.seam).abs())).map_or(-f.chin, |p| p.z);
-    let (front, back) = turned(&shell, 1.0).split_by_plane([0.0, -1.0, 0.0], -f.seam);
-    let (front, back) = join(f, &su, &upright(&np), [front, back], &turned(&inside, 1.0), &turned(&outside, 1.0), edge, skin_color)?;
-    let (front, back) = (turned(&front, -1.0), turned(&back, -1.0));
+    let (inside_up, outside_up) = (turned(&inside, 1.0), turned(&outside, 1.0));
+    let sh = work::Shell { f, s: &su, np: &up_normals, inside: &inside_up, outside: &outside_up, edge, color: skin_color };
+
+    // What holes and pegs keep away from.
+    let mut busy: work::Busy = work::posts(f, &su.plain, &up_normals, edge)?.iter().flat_map(|p| [1.0, -1.0].map(|x| (p.middle * DVec3::new(x, 1.0, 1.0), p.r + 13.0))).collect();
+    let eyes = eye(f);
+    let c = eyes.iter().sum::<DVec2>() / eyes.len() as f64;
+    let mut front_ends: Vec<DVec3> = vec![];
+    for x in [1.0, -1.0] {
+        busy.push((lean(seat.at * DVec3::new(x, 1.0, 1.0), 1.0), eyes.iter().map(|p| p.distance(c)).fold(0.0, f64::max) + REST + 2.0));
+        // From below the eye piece to above the brow.
+        let around = grow(&eyes, REST + SMALL[0] + 4.0);
+        front_ends.extend(s.shown.iter().filter(|p| p.y < 0.0 && p.x * x > 0.0 && within(&around, DVec2::new(p.x.abs(), p.z))).map(|p| lean(*p, 1.0)));
+    }
+    let hinge = rod(f, &su);
+    if f.cover == Cover::Full && f.opens == Opens::Hinge {
+        busy.extend((-2..=2).map(|i| (DVec3::new(11.0 * i as f64, hinge.x, hinge.y), 26.0)));
+    }
+    let foot = lean(cat_foot(f, &s)?, 1.0);
+    let cat = f.style == Style::Furry && f.ears > 0.0;
+    if cat {
+        busy.extend([1.0, -1.0].map(|x| (foot * DVec3::new(x, 1.0, 1.0), 48.0 * f.ears * f.size())));
+    }
+
+    // Where it is cut for the bed. It is settled first, so that nothing else gets in the way.
+    let halves: &[bool] = match f.cover { Cover::Full => &[true, false], _ => &[true] };
+    let span = |l: &mut dyn Iterator<Item = f64>| l.fold([f64::MAX, f64::MIN], |[a, b], v| [a.min(v), b.max(v)]);
+    let eyes_high = span(&mut front_ends.iter().map(|p| p.z));
+    let eyes_wide = span(&mut front_ends.iter().map(|p| p.x.abs()));
+    let brow_top = lean(DVec3::new(0.0, -0.9 * f.front, f.eye_up + f.brow_up + 0.16 * f.eye_wide + 3.0), 1.0).z.max(eyes_high[1]);
+    let hair = lean(DVec3::new(0.0, -0.9 * f.front, work::hairline(f, 0.0)), 1.0).z + 3.0;
+    let ear = lean(DVec3::new(0.0, EAR.x, EAR.y), 1.0).z;
+    let has_front = |front: bool| front || f.cover == Cover::Most;
+    let held: Vec<(DVec3, f64)> = work::posts(f, &su.plain, &up_normals, edge)?.iter().map(|p| (p.middle, p.r + 9.0)).collect();
+    let plans: Vec<_> = halves.iter().map(|front| {
+        let bed = f.bed?;
+        let mut points: Vec<DVec3> = s.shown.iter().filter(|p| p.z > line(p.y)).map(|p| lean(*p, 1.0)).filter(|p| f.cover == Cover::Most || (p.y < f.seam) == *front).collect();
+        if has_front(*front) && f.ears > 0.0 && !cat {
+            points.extend(&ear_points);
+        }
+        if f.cover == Cover::Full && f.opens == Opens::Hinge {
+            points.extend([-25.0, 25.0].into_iter().flat_map(|x| [-1.0, 1.0].map(|y| DVec3::new(x, hinge.x + BARREL * y, hinge.y + BARREL))));
+        }
+        // What reaches past the seam.
+        let past = match (f.closing, front) { _ if f.cover != Cover::Full => 0.0, (Closing::Latches, false) => -17.0, (Closing::Screws, true) => 15.0, (_, true) => 4.5, _ => 0.0 };
+        points.extend(held.iter().flat_map(|(p, _)| [-1.0, 1.0].map(|x| DVec3::new(p.x * x, f.seam + past, p.z))));
+        let cost = |axis: usize, at: f64, r: &work::Region| -> Option<f64> {
+            if axis == 1 {
+                // Between front and back there is a seam already, but for a shell without one.
+                // Right behind the ears hair covers it.
+                let ears = f.ears > 0.0 && (EAR.x - 26.0 * f.ears..f.seam).contains(&at) && r.near_z(ear);
+                return (f.cover == Cover::Most && !ears && at > -0.45 * f.front && !(cat && (at - foot.y).abs() < 40.0 * f.ears * f.size() && r.near_z(foot.z))).then_some(if at >= f.seam { 5.0 } else { 90.0 });
+            }
+            if axis == 0 {
+                if held.iter().any(|(p, d)| (at.abs() - p.x).abs() < *d && r.near_z(p.z)) || cat && (at.abs() - foot.x).abs() < 46.0 * f.ears * f.size() && r.near_z(foot.z) {
+                    return None;
+                }
+                let hinged = f.cover == Cover::Full && f.opens == Opens::Hinge && at.abs() < 34.0 && r.near_z(hinge.y);
+                if hinged || f.cover == Cover::Half && at.abs() < f.band / 2.0 + 14.0 && r.near_z(f.crown) {
+                    return None;
+                }
+                if !has_front(*front) {
+                    return Some(10.0);
+                }
+                // On the face it cuts nose and mouth, or an eye, unless it is all above.
+                if r.above(hair) { return Some(5.0) }
+                (at.abs() < eyes_wide[0] - 4.0 || at.abs() > eyes_wide[1] + 4.0 || r.above(eyes_high[1])).then_some(if r.above(brow_top) { 60.0 } else { 250.0 })
+            } else {
+                let pole = f.cover == Cover::Full && f.opens == Opens::Hinge && at > hinge.y - 34.0;
+                if pole || held.iter().any(|(p, d)| (at - p.z).abs() < *d) || cat && has_front(*front) && at > foot.z - 34.0 * f.ears * f.size() {
+                    return None;
+                }
+                if f.cover == Cover::Half && at > ear + 32.0 * f.ears && at < ear + 32.0 * f.ears + f.band + 24.0 || f.cover == Cover::Half && at > f.crown - 14.0 {
+                    return None;
+                }
+                if !has_front(*front) {
+                    return Some(0.0);
+                }
+                if at > eyes_high[0] - 3.0 && at < eyes_high[1] + 3.0 {
+                    return None;
+                }
+                let ears = if f.ears > 0.0 && !cat && (at - ear).abs() < 33.0 * f.ears { 80.0 } else { 0.0 };
+                Some(ears + if at > hair { 0.0 } else if at > brow_top { 40.0 } else { 220.0 })
+            }
+        };
+        // What fits as it is stays whole. Pieces get more room, for what is added to them.
+        let whole = lie(&points, bed - DVec3::splat(1.5)).1 == 0.0;
+        Some(if whole { (vec![], vec![]) } else { work::plan(&points, bed - DVec3::splat(6.0), &cost) })
+    }).collect();
+
+    // Air, bands and the wig line go into the shell while it is one.
+    if f.wig != Wig::None && !cat {
+        let (on, off) = work::wig(f, &s, &ns, &outside, skin_color)?;
+        shell = shell.union(&Manifold::batch_union(&on)).difference(&Manifold::batch_union(&off));
+    }
+    if f.vents {
+        let keep = |p: DVec3| {
+            let half = usize::from(p.y > f.seam && halves.len() > 1);
+            (f.cover == Cover::Most || (p.y - f.seam).abs() > 12.0)
+                && busy.iter().all(|(c, r)| c.distance(p) > r - 4.0)
+                && plans[half.min(plans.len() - 1)].as_ref().is_none_or(|(cuts, _)| !work::beside_cut(cuts, p, 13.0))
+                && (f.cover != Cover::Half || p.y < f.seam - 20.0)
+        };
+        let (list, cut) = work::vents(f, &s, &ns, &line, &keep, skin_color)?;
+        // The numbers inside the pieces keep away from the holes.
+        busy.extend(list.iter().map(|a| (lean(a.at, 1.0), 5.0)));
+        airs.extend(list);
+        if let Some(cut) = cut {
+            shell = shell.difference(&cut);
+        }
+    }
+
+    let whole = turned(&shell, 1.0);
+    let (front, back) = if most { (whole, Manifold::empty()) } else { whole.split_by_plane([0.0, -1.0, 0.0], -f.seam) };
+    let halves = match f.cover {
+        Cover::Full => work::join(&sh, [front, back])?.to_vec(),
+        Cover::Most => vec![front],
+        Cover::Half => vec![work::bands(&sh, front)?],
+    };
+    let sits = if f.bed.is_some() { seated(f, w).0 } else { DVec2::ZERO };
+    let square = w.square().unwrap_or(2.4);
+    let free = |p: DVec3| w.outside(square, lean(p, -1.0) - DVec3::new(0.0, sits.x, sits.y));
+    let mut pegs = vec![];
+    let mut skins: Vec<(&'static str, u8, usize, Manifold)> = vec![];
+    // The parts of the front, and which piece of it is the first in each.
+    let mut fronts: Vec<(usize, &work::Region)> = vec![];
+    for (i, half) in halves.into_iter().enumerate() {
+        // Where cuts graze each other, specks without any volume can be left.
+        let mut all = half.decompose();
+        all.retain(|p| p.volume() > 5.0);
+        if all.len() != 1 {
+            return Err("The head would come apart with these settings. Change the last one back, or make the opening for the neck smaller.".into());
+        }
+        let half = all.remove(0);
+        let pieces = match &plans[i] {
+            Some((cuts, regions)) if !cuts.is_empty() => {
+                let (pieces, more) = work::cut(&sh, half, ['F', 'B'][i], (cuts, regions), &busy, &free)?;
+                pegs.extend(more);
+                if i == 0 {
+                    fronts = regions.iter().enumerate().filter_map(|(r, region)| Some((pieces.iter().position(|p| p.0 == r)?, region))).collect();
+                }
+                pieces.into_iter().map(|p| p.1).collect()
+            }
+            _ => vec![half],
+        };
+        skins.extend(pieces.iter().map(|p| (["Front", "Back"][i], skin_color, 0, turned(p, -1.0))));
+    }
     let mut parts = Vec::new();
-    for (name, color, m) in [("Front", skin_color, front), ("Back", skin_color, back), ("Eyes", white, base), ("Eye darks", dark, black), ("Iris", iris, blue), ("Lashes", dark, lines), ("Brows", brows, brow), (if f.style == Style::Furry { "Nose" } else { "Mouth" }, lips, mouth), ("Ears", skin_color, on_top)] {
+    let count = pegs.len();
+    let pegs = turned(&Manifold::batch_union(&pegs), -1.0);
+    let mut all = skins;
+    // What is let into the front is cut with it.
+    for (name, color, m) in [("Lashes", dark, lines), ("Brows", brows, brow), (if f.style == Style::Furry { "Nose" } else { "Mouth" }, lips, mouth)] {
+        if fronts.len() < 2 {
+            all.push((name, color, 0, m));
+            continue;
+        }
+        let up = turned(&m, 1.0);
+        for (piece, region) in &fronts {
+            let m = region.of(&up);
+            if m.volume() > 0.05 {
+                all.push((name, color, *piece, turned(&m, -1.0)));
+            }
+        }
+    }
+    all.extend([("Eyes", white, 0, base), ("Eye darks", dark, 0, black), ("Iris", iris, 0, blue), ("Ears", skin_color, 0, on_top), ("Pegs", skin_color, 0, pegs)]);
+    let mut into = vec![];
+    for (name, color, piece, m) in all {
         if m.is_empty() {
             continue;
         }
-        // Where cuts graze each other, specks without any volume can be left.
-        let m = if name == "Front" || name == "Back" {
-            let mut all = m.decompose();
-            all.retain(|p| p.volume() > 5.0);
-            if all.len() != 1 {
-                return Err("The head would come apart with these settings. Change the last one back, or make the opening for the neck smaller.".into());
-            }
-            all.remove(0)
-        } else {
-            m
-        };
         let mut mesh = from_manifold(&m)?;
         // New faces of a cut have no color yet.
         mesh.colors.fill(rgba(color));
         parts.push((name, mesh));
+        into.push(piece);
     }
-    Ok(Built { parts, axis: axis(f, &s), seat_out: seat.out, around: around(&s) })
+    Ok(Built { parts, into, axis: axis(f, &s), seat_out: seat.out, around: around(&s), air: airs, way_in: way.map(|w| w.1), pegs: count, pins: rods })
+}
+
+fn area(l: &[DVec2]) -> f64 {
+    (0..l.len()).map(|i| l[i].perp_dot(l[(i + 1) % l.len()])).sum::<f64>().abs() / 2.0
+}
+/// The opening between the lips.
+fn parted(f: &Face) -> Vec<DVec2> {
+    let (w, z) = (f.mouth_wide / 2.0, -f.mouth_at * f.chin);
+    let (long, high) = if f.lips > 0.0 { (0.66, 0.34 * f.lips) } else { (0.95, 1.25) };
+    let edge = |i: i32, way: f64| {
+        let u = i as f64 / 16.0;
+        DVec2::new(u * long * w, z + f.smile * (u * long).powi(2) + way * high * (1.0 - u * u).max(0.0).sqrt())
+    };
+    (-16..16).map(|i| edge(i, -1.0)).chain((-15..=16).rev().map(|i| edge(i, 1.0))).collect()
 }
 
 /// The middle of the ears, to the back and up.
@@ -1199,21 +1477,32 @@ fn lean(p: DVec3, way: f64) -> DVec3 {
     DVec3::new(p.x, q.x, q.y)
 }
 
-/// Plain ears that lie close to the head.
-fn ears(f: &Face, s: &Skin, color: u8) -> Result<Manifold, String> {
+/// Plain ears that lie along the side of the head, wherever that leans or turns.
+fn ears(f: &Face, s: &Skin, np: &[DVec3], color: u8) -> Result<Manifold, String> {
     let (ways, tris) = ball(40);
     let size = f.ears * DVec3::new(8.5, 18.5, 30.0);
-    let wide = s.plain.iter().filter(|q| (q.z - EAR.y).abs() < 4.0 && (q.y - EAR.x).abs() < 4.0).map(|q| q.x).fold(0.0, f64::max);
+    // The plane that touches the skin where the ear is.
+    let under: Vec<usize> = (0..s.plain.len()).filter(|i| s.plain[*i].x > 0.0 && ((s.plain[*i].y - EAR.x) / size.y).hypot((s.plain[*i].z - EAR.y) / size.z) < 0.9).collect();
+    if under.is_empty() {
+        return Err("The head has no place for its ears.".into());
+    }
+    let out = under.iter().map(|i| np[*i]).sum::<DVec3>().normalize();
+    let far = under.iter().map(|i| s.plain[*i].dot(out)).fold(f64::MIN, f64::max);
+    let up = (DVec3::Z - out * out.z).normalize();
+    let back = up.cross(out);
+    let back = if back.y < 0.0 { -back } else { back };
+    let middle = DVec3::new((far - EAR.x * out.y - EAR.y * out.z) / out.x, EAR.x, EAR.y);
     let place = |way: &DVec3, side: f64| {
         let (a, b) = (way.y, way.z);
         let r = a.hypot(b);
         // A raised edge around a hollow, which is deepest before the middle, with a fold in it.
         let relief = if way.x > 0.0 { 0.34 * bump(r - 0.80, 0.16) + 0.16 * bump(r - 0.46, 0.13) * (0.5 + 0.5 * b) - 0.95 * bump((a + 0.16).hypot(0.75 * (b + 0.16)), 0.42) } else { 0.0 };
         let p = DVec3::new(way.x + relief * way.x.max(0.0).sqrt(), a, b) * size;
-        // Leaning back at the top, narrower below, and standing off at the rear edge.
-        let p = DVec3::new(p.x + 0.42 * p.y, p.y + 0.16 * p.z, p.z);
+        // Standing off a little at the rear edge, leaning back at the top, and narrower below.
+        let p = DVec3::new(p.x + 0.20 * p.y, p.y + 0.16 * p.z, p.z);
         let p = if b < 0.0 { DVec3::new(p.x, p.y * (1.0 + b * 0.30), p.z) } else { p };
-        DVec3::new((p.x + wide + 4.0) * side, p.y + EAR.x, p.z + EAR.y)
+        let p = middle + out * (p.x + 2.0) + back * p.y + up * p.z;
+        DVec3::new(p.x * side, p.y, p.z)
     };
     let one = |side: f64| -> Result<Manifold, String> {
         let mut points: Vec<DVec3> = ways.iter().map(|w| place(w, side)).collect();
@@ -1227,14 +1516,19 @@ fn ears(f: &Face, s: &Skin, color: u8) -> Result<Manifold, String> {
     Ok(one(1.0)?.union(&one(-1.0)?))
 }
 
+/// Where the ears of an animal stand, at the side where x is positive.
+fn cat_foot(f: &Face, s: &Skin) -> Result<DVec3, String> {
+    let spot = DVec2::new(0.55 * f.half, -0.06 * f.front);
+    let far = |p: &DVec3| DVec2::new(p.x, p.y).distance_squared(spot);
+    s.plain.iter().filter(|p| p.z > 0.4 * f.crown).min_by(|a, b| far(a).total_cmp(&far(b))).copied().ok_or("The head has no top.".into())
+}
+
 /// Pointed ears for the top of the head, each with its pins and the holes for them.
 /// They reach into the head, where the skin cuts them off.
 fn cat_ears(f: &Face, s: &Skin, color: u8) -> Result<Vec<(Manifold, Manifold, Manifold)>, String> {
     let k = f.ears * f.size();
     let (wide, tall, deep) = (41.0 * k, 78.0 * k, 4.0 * k);
-    let spot = DVec2::new(0.55 * f.half, -0.06 * f.front);
-    let far = |p: &DVec3| DVec2::new(p.x, p.y).distance_squared(spot);
-    let foot = *s.plain.iter().filter(|p| p.z > 0.4 * f.crown).min_by(|a, b| far(a).total_cmp(&far(b))).ok_or("The head has no top.")?;
+    let foot = cat_foot(f, s)?;
     // Leaning out, and opening to the front and a little to the side.
     let (lean, turn) = (20f64.to_radians(), 24f64.to_radians());
     let up = DVec3::new(lean.sin(), 0.0, lean.cos());
@@ -1329,76 +1623,10 @@ fn rod(f: &Face, s: &Skin) -> DVec2 {
     DVec2::new(f.seam, top + 2.5)
 }
 
-/// What holds a magnet or a peg beside the seam: where it touches the skin, where its
-/// middle is, and how thick it is. All with the seam upright.
-struct Post {
-    skin: DVec3,
-    middle: DVec3,
-    r: f64,
-    magnet: Option<[f64; 2]>,
-}
-/// Along the seam at one side: magnets above and below the ear, a peg between. The upper
-/// ones are small and high, where the head leaves room.
-fn posts(f: &Face, plain: &[DVec3], np: &[DVec3], edge: f64) -> Result<Vec<Post>, String> {
-    [(0.65 * f.crown, Some(SMALL)), (14.0, None), ((edge + MAGNET[0] / 2.0 + 3.5).clamp(-52.0, 0.0), Some(MAGNET))].into_iter().map(|(z, magnet)| {
-        let near = plain.iter().zip(np).filter(|(p, _)| p.x > 0.0).min_by(|(a, _), (b, _)| {
-            let far = |p: &DVec3| (p.y - f.seam).powi(2) + (p.z - z).powi(2);
-            far(a).total_cmp(&far(b))
-        });
-        let (p, n) = near.ok_or("The head has no sides.")?;
-        let r = magnet.map_or(4.5, |m| m[0] / 2.0 + if m[0] > 6.0 { 2.0 } else { 1.2 });
-        Ok(Post { skin: *p, middle: *p - *n * (f.wall + r - 0.8), r, magnet })
-    }).collect()
-}
-/// How far they go along the seam to each side.
-const POST: f64 = 7.0;
-
-/// Gives the halves their hinge at the crown, and magnets and pegs at the sides.
-fn join(f: &Face, s: &Skin, np: &[DVec3], [front, back]: [Manifold; 2], inside: &Manifold, outside: &Manifold, edge: f64, color: u8) -> Result<(Manifold, Manifold), String> {
-    let at = rod(f, s);
-    // What is put on and what is cut away, for the front and the back. All at once is much faster.
-    let (mut on, mut off) = ([vec![], vec![]], [vec![], vec![]]);
-    let long = HINGE / KNUCKLES as f64;
-    for i in 0..KNUCKLES {
-        let from = -HINGE / 2.0 + i as f64 * long;
-        let to_front = i % 2 == 0;
-        let way = if to_front { -1.0 } else { 1.0 };
-        // Only the barrel itself reaches past the seam.
-        let foot = [DVec2::new(at.x + way * 22.0, at.y - 9.0), DVec2::new(at.x + way * 0.1, at.y - 9.0), DVec2::new(at.x + way * 0.1, at.y + BARREL * 0.99)];
-        let web = hull(circle(at, BARREL).into_iter().filter(|p| (p.x - at.x) * way > 0.1).chain(foot).collect());
-        let one = |l: Vec<DVec2>| bar(l, true, from + 0.2, from + long - 0.2, color);
-        let leaf = one(web)?.union(&one(circle(at, BARREL))?).difference(inside);
-        // The other half keeps clear of it, also while it opens.
-        let clear = bar(circle(at, BARREL + 0.5), true, from - 0.2, from + long + 0.2, color)?;
-        let own = if to_front { 0 } else { 1 };
-        on[own].push(leaf);
-        off[1 - own].push(clear);
-    }
-    let rod = bar(circle(at, ROD / 2.0 + 0.2), true, -HINGE, HINGE, color)?;
-    off.iter_mut().for_each(|o| o.push(rod.clone()));
-
-    for Post { skin: p, middle: c, r, magnet } in posts(f, &s.plain, np, edge)? {
-        for side in [-1.0, 1.0] {
-            let c = DVec2::new(c.z, side * c.x);
-            // A bar along y has its outline in height and side.
-            let post = |r: f64, from: f64, to: f64| bar(circle(c, r), false, from, to, color);
-            let toward = DVec2::new(p.z, side * p.x);
-            let boss = |from: f64, to: f64| -> Result<Manifold, String> {
-                Ok(bar(hull(circle(c, r).into_iter().chain(circle(toward, r * 0.8)).collect()), false, from, to, color)?.intersection(outside))
-            };
-            on[0].push(boss(f.seam - POST, f.seam)?);
-            on[1].push(boss(f.seam, f.seam + POST)?);
-            if let Some([wide, thick]) = magnet {
-                let pocket = post(wide / 2.0 + 0.1, f.seam - thick - 0.2, f.seam + thick + 0.2)?;
-                off.iter_mut().for_each(|o| o.push(pocket.clone()));
-            } else {
-                on[0].push(post(2.5, f.seam - 1.0, f.seam + 4.0)?);
-                off[1].push(post(2.75, f.seam - 1.0, f.seam + 4.5)?);
-            }
-        }
-    }
-    let [a, b] = [0, 1].map(|i| Manifold::batch_union(&on[i]).difference(&Manifold::batch_union(&off[i])));
-    Ok((front.difference(&Manifold::batch_union(&off[0])).union(&a), back.difference(&Manifold::batch_union(&off[1])).union(&b)))
+/// This many pegs, standing in rows on the bed.
+pub fn pegs_on_bed(n: usize) -> Result<TriMesh, String> {
+    let l: Loops = (0..n).map(|i| circle(DVec2::new((i % 10) as f64 * 9.0 - 9.0 * (n.min(10) - 1) as f64 / 2.0, 4.0 + (i / 10) as f64 * 9.0), work::PEG[0] / 2.0)).collect();
+    slab(l, 0.0, work::PEG[1], 0).and_then(|m| from_manifold(&m))
 }
 
 /// How long a tape is around the outside, at the height where that is most.
@@ -1476,9 +1704,9 @@ fn seated_in(f: &Face, w: &Wearer, fine: usize) -> (DVec2, Vec<(&'static str, f6
     // The inner side of what holds the magnets and pegs.
     let upright = |l: &[DVec3]| -> Vec<DVec3> { l.iter().map(|p| lean(*p, 1.0)).collect() };
     let square = w.square().unwrap_or(2.4);
-    let hard: Vec<DVec3> = posts(f, &upright(&s.plain), &upright(&np), -f.chin).unwrap_or_default().iter().flat_map(|p| {
+    let hard: Vec<DVec3> = work::posts(f, &upright(&s.plain), &upright(&np), -f.chin).unwrap_or_default().iter().flat_map(|p| {
         let (c, r) = (p.middle, p.r);
-        [-60.0f64, -30.0, 0.0, 30.0, 60.0].into_iter().flat_map(move |a| [-POST, 0.0, POST].map(|y| {
+        [-60.0f64, -30.0, 0.0, 30.0, 60.0].into_iter().flat_map(move |a| [-work::POST, 0.0, work::POST].map(|y| {
             let (sin, cos) = a.to_radians().sin_cos();
             lean(DVec3::new(c.x - r * cos, f.seam + y, c.z + r * sin), -1.0)
         }))
@@ -1491,7 +1719,9 @@ fn seated_in(f: &Face, w: &Wearer, fine: usize) -> (DVec2, Vec<(&'static str, f6
             let at = *at + by;
             let (p, out) = inner.to(at);
             let room = (p - at).dot(out).signum() * p.distance(at);
-            (*name, room - w.room - more)
+            // Where the shell ends, the head may stand out to the back.
+            let open = match f.cover { Cover::Full => false, Cover::Most => *name == "the back of the head" && at.z < 0.0, Cover::Half => lean(at, 1.0).y > f.seam };
+            (*name, room - w.room - more + if open { 15.0 } else { 0.0 })
         }).collect();
         list.extend(hard.iter().map(|p| ("the magnets", w.outside(square, *p - by) - 2.0)));
         list.push(("the eyes", (seat.at - (w.eye() + by - DVec3::Y * before)).dot(seat.out) - PIECE - need));

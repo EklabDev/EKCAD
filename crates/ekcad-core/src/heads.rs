@@ -5,7 +5,8 @@
 //! changed in the same way when the style is another one.
 
 use crate::geom::{Part, Placement};
-use crate::head::{self, Face, Wearer};
+use crate::guard::Keep;
+use crate::head::{self, Closing, Cover, Face, Opens, Place, Wearer, Wig};
 use crate::object::{Given, Maker, Object, Setting, Value, Values};
 use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
@@ -17,10 +18,13 @@ pub const MAKER: &str = "head";
 pub struct Head {
     pub name: String,
     pub style: Object,
+    /// Pictures to make it like, one from the front and one from the side.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<crate::like::Sheet>,
 }
 impl Default for Head {
     fn default() -> Self {
-        Self { name: "Head".into(), style: Object::new(MAKER).unwrap() }
+        Self { name: "Head".into(), style: Object::new(MAKER).unwrap(), sheets: vec![] }
     }
 }
 
@@ -29,6 +33,8 @@ impl Default for Head {
 pub const SLOTS: usize = 64;
 const FRONT: usize = 0;
 const BACK: usize = 16;
+/// The pegs of a head that is cut.
+const PEGS: usize = 32;
 /// White, dark and iris of one eye, then of the other.
 const EYES: usize = 40;
 const LASHES: usize = 48;
@@ -36,10 +42,16 @@ const BROWS: usize = 49;
 const MOUTH: usize = 50;
 const NOSE: usize = 51;
 const EARS: usize = 52;
+/// What is let into the front falls into parts where that is cut: three more of each.
+const MORE: [(usize, usize); 4] = [(LASHES, 54), (BROWS, 57), (MOUTH, 60), (NOSE, 33)];
+/// The slot that says what it is.
+fn first(slot: usize) -> usize {
+    MORE.iter().find(|(_, m)| (*m..*m + 3).contains(&slot)).map_or(slot, |m| m.0)
+}
 
 /// What the color settings call it.
 pub fn piece_kind(slot: usize) -> &'static str {
-    match slot {
+    match first(slot) {
         FRONT..BACK => "Front",
         BACK..32 => "Back",
         40 | 43 => "Eye",
@@ -50,11 +62,18 @@ pub fn piece_kind(slot: usize) -> &'static str {
         MOUTH => "Mouth",
         NOSE => "Nose",
         EARS | 53 => "Ear",
+        PEGS => "Peg",
         _ => "",
     }
 }
 /// Left and right are as one sees them from the front.
 pub fn piece_name(slot: usize) -> String {
+    // The numbers are those inside of the pieces.
+    match slot {
+        1..=15 => return format!("Front, part {}", slot + 1),
+        17..=31 => return format!("Back, part {}", slot - BACK + 1),
+        _ => {}
+    }
     match slot {
         FRONT => "Front of the head",
         BACK => "Back of the head",
@@ -66,6 +85,7 @@ pub fn piece_name(slot: usize) -> String {
         45 => "Left eye, iris",
         EARS => "Right ear",
         53 => "Left ear",
+        PEGS => "Pegs",
         s => piece_kind(s),
     }
     .into()
@@ -74,7 +94,7 @@ pub fn piece_name(slot: usize) -> String {
 const HUMAN: [&str; 2] = ["anime", "doll"];
 
 pub fn maker() -> Maker {
-    let (you, face, nose, eyes, mouth, ears, print, color) = ("Your head", "Face", "Nose", "Eyes", "Mouth", "Ears", "Making it", "Colors");
+    let (you, face, nose, eyes, mouth, ears, wear, print, color) = ("Your head", "Face", "Nose", "Eyes", "Mouth", "Ears", "Wearing it", "Making it", "Colors");
     let share = |group: &str, key: &str, name: &str, limits: [f64; 2]| Setting::amount(group, key, name, "100", limits, "%");
     Maker {
         key: MAKER,
@@ -119,9 +139,20 @@ pub fn maker() -> Maker {
             Setting::length(mouth, "mouthOpen", "Mouth open", "10", [4.0, 16.0]).when("style", &["furry"]),
             Setting::switch(ears, "ears", "With ears", true),
             share(ears, "earSize", "Size of the ears", [60.0, 135.0]).when_on("ears"),
+            Setting::choice(wear, "cover", "How much of it", &[("full", "Whole head"), ("most", "3/4, pulled on from above"), ("half", "Half face, with bands")]),
+            Setting::choice(wear, "opens", "Opens with", &[("hinge", "A hinge on the crown"), ("lift", "A back that lifts off")]).when("cover", &["full"]),
+            Setting::choice(wear, "closing", "Closes with", &[("magnets", "Magnets"), ("latches", "Latches"), ("screws", "Screws")]).when("cover", &["full"]),
+            Setting::length(wear, "band", "Width of the bands", "20", [8.0, 40.0]).when("cover", &["half"]),
+            Setting::switch(wear, "vents", "Holes for air under the hair", true),
+            Setting::switch(wear, "parted", "Lips open a little, for air", false).when("style", &HUMAN),
+            Setting::choice(wear, "wig", "For the wig", &[("none", "Nothing"), ("line", "A line where the hair begins"), ("tape", "Line, and places for hook and loop"), ("sew", "Line, and holes to sew"), ("magnets", "Line, and magnets")]).when("style", &HUMAN),
             Setting::length(print, "wall", "Wall", "2.6", [2.0, 4.0]),
+            Setting::switch(print, "fit", "Cut it to fit the printer", true),
+            Setting::length(print, "bedX", "Printer, width", "256", [120.0, 1000.0]).when_on("fit"),
+            Setting::length(print, "bedY", "Printer, depth", "256", [120.0, 1000.0]).when_on("fit"),
+            Setting::length(print, "bedZ", "Printer, height", "256", [120.0, 1000.0]).when_on("fit"),
             Setting::choice(print, "show", "Show it", &[("closed", "Closed"), ("open", "Open"), ("apart", "Taken apart, for printing")]),
-            Setting::color(color, "skin", "Head", 0, &["Front", "Back", "Ear"]),
+            Setting::color(color, "skin", "Head", 0, &["Front", "Back", "Ear", "Peg"]),
             Setting::color(color, "white", "White of the eyes", 6, &["Eye"]),
             Setting::color(color, "iris", "Iris", 3, &["Iris"]),
             Setting::color(color, "dark", "Pupils and lashes", 7, &["Dark", "Lashes"]),
@@ -205,6 +236,11 @@ pub fn has(style: &Object, ready: &Ready) -> bool {
 
 // ---- From settings to a face ----
 
+/// The face that the settings describe, before it is made larger for its wearer.
+pub(crate) fn faced(head: &Head, values: &[f64]) -> Result<Face, String> {
+    Ok(measured(&head.style.given(values, None)?).0)
+}
+
 fn measured(g: &Given) -> (Face, Wearer) {
     let n = |key: &str| g.number(key);
     let wearer = Wearer {
@@ -251,6 +287,14 @@ fn measured(g: &Given) -> (Face, Wearer) {
         ears: if g.on("ears") { base.ears * n("earSize") / 100.0 } else { 0.0 },
         wall: n("wall"),
         neck: n("neck"),
+        cover: match g.text("cover") { "most" => Cover::Most, "half" => Cover::Half, _ => Cover::Full },
+        opens: if g.text("opens") == "lift" { Opens::Lift } else { Opens::Hinge },
+        closing: match g.text("closing") { "latches" => Closing::Latches, "screws" => Closing::Screws, _ => Closing::Magnets },
+        vents: g.on("vents"),
+        parted: asked("parted") && g.on("parted"),
+        wig: if !asked("wig") { Wig::None } else { match g.text("wig") { "line" => Wig::Line, "tape" => Wig::Tape, "sew" => Wig::Sew, "magnets" => Wig::Magnets, _ => Wig::None } },
+        band: if g.text("cover") == "half" { n("band") } else { base.band },
+        bed: g.on("fit").then(|| DVec3::new(n("bedX"), n("bedY"), n("bedZ"))),
         ..base
     };
     (face, wearer)
@@ -262,6 +306,11 @@ fn measured(g: &Given) -> (Face, Wearer) {
 #[serde(rename_all = "camelCase")]
 pub struct Facts {
     pub rows: Vec<(String, String)>,
+    /// What one has to buy for it.
+    pub needs: String,
+    /// How much larger than its settings say it was made for its wearer. 0 if that is not known.
+    #[serde(skip)]
+    pub larger: f64,
     /// The settings it was made from, and what their formulas came to.
     #[serde(skip)]
     pub from: Option<(Head, Vec<f64>)>,
@@ -278,6 +327,12 @@ pub struct Built {
 /// All that takes long to make. Colors and how it is shown come after.
 struct Shape {
     parts: Vec<(usize, Part)>,
+    /// Which piece of the front it is let into.
+    into: Vec<(usize, usize)>,
+    /// The pegs beside each other on the bed.
+    pegs: Option<Part>,
+    /// How each piece of the halves lies on the bed, and whether it fits.
+    lies: Vec<(usize, DQuat, bool)>,
     built: head::Built,
     larger: f64,
     /// How far around a neck may be, as measured on the halves.
@@ -298,28 +353,55 @@ fn shape(face: &Face, wearer: &Wearer) -> Result<Arc<Shape>, String> {
     let (fit, larger) = head::fitted(face, wearer);
     fit.check()?;
     let rooms = head::spare(&fit, wearer);
-    let mut built = head::build(&fit, [0; 6])?;
+    let mut built = head::build_for(&fit, wearer, [0; 6])?;
     let neck = built.neck_room();
-    let mut parts = vec![];
-    for (name, mesh) in std::mem::take(&mut built.parts) {
+    let (mut parts, mut into, mut lies, mut pegs) = (vec![], vec![], vec![], None);
+    let mut count = std::collections::HashMap::<&str, usize>::new();
+    for ((name, mesh), piece) in std::mem::take(&mut built.parts).into_iter().zip(built.into.clone()) {
         let two = |at: usize| mesh.sides().into_iter().enumerate().map(move |(i, m)| (at + i * if at == EARS { 1 } else { 3 }, m)).collect();
+        let nth = count.entry(name).or_default();
+        *nth += 1;
+        let slot = |at: usize| {
+            let more = MORE.iter().find(|m| m.0 == at).map_or(at + 1, |m| m.1);
+            if *nth == 1 { at } else { more + (*nth - 2).min(if at < EYES { 14 } else { 2 }) }
+        };
         let list: Vec<(usize, crate::mesh::TriMesh)> = match name {
-            "Front" => vec![(FRONT, mesh)],
-            "Back" => vec![(BACK, mesh)],
+            "Front" => vec![(slot(FRONT), mesh)],
+            "Back" => vec![(slot(BACK), mesh)],
             "Eyes" => two(EYES),
             "Eye darks" => two(EYES + 1),
             "Iris" => two(EYES + 2),
-            "Lashes" => vec![(LASHES, mesh)],
-            "Brows" => vec![(BROWS, mesh)],
-            "Mouth" => vec![(MOUTH, mesh)],
-            "Nose" => vec![(NOSE, mesh)],
+            "Lashes" => vec![(slot(LASHES), mesh)],
+            "Brows" => vec![(slot(BROWS), mesh)],
+            "Mouth" => vec![(slot(MOUTH), mesh)],
+            "Nose" => vec![(slot(NOSE), mesh)],
+            "Pegs" => {
+                pegs = Some(Part::smooth(head::pegs_on_bed(built.pegs)?)?);
+                vec![(PEGS, mesh)]
+            }
             _ => two(EARS),
         };
         for (slot, mesh) in list.into_iter().filter(|l| !l.1.tris.is_empty()) {
-            parts.push((slot, Part::smooth(mesh)?));
+            if slot < PEGS {
+                let points: Vec<DVec3> = mesh.positions.iter().step_by((mesh.positions.len() / 20000).max(1)).map(|p| p.as_dvec3()).collect();
+                let (turn, over) = fit.bed.map_or((DQuat::IDENTITY, 0.0), |bed| head::lie(&points, bed));
+                lies.push((slot, turn, over < 1.0));
+            } else if slot != PEGS && !(EYES..LASHES).contains(&slot) && !(EARS..EARS + 2).contains(&slot) {
+                into.push((slot, piece));
+            }
+            let mut part = Part::smooth(mesh)?;
+            let at = DVec3::new(0.0, built.axis.x, built.axis.y);
+            // Of all else, like the eyes, nothing can be sculpted without it no longer fitting.
+            if slot < PEGS {
+                let hinge = (fit.cover == Cover::Full && fit.opens == Opens::Hinge).then(|| ((at - DVec3::X * 26.0).as_vec3(), (at + DVec3::X * 26.0).as_vec3(), 26.0));
+                part.keep = Some(Arc::new(Keep { middle: Some(DVec3::new(0.0, -6.0, -0.12 * fit.chin).as_vec3()), rods: hinge.into_iter().collect(), least: (fit.wall as f32 - 1.0).max(1.4) }));
+            } else if (EARS..EARS + 2).contains(&slot) {
+                part.keep = Some(Arc::new(Keep { middle: None, rods: built.pins.iter().map(|(a, b)| (a.as_vec3(), b.as_vec3(), 3.0)).collect(), least: 2.0 }));
+            }
+            parts.push((slot, part));
         }
     }
-    let new = Arc::new(Shape { parts, built, larger, neck, rooms });
+    let new = Arc::new(Shape { parts, into, pegs, lies, built, larger, neck, rooms });
     let mut all = last();
     all.truncate(KEEP - 1);
     all.insert(0, (key, new.clone()));
@@ -339,8 +421,15 @@ pub fn build(head: &Head, values: &[f64]) -> Result<Built, String> {
         g.maker.settings.iter().find(of).map_or(0, |s| g.color(&s.key))
     };
     let mut parts: Vec<Option<Arc<Part>>> = vec![None; SLOTS];
+    let apart = g.text("show") == "apart";
     for (slot, part) in &shape.parts {
+        let part = if let (PEGS, true, Some(pegs)) = (*slot, apart, &shape.pegs) { pegs } else { part };
         parts[*slot] = Some(Arc::new(part.recolored(color(*slot))));
+    }
+
+    // The pegs of the back would stay behind, and inside of the walls nobody sees them.
+    if g.text("show") == "open" && face.cover == Cover::Full {
+        parts[PEGS] = None;
     }
 
     // It stands on its lower edge.
@@ -348,10 +437,13 @@ pub fn build(head: &Head, values: &[f64]) -> Result<Built, String> {
         let all = shape.parts.iter().filter(|p| slots.contains(&p.0)).map(|p| p.1.bounds);
         all.fold(None, |sum: Option<crate::mesh::Aabb>, b| Some(sum.map_or(b, |s| s.union(b))))
     };
-    let whole = bounds(&[FRONT, BACK]).ok_or("Nothing is left of the head.")?;
+    let halves: Vec<usize> = (FRONT..PEGS).collect();
+    let whole = bounds(&halves).ok_or("Nothing is left of the head.")?;
     let up = Placement::at(DVec3::Z * -whole.min.z as f64);
     let mut spots = vec![up; SLOTS];
     match g.text("show") {
+        "open" if face.cover != Cover::Full => {}
+        "open" if face.opens == Opens::Lift => spots[BACK..PEGS].fill(up.then(&Placement::at(DVec3::Y * 110.0))),
         "open" => {
             let axis = DVec3::new(0.0, shape.built.axis.x, shape.built.axis.y);
             let turn = DQuat::from_rotation_x(SWING.to_radians());
@@ -360,14 +452,35 @@ pub fn build(head: &Head, values: &[f64]) -> Result<Built, String> {
         }
         "apart" => {
             let gap = 15.0;
-            let down = |slots: &[usize], x: f64| bounds(slots).map(|b| Placement::at(DVec3::new(x, 0.0, -b.min.z as f64)));
-            let wide = whole.size().x as f64;
-            spots[..BACK].fill(down(&[FRONT], 0.0).unwrap_or_default());
+            // The pieces of the front in one row, those of the back in one behind it. Each
+            // lies as it fits on the bed.
+            let (mut first, mut next) = (0.0, 0.0);
+            for (from, to) in [(FRONT, BACK), (BACK, PEGS)] {
+                let mut laid = vec![];
+                for (slot, turn, _) in shape.lies.iter().filter(|l| (from..to).contains(&l.0)) {
+                    let Some((_, part)) = shape.parts.iter().find(|p| p.0 == *slot) else { continue };
+                    let (low, high) = part.vertices.iter().map(|v| *turn * v.position.as_dvec3()).fold((DVec3::MAX, DVec3::MIN), |(a, z), p| (a.min(p), z.max(p)));
+                    laid.push((*slot, *turn, low, high));
+                }
+                let deep = laid.iter().map(|l| l.3.y - l.2.y).fold(0.0, f64::max);
+                let long: f64 = laid.iter().map(|l| l.3.x - l.2.x + gap).sum::<f64>() - gap;
+                let mut x = -long / 2.0;
+                for (slot, turn, low, high) in laid {
+                    spots[slot] = Placement { pos: DVec3::new(x - low.x, next - low.y + (deep - high.y + low.y) / 2.0, -low.z), rot: turn, scale: 1.0 };
+                    x += high.x - low.x + gap;
+                }
+                if from == FRONT {
+                    first = next;
+                }
+                next += deep + gap;
+            }
             // What is let into the front stays in it.
-            let front = spots[FRONT];
-            spots[LASHES..=NOSE].fill(front);
-            spots[BACK..32].fill(down(&[BACK], wide + gap).unwrap_or_default());
-            let first = whole.min.y as f64 - gap;
+            for (slot, piece) in &shape.into {
+                spots[*slot] = spots[FRONT + piece];
+            }
+            spots[PEGS] = Placement::at(DVec3::new(0.0, next, 0.0));
+            let first = first - gap;
+            let wide = whole.size().x as f64;
             for (i, side) in [1.0, -1.0].into_iter().enumerate() {
                 // The eyes lie on their faces.
                 let out = shape.built.seat_out;
@@ -377,7 +490,7 @@ pub fn build(head: &Head, values: &[f64]) -> Result<Built, String> {
                 let near = if side > 0.0 { ends.0.x } else { ends.1.x };
                 spots[EYES + i * 3..EYES + i * 3 + 3].fill(Placement { pos: DVec3::new(side * gap / 2.0 - near, first - ends.1.y, -ends.0.z), rot: turn, scale: 1.0 });
                 if let Some(b) = bounds(&[EARS + i]) {
-                    let to = DVec3::new(-(wide / 2.0 + gap + b.size().x as f64 / 2.0), side * (b.size().y as f64 / 2.0 + gap / 2.0), 0.0);
+                    let to = DVec3::new(-side * (wide / 2.0 + gap + b.size().x as f64 / 2.0), first - b.size().y as f64 / 2.0, 0.0);
                     spots[EARS + i] = Placement::at(DVec3::new(to.x - b.center().x as f64, to.y - b.center().y as f64, -b.min.z as f64));
                 }
             }
@@ -390,15 +503,27 @@ pub fn build(head: &Head, values: &[f64]) -> Result<Built, String> {
     // With the ears of an animal, which are pieces of their own.
     let all: Vec<usize> = (0..SLOTS).collect();
     let size = bounds(&all).map_or(whole, |b| b).size();
-    let rows = vec![
+    let mut rows = vec![
         ("Around the outside".to_string(), mm(shape.built.around)),
         ("Width, depth, height".into(), format!("{:.0} × {:.0} × {:.0} mm", size.x, size.y, size.z)),
         ("Padding at the forehead".into(), mm(least("the forehead"))),
         ("Padding at the sides".into(), mm(least("the sides"))),
         ("Padding at the back".into(), mm(least("the back of the head"))),
         ("Padding at the crown".into(), mm(least("the crown") + 3.0)),
-        ("Opening for the neck".into(), format!("{:.0} mm around", shape.neck)),
     ];
+    match face.cover {
+        Cover::Full => rows.push(("Opening for the neck".into(), format!("{:.0} mm around", shape.neck))),
+        Cover::Most => rows.extend(shape.built.way_in.map(|w| ("Opening to put it on".into(), format!("{:.0} × {:.0} mm", w[1], w[0])))),
+        Cover::Half => {}
+    }
+    let (air, far) = head::air(&shape.built.air);
+    let near: f64 = shape.built.air.iter().filter(|a| a.place == Place::Mouth).map(|a| a.area).sum();
+    let cm = |v: f64| format!("{:.1} cm²", v / 100.0);
+    rows.push(("Openings for air".into(), cm(air)));
+    rows.push(("Of these at the mouth".into(), if near > 0.0 { cm(near) } else { "none".into() }));
+    if shape.lies.len() > if face.cover == Cover::Full { 2 } else { 1 } {
+        rows.push(("Cut into".into(), format!("{} pieces, with {} pegs", shape.lies.len(), shape.built.pegs)));
+    }
     let mut notes = vec![];
     if wearer.square().is_none() {
         notes.push("Around, width and depth of your head do not belong together. Measure them again, all at the widest place.".to_string());
@@ -406,8 +531,55 @@ pub fn build(head: &Head, values: &[f64]) -> Result<Built, String> {
     if shape.larger > 1.0 {
         notes.push(format!("The whole head is {:.1} % larger than the style has it, so that yours fits.", (shape.larger - 1.0) * 100.0));
     }
-    if shape.neck + 1.0 < wearer.neck {
-        notes.push(format!("The opening for the neck is only {:.0} mm around, and your neck is {:.0} mm. This style has no more room between its magnets.", shape.neck, wearer.neck));
+    if face.cover == Cover::Full && shape.neck + 1.0 < wearer.neck {
+        notes.push(format!("The opening for the neck is only {:.0} mm around, and your neck is {:.0} mm. This style has no more room between what closes it.", shape.neck, wearer.neck));
     }
-    Ok(Built { parts, spots, facts: Facts { rows, from: Some((head.clone(), values.to_vec())) }, notes })
+    if let Some([.., room]) = shape.built.way_in.filter(|w| w[2] < -4.0) {
+        notes.push(format!("The opening is about {:.0} mm too narrow on each side to put it on over your head. Make the head wider, or take the whole head in two halves.", -room));
+    }
+    if face.cover != Cover::Half {
+        if air < head::AIR {
+            notes.push(format!("The openings for air are too small: {} instead of at least {}. Turn on the holes for air, or make the holes to look through larger.", cm(air), cm(head::AIR)));
+        } else if far < head::AIR_APART {
+            notes.push("All openings for air are close together, so one hand or a collar could cover them. Turn on the holes for air.".into());
+        }
+    }
+    if face.cover == Cover::Full && face.closing == Closing::Screws {
+        notes.push("With screws nobody can take the head off quickly, and you cannot do it alone. Magnets and latches open with a pull.".into());
+    }
+    if shape.lies.iter().any(|l| !l.2) {
+        notes.push("A piece of it is still too large for this printer.".into());
+    }
+    Ok(Built { parts, spots, facts: Facts { rows, needs: needs(&face, &shape.built), larger: shape.larger, from: Some((head.clone(), values.to_vec())) }, notes })
+}
+
+/// What to buy for a head.
+fn needs(f: &Face, built: &head::Built) -> String {
+    let mut list = vec![];
+    // Pairs of small and large magnets, and what they are for.
+    if f.cover == Cover::Full {
+        if f.opens == Opens::Hinge {
+            list.push("The hinge needs a rod of 4 mm, 50 mm long.".to_string());
+        }
+        let twice = f.opens == Opens::Lift;
+        list.push(match f.closing {
+            Closing::Magnets => format!("The seam takes 2 pairs of magnets of 8 × 3 mm below and {} pairs of 5 × 2 mm above. Put them in so that they pull.", if twice { 4 } else { 2 }),
+            Closing::Latches => "The latches are part of the print. Use PETG for them, as PLA tires sooner.".into(),
+            Closing::Screws => format!("The seam takes {} countersunk screws M3 × 10 with nuts.", if twice { 4 } else { 2 }),
+        });
+    }
+    if f.cover == Cover::Half {
+        list.push(format!("It takes two elastic bands {:.0} mm wide: one around the back of the head, and one from the crown down to it.", f.band));
+    }
+    list.push("Each eye takes 3 pairs of magnets of 5 × 2 mm.".into());
+    match f.wig {
+        Wig::Magnets => list.push("The wig takes 5 magnets of 5 × 2 mm inside, and as many in the wig.".into()),
+        Wig::Tape => list.push("The wig takes 3 pieces of hook and loop, 30 × 18 mm.".into()),
+        _ => {}
+    }
+    if built.pegs > 0 {
+        list.push("Glue the pieces with the pegs between them. The numbers inside tell their order. Use epoxy for PETG.".into());
+    }
+    list.push("This is no safety test. Try the head with somebody present, and take it off every 15 to 30 minutes.".into());
+    list.join(" ")
 }

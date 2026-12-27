@@ -2,13 +2,15 @@ import type { ReactNode } from "react";
 import { BenchView, type MechTool } from "./BenchView";
 import { BoardView, CasePanel, casePicked, CaseTools, current, nudgeThing, picked, thing, tool } from "./Case";
 import type { Column } from "./Columns";
-import { casing, type CaseState, type Catalog, gestureFor, head, keys, light, mech, newGesture, type OwnTrack, rail, scad as script, send, sign as edit, type State, type TrackKind } from "./engine";
+import { BlockPanel, BlockTools } from "./Blocks";
+import { blocks as brick, casing, type CaseState, type Catalog, gestureFor, head, keys, light, map, mech, newGesture, type OwnTrack, rail, scad as script, send, sign as edit, type State, type TrackKind } from "./engine";
 import { importInto } from "./files";
 import { FlatView } from "./FlatView";
 import { keyPicked, KeysView, KeyTools, nudge, SetPanel } from "./Keyboard";
 import { HeadPanel, HeadTools } from "./Head";
 import type { Item } from "./Menu";
 import { LightPanel, LightTools, LightView } from "./Litho";
+import { MapPanel, MapTools, MapView } from "./Map";
 import { MechPanel, mechPicked, MechTools } from "./Mechanism";
 import { ScadCode, ScadPanel, ScadTools } from "./Scad";
 import { kept, shared } from "./settings";
@@ -445,7 +447,62 @@ const heads: Plugin = {
   keys: (key) => key === "escape" && head({ do: "close" }),
 };
 
-export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign, lithophane, scad, heads];
+// ---- Blocks ----
+
+const bricks: Plugin = {
+  key: "blocks",
+  name: "Blocks",
+  about: "Building with blocks: whole, three quarters, half and quarter, slanted and round",
+  steps: ["blocks"],
+  single: true,
+  isOpen: (s) => s.blocks !== null,
+  open: (step) => (step === null ? brick({ do: "open", step }) : send({ type: "editStep", step })),
+  close: () => brick({ do: "close" }),
+  tools: ({ state, catalog }) => <BlockTools state={state} b={state.blocks!} catalog={catalog} />,
+  columns: ({ state, catalog }) => [{ key: "whole", title: "Blocks", panel: <BlockPanel b={state.blocks!} catalog={catalog} /> }],
+  menu: (state) => {
+    const name = state.blocks!.aimed;
+    if (!name) return { items: [{ label: "Done", run: () => brick({ do: "close" }) }] };
+    return {
+      title: name,
+      items: [
+        { label: "Place more like this", run: () => brick({ do: "aimed", hand: "pick" }) },
+        { label: "Paint it", run: () => brick({ do: "aimed", hand: "paint" }) },
+        { label: "Swap it for the chosen block", run: () => brick({ do: "aimed", hand: "swap" }) },
+        null,
+        { label: "Remove", run: () => brick({ do: "aimed", hand: "remove" }) },
+      ],
+    };
+  },
+  keys: (key, e, state) => {
+    const by = e.shiftKey ? -1 : 1;
+    const hand = ({ b: "place", x: "remove", delete: "remove", backspace: "remove", p: "paint", s: "swap", i: "pick" } as const)[key];
+    if (key === "r") brick({ do: "spin", by });
+    else if (key === "t") brick({ do: "tip", by });
+    else if (hand) brick({ do: "hand", hand });
+    else if (key === "escape") brick(state.blocks!.hand === "place" ? { do: "close" } : { do: "hand", hand: "place" });
+  },
+};
+
+// ---- Maps ----
+
+const maps: Plugin = {
+  key: "maps",
+  name: "Maps",
+  about: "Models of real places with hills, buildings, roads and water, from OpenStreetMap",
+  steps: ["map"],
+  single: true,
+  isOpen: (s) => s.map !== null,
+  open: (step) => (step === null ? map({ do: "open", step }) : send({ type: "editStep", step })),
+  close: () => map({ do: "close" }),
+  tools: ({ state }) => <MapTools state={state} m={state.map!} />,
+  columns: ({ state, catalog }) => [{ key: "whole", title: "Map", panel: <MapPanel m={state.map!} catalog={catalog} /> }],
+  beside: ({ state }) => <MapView m={state.map!} />,
+  menu: () => ({ items: [{ label: "Done", run: () => map({ do: "close" }) }] }),
+  keys: (key) => key === "escape" && map({ do: "close" }),
+};
+
+export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign, lithophane, scad, heads, maps, bricks];
 
 export const openPlugin = (state: State) => PLUGINS.find((p) => p.isOpen(state));
 

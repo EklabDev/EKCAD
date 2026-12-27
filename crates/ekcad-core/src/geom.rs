@@ -103,6 +103,8 @@ pub struct Part {
     pub bounds: Aabb,
     /// Places that need a look, such as where sculpting got lost.
     pub marks: Vec<Vec3>,
+    /// What of it has to stay when it is sculpted, for parts that have to fit.
+    pub keep: Option<Arc<crate::guard::Keep>>,
 }
 
 /// A part placed in the world, as an input to an operation.
@@ -302,7 +304,7 @@ impl Part {
                 seam: sides.get(&e.id()).is_none_or(|n| *n < 2),
             }));
         }
-        Ok(Self { geom: Geom::Solid(Mutex::new(solids)), vertices, tris, tri_face, faces, edges, bounds, marks: vec![] })
+        Ok(Self { geom: Geom::Solid(Mutex::new(solids)), vertices, tris, tri_face, faces, edges, bounds, marks: vec![], keep: None })
     }
 
     pub fn mesh(mut mesh: TriMesh, color: Option<u8>) -> Result<Self, String> {
@@ -321,7 +323,7 @@ impl Part {
         }
         let tris = (0..mesh.tris.len() as u32).map(|t| [t * 3, t * 3 + 1, t * 3 + 2]).collect();
         let bounds = mesh.bounds();
-        Ok(Self { geom: Geom::Mesh(mesh), vertices, tris, tri_face: vec![], faces: vec![], edges: vec![], bounds, marks: vec![] })
+        Ok(Self { geom: Geom::Mesh(mesh), vertices, tris, tri_face: vec![], faces: vec![], edges: vec![], bounds, marks: vec![], keep: None })
     }
 
     /// A mesh whose rounded surfaces look smooth. Only corners sharper than this look crisp.
@@ -364,7 +366,7 @@ impl Part {
 
     pub fn sculpt(mesh: Arc<SculptMesh>) -> Self {
         let bounds = mesh.bounds();
-        Self { geom: Geom::Sculpt(mesh), vertices: vec![], tris: vec![], tri_face: vec![], faces: vec![], edges: vec![], bounds, marks: vec![] }
+        Self { geom: Geom::Sculpt(mesh), vertices: vec![], tris: vec![], tri_face: vec![], faces: vec![], edges: vec![], bounds, marks: vec![], keep: None }
     }
 
     /// The same shape once more, so that it can be painted on its own.
@@ -383,6 +385,7 @@ impl Part {
             edges: self.edges.clone(),
             bounds: self.bounds,
             marks: self.marks.clone(),
+            keep: self.keep.clone(),
         }
     }
 

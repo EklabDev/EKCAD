@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
-const VERSION: u32 = 11;
+const VERSION: u32 = 12;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -76,7 +76,7 @@ pub fn write_whole(path: &Path, write: impl FnOnce(&mut BufWriter<File>) -> std:
 
 pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Result<(), String> {
     // Laid out copies and signs are quick to make again.
-    let saved = |m: &&Made| m.sign.is_none() && m.case.is_none() && m.head.is_none() && m.spots.is_empty() && m.parts.iter().all(|p| !matches!(p.geom, Geom::Sculpt(_)));
+    let saved = |m: &&Made| m.sign.is_none() && m.case.is_none() && m.head.is_none() && m.map.is_none() && m.spots.is_empty() && m.parts.iter().all(|p| !matches!(p.geom, Geom::Sculpt(_)));
     let results: Vec<(StepId, &Made)> =
         design.steps.iter().filter_map(|s| Some((s.id, last.get(&s.id).filter(saved)?))).collect();
     let header = Header {
@@ -107,7 +107,8 @@ pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Resul
                 zip.write_all(&f.0)?;
             }
             for (i, f) in s.kept.iter().enumerate() {
-                zip.start_file(format!("scad/{}/{i}", s.id), options)?;
+                let folder = if matches!(s.op, Op::Head { .. }) { "picture" } else { "scad" };
+                zip.start_file(format!("{folder}/{}/{i}", s.id), options)?;
                 zip.write_all(&f.0)?;
             }
             for (layer, more) in [(&s.layer, ""), (&s.before, "-before")] {
@@ -157,8 +158,12 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
     for s in &mut design.steps {
         if matches!(&s.op, Op::Import { .. }) || matches!(&s.op, Op::Sketch { sketch, .. } if sketch.picture.is_some())
             || matches!(&s.op, Op::Object { object } if object.picture().is_some())
+            || matches!(&s.op, Op::Map { map } if map.stamp != 0)
         {
             s.file = Some(FileBytes(Arc::new(read(&format!("import/{}", s.id))?)));
+        }
+        if let Op::Head { head } = &s.op {
+            s.kept = (0..head.sheets.len()).map(|i| Ok(FileBytes(Arc::new(read(&format!("picture/{}/{i}", s.id))?)))).collect::<Result<_, String>>()?;
         }
         if let Op::Scad { script } = &s.op {
             let names: Vec<String> = script.files.iter().map(|f| f.path.clone()).collect();
@@ -198,12 +203,12 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
             })
             .collect();
         if let Some(parts) = parts {
-            last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None, track: None, case: None, head: None });
+            last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None, track: None, case: None, head: None, map: None });
         }
     }
     for (step, head, values) in header.heads {
-        let facts = Facts { rows: vec![], from: Some((head, values)) };
-        last.insert(step, Made { key: 0, parts: vec![], base: Placement::default(), spots: vec![], note: None, sign: None, track: None, case: None, head: Some(Arc::new(facts)) });
+        let facts = Facts { from: Some((head, values)), ..Default::default() };
+        last.insert(step, Made { key: 0, parts: vec![], base: Placement::default(), spots: vec![], note: None, sign: None, track: None, case: None, head: Some(Arc::new(facts)), map: None });
     }
     Ok((design, last))
 }

@@ -80,7 +80,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: roun
 .tile.face .filled { fill: currentColor; stroke: none; }
 .tile.face .heavy { stroke-width: 2.6; }
 .gears.facts tr { display: flex; justify-content: space-between; gap: 8px; }
-.gears.facts td:first-child { max-width: none; white-space: normal; }
+.gears.facts td:first-child { max-width: none; white-space: normal; overflow: visible; }
+.gears.facts td:last-child { min-width: 0; white-space: normal; }
 .library .toolgrid + .toolgrid { margin-top: 6px; }
 .library .toolgrid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .tile svg { width: 30px; height: 30px; color: var(--accent); }
@@ -623,3 +624,30 @@ dialog .switch small { display: block; margin-top: 2px; color: var(--quiet); fon
 .requests li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .requests small { display: block; color: var(--quiet); font-size: 12px; }
 .asking { position: fixed; z-index: 30; left: 50%; top: 58px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.4); }
+
+/* Maps */
+.places:not(:empty) { margin-top: 10px; }
+.places button { text-align: left; font-size: 12px; }
+.atlas { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab; background: #aeb8bd; }
+.atlas[data-drawing="true"] { cursor: crosshair; }
+.atlas img { position: absolute; user-select: none; pointer-events: none; }
+.atlas svg { position: absolute; inset: 0; width: 100%; height: 100%; stroke: none; pointer-events: none; }
+.atlas .shade { fill: rgb(16 18 24 / 0.28); }
+.atlas .area { fill: none; stroke: var(--accent); stroke-width: 2; }
+.atlas .area[data-wrong="true"] { stroke: #d6453d; }
+.atlas .grip { fill: #fff; stroke: var(--accent); stroke-width: 2; pointer-events: auto; }
+.zooms { position: absolute; right: 10px; top: 10px; display: grid; gap: 4px; }
+.zooms button { width: 30px; height: 30px; padding: 0; background: var(--panel); }
+.credit { position: absolute; right: 0; bottom: 0; padding: 2px 8px; border: 0; border-radius: 4px 0 0 0; background: rgb(255 255 255 / 0.85); color: #1d2a44; font-size: 11px; }
+.asks { display: flex; overflow: auto; background: var(--panel); }
+.agree { max-width: 460px; margin: auto; padding: 20px; user-select: text; }
+.agree ul { padding-left: 18px; }
+.agree .primary { margin-top: 12px; }
+
+/* Blocks */
+.tile.brick { align-content: start; }
+.tile.brick svg { width: 40px; height: 40px; }
+.tile.brick span { display: grid; align-items: center; min-height: 2.3em; line-height: 1.15; white-space: normal; }
+.swatches + .toolgrid { margin-top: 10px; }
+.mirror { display: flex; justify-content: space-between; align-items: center; min-height: 30px; }
+.mirror button { width: 30px; padding: 2px 0; margin-left: 4px; }

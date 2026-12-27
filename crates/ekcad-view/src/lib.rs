@@ -4,6 +4,7 @@
 
 pub mod camera;
 pub mod engine;
+pub mod fetch;
 pub mod gpu;
 mod handles;
 pub mod link;

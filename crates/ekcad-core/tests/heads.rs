@@ -228,3 +228,60 @@ fn old_heads_do_not_fill_the_memory() {
     let kept = parts.iter().filter(|p| p.strong_count() > 0).count();
     assert!((1..=5).contains(&kept), "{kept} of 8 are still there");
 }
+
+fn note(change: &[(&str, Value)]) -> String {
+    let d = design(change);
+    run(&d).notes.get(&d.steps[0].id).cloned().unwrap_or_default()
+}
+
+#[test]
+fn it_warns_of_little_air_and_of_a_head_that_is_hard_to_take_off() {
+    assert_eq!(note(&[]), "");
+    assert!(note(&[("vents", Value::On(false))]).contains("too small"));
+    assert!(note(&[("closing", "screws".into())]).contains("quickly"));
+    assert_eq!(note(&[("closing", "latches".into()), ("opens", "lift".into())]), "");
+    // A half face is open at the back.
+    assert_eq!(note(&[("cover", "half".into()), ("vents", Value::On(false))]), "");
+}
+
+#[test]
+fn a_head_for_a_small_printer_comes_in_numbered_pieces() {
+    let small = |more: &[(&str, Value)]| run(&design(&[&[("bedX", "180".into()), ("bedY", "180".into()), ("bedZ", "180".into())], more].concat()));
+    let e = small(&[("show", "apart".into()), ("style", "doll".into())]);
+    let all = slots(&e);
+    assert!(all.contains(&1) && all.contains(&17) && all.contains(&32), "{all:?}");
+    // Nothing lies on anything else, and all of it on the bed.
+    let mut lies: Vec<(u8, [[f64; 2]; 3])> = vec![];
+    for s in all.iter().copied().filter(|s| *s < 33 || [40, 43].contains(s)) {
+        let b = stands(&e, s);
+        assert!(b[2][0].abs() < 1e-3, "{}: {:?}", piece_name(s as usize), b[2]);
+        if s < 32 {
+            assert!((0..3).all(|k| b[k][1] - b[k][0] < 180.0), "{}: {b:?}", piece_name(s as usize));
+        }
+        for (other, o) in &lies {
+            assert!((0..2).any(|k| b[k][0] > o[k][1] || o[k][0] > b[k][1]), "{} and {}", piece_name(s as usize), piece_name(*other as usize));
+        }
+        lies.push((s, b));
+    }
+    // What is let into the front lies within one of its pieces.
+    for s in all.iter().copied().filter(|s| [48, 49, 50].contains(s) || (54..63).contains(s)) {
+        assert!(!piece_kind(s as usize).is_empty());
+        let b = stands(&e, s);
+        assert!(lies.iter().any(|(p, o)| *p < 16 && (0..3).all(|k| b[k][0] > o[k][0] - 2.5 && b[k][1] < o[k][1] + 2.5)), "{} {s}", piece_name(s as usize));
+    }
+    let row = |e: &Evaluated, name: &str| e.heads.values().next().unwrap().rows.iter().find(|r| r.0 == name).map(|r| r.1.clone());
+    let pieces = all.iter().filter(|s| **s < 32).count();
+    assert!(row(&e, "Cut into").unwrap().starts_with(&format!("{pieces} pieces")));
+    // Without it the head is in two halves again.
+    let whole = small(&[("fit", Value::On(false))]);
+    assert!(row(&whole, "Cut into").is_none() && !slots(&whole).contains(&1));
+}
+
+#[test]
+fn how_much_of_a_head_there_is() {
+    let e = run(&design(&[("cover", "half".into()), ("show", "open".into())]));
+    assert!(!slots(&e).contains(&16) && e.heads.values().next().unwrap().needs.contains("bands 20 mm"));
+    let e = run(&design(&[("cover", "most".into())]));
+    let facts = e.heads.values().next().unwrap();
+    assert!(!slots(&e).contains(&16) && facts.rows.iter().any(|r| r.0 == "Opening to put it on"));
+}

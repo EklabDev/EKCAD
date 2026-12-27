@@ -368,7 +368,7 @@ fn only_reachable_when_on_and_with_the_key() {
     ai.app.send(Command::Ai { action: AiEdit::Switch { on: false } });
     ai.app.until("off", |s| !s.ai.on);
     assert_eq!(ask("get_design").unwrap_err(), link::Trouble::Off);
-    assert_eq!(tools::list().len(), 27);
+    assert_eq!(tools::list().len(), 29);
 }
 
 /// The volume of a body, as the AI app reads it.
@@ -848,4 +848,58 @@ fn new_keys_go_onto_the_case() {
             assert!((0..3).all(|k| (right[k] - was[k]).abs() < 0.02), "{change} {i}: {was:?}, not {right:?}");
         }
     }
+}
+
+#[test]
+fn a_head_is_suggested_and_the_person_decides() {
+    use ekcad_view::engine::HeadEdit;
+    let mut ai = Ai::new();
+    assert!(ai.no("compare_head", json!({})).contains("no head"));
+    let act = |ai: &mut Ai, action| ai.app.act(Command::Head { action, gesture: 0 });
+    act(&mut ai, HeadEdit::Open { step: None });
+    let path = ai.dir.path().join("face.png");
+    image::RgbImage::from_pixel(300, 400, image::Rgb([200, 120, 90])).save(&path).unwrap();
+    act(&mut ai, HeadEdit::Picture { side: false, path });
+    let a = ai.call("compare_head", json!({"side": "front"}));
+    assert!(!a.failed && a.images.len() == 2 && a.text.contains("Left eye, top: not put"), "{}", a.text);
+    let before = ai.saved();
+
+    let a = ai.call("suggest_head", json!({"settings": {"eyeTall": 130, "mouthWide": 70}, "why": "The eyes are taller and the mouth is small."}));
+    assert!(!a.failed && !a.images.is_empty(), "{}", a.text);
+    let of = |s: &State| s.head.as_ref().unwrap().like.as_ref().unwrap().suggestion.clone();
+    let s = of(&ai.state()).expect("it is shown");
+    assert_eq!((s.who.as_str(), s.rows.len()), ("Tester", 2), "{:?}", s.rows);
+    assert!(s.rows.iter().any(|r| r.0 == "Height of the eyes" && r.2 == "130"), "{:?}", s.rows);
+    // It is only shown: the design is as it was.
+    assert_eq!(ai.saved(), before);
+    let s = act(&mut ai, HeadEdit::Suggested { accept: false });
+    assert!(of(&s).is_none());
+    assert_eq!(ai.saved(), before);
+
+    // From marks, which settle the proportions.
+    let marks = json!({"front": {
+        "Left eye, outer corner": [0.80, 0.52], "Left eye, inner corner": [0.62, 0.53], "Left eye, top": [0.71, 0.44], "Left eye, bottom": [0.71, 0.60],
+        "Right side of the face, at the eyes": [0.10, 0.52], "Left side of the face, at the eyes": [0.90, 0.52], "Lowest point of the chin": [0.5, 0.90]
+    }});
+    let a = ai.call("suggest_head", json!({"marks": marks, "why": "From the picture."}));
+    assert!(!a.failed && a.text.contains("mm from each other"), "{}", a.text);
+    assert!(of(&ai.state()).unwrap().rows.len() > 2);
+    let s = act(&mut ai, HeadEdit::Suggested { accept: true });
+    assert!(of(&s).is_none() && s.can_undo);
+    assert_ne!(ai.saved(), before);
+    ai.app.act(Command::Undo);
+    assert_eq!(ai.saved(), before);
+
+    assert!(ai.no("suggest_head", json!({"marks": {"side": {"Mouth": [0.5, 0.5]}}, "why": "x"})).contains("no picture from the side"));
+    assert!(ai.no("suggest_head", json!({"marks": {"front": {"Ear": [0.5, 0.5]}}, "why": "x"})).contains("Middle of the mouth"));
+    assert!(ai.no("suggest_head", json!({"settings": {"eyeTall": 1000}, "why": "x"})).contains("60"));
+    // A setting that the person changes meanwhile makes it old.
+    ai.ok("suggest_head", json!({"settings": {"eyeTall": 120}, "why": "x"}));
+    act(&mut ai, HeadEdit::Rename { name: "Mia".into() });
+    assert!(of(&ai.state()).is_none());
+    // Closing the head takes a suggestion back.
+    ai.ok("suggest_head", json!({"settings": {"eyeTall": 120}, "why": "x"}));
+    let before = ai.saved();
+    act(&mut ai, HeadEdit::Close);
+    assert_eq!(ai.saved(), before);
 }

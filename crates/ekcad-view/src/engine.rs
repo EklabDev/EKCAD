@@ -27,6 +27,9 @@ mod doing;
 mod features;
 mod finishing;
 mod heading;
+mod liking;
+mod blocking;
+mod mapping;
 mod helping;
 mod keying;
 mod lighting;
@@ -41,7 +44,12 @@ mod tracking;
 pub use casing::{CaseEdit, CaseState, Thing};
 use casing::Casing;
 pub use heading::{HeadEdit, HeadState};
+pub use blocking::{BlockEdit, BlockState, Hand};
+pub use mapping::{MapEdit, MapState};
+pub(crate) use lighting::base64;
 use heading::Heading;
+use blocking::Blocking;
+use mapping::Mapping;
 pub use features::Make;
 pub use looking::{Facing, Menu};
 pub use keying::{KeyEdit, KeyRowState, KeyState};
@@ -206,6 +214,10 @@ pub enum Command {
     Case { action: CaseEdit, gesture: u64 },
     /// The same for the head that is open.
     Head { action: HeadEdit, gesture: u64 },
+    /// Models of places.
+    Map { action: MapEdit, gesture: u64 },
+    /// Building with blocks.
+    Blocks { action: BlockEdit, gesture: u64 },
     /// Lithophanes and the card for their filaments.
     Light { action: LightEdit, gesture: u64 },
     /// SCAD files, which OpenSCAD runs.
@@ -274,6 +286,8 @@ pub enum Command {
     Done(Hidden),
     #[serde(skip)]
     Ran(scripting::Told),
+    #[serde(skip)]
+    Mapped(mapping::Mapped),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -293,6 +307,7 @@ impl std::fmt::Debug for Hidden {
     }
 }
 
+type BlockPicture = (&'static str, &'static str, &'static str, Vec<(Vec<[f32; 2]>, f32)>);
 /// Fixed lists the interface needs once.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -307,6 +322,8 @@ pub struct Catalog {
     keyboards: [Vec<(&'static str, &'static str)>; 2],
     /// Shapes for heads.
     shelf: Vec<ekcad_core::heads::Ready>,
+    /// Every block: key, name, group and its picture.
+    blocks: Vec<BlockPicture>,
 }
 
 pub fn catalog() -> Catalog {
@@ -317,6 +334,7 @@ pub fn catalog() -> Catalog {
         objects: ekcad_core::object::MAKERS.iter().filter(|m| !m.place.is_empty()).map(|m| [m.key, m.name, m.about, m.place]).collect(),
         keyboards: [ekcad_core::layouts::SIZES.into(), ekcad_core::layouts::LANGUAGES.into()],
         shelf: ekcad_core::heads::SHELF.clone(),
+        blocks: ekcad_core::blocks::pictures(),
     }
 }
 
@@ -395,6 +413,8 @@ pub struct PairState {
 #[serde(rename_all = "camelCase")]
 pub struct State {
     pub sculpting: bool,
+    /// Only its outer skin can be sculpted, because the rest has to fit.
+    pub guarded: bool,
     pub triangles: usize,
     pub busy: Option<String>,
     /// Something went wrong; the last working result is still shown.
@@ -444,6 +464,11 @@ pub struct State {
     pub keys: Option<KeyState>,
     pub case: Option<CaseState>,
     pub head: Option<HeadState>,
+    pub map: Option<MapState>,
+    pub blocks: Option<BlockState>,
+    /// Pictures of the map, which the interface asks for separately.
+    #[serde(skip)]
+    pub atlas: crate::fetch::Atlas,
     pub light: Option<LightState>,
     /// What the lithophane looks like, which the interface asks for separately.
     #[serde(skip)]
@@ -524,6 +549,8 @@ struct Live {
     saved: Instant,
     /// The middle of the body before it was sculpted, in its own coordinates.
     middle: Vec3,
+    /// What it was made from, if some of that has to stay as it is.
+    base: Option<Arc<ekcad_core::geom::Part>>,
 }
 
 /// How the brush is repeated.
@@ -553,6 +580,10 @@ enum Drag {
     Order { plane: u32, foot: DVec3, up: DVec3, from: f64, start: Vec2, gesture: u64 },
     /// A piece of track, a point of a path or a support.
     Track { held: tracking::Held, start: Vec2, moved: bool, gesture: u64 },
+    /// A mark on the picture of a head.
+    Mark { mark: usize, start: Vec2, moved: bool },
+    /// Placing or changing blocks, and the tool to go back to if the Option key was held.
+    Blocks { back: Option<blocking::Hand> },
 }
 
 /// A change to the selection while it is being dragged, before it is applied.
@@ -625,6 +656,9 @@ pub struct Engine {
     keying: Option<Keying>,
     casing: Option<Casing>,
     heading: Option<Heading>,
+    mapping: Option<Mapping>,
+    blocking: Option<Blocking>,
+    atlas: Arc<crate::fetch::Fetcher>,
     lighting: Option<Lighting>,
     scripting: Option<Scripting>,
     scripts: Scripts,
@@ -650,6 +684,14 @@ pub struct Engine {
     live: Option<Live>,
     /// Start sculpting this body as soon as it has been built.
     sculpt_next: Option<BodyId>,
+    /// The head that opens again after sculpting, and the view from before it was open.
+    after_sculpt: Option<(StepId, Camera)>,
+    /// The revision that only shows a suggestion, or takes one away again.
+    tried_rev: u64,
+    /// The revision whose sculpted heads were looked through.
+    sculpts_rev: u64,
+    /// The pieces that each head had then.
+    pieces: HashMap<StepId, Vec<u8>>,
     triangles: usize,
     brush: Brush,
     repeat: Repeat,
@@ -721,7 +763,6 @@ impl Engine {
             publish,
             state: State { grid: 1.0, perspective: true, filaments: ekcad_core::color::filaments(), ..Default::default() },
             published: None,
-            folder,
             design: Design::default(),
             selection: vec![],
             rev: 0,
@@ -758,6 +799,10 @@ impl Engine {
             keying: None,
             casing: None,
             heading: None,
+            mapping: None,
+            blocking: None,
+            atlas: Arc::new(crate::fetch::Fetcher::new(&folder)),
+            folder,
             lighting: None,
             scripting: None,
             scripts,
@@ -773,6 +818,10 @@ impl Engine {
             begin_next: None,
             live: None,
             sculpt_next: None,
+            after_sculpt: None,
+            tried_rev: 0,
+            sculpts_rev: 0,
+            pieces: HashMap::new(),
             triangles: 500_000,
             repeat: Repeat { mirror: [false; 3], turns: 1, axis: 2, center: "middle".into() },
             brush: Brush::default(),
@@ -815,6 +864,8 @@ impl Engine {
             }
             self.tick();
             self.tick_scad();
+            self.tick_map();
+            self.tick_sculpts();
             self.tick_help();
             self.keep_turning();
             self.autosave();
@@ -843,8 +894,13 @@ impl Engine {
                 if self.moving.as_ref().is_some_and(|m| m.follow) {
                     self.fit_mechanism();
                 }
+                self.fit_opened();
             }
-            C::Cover { width } => self.cover = width.max(0.0),
+            C::Cover { width } => {
+                self.cover = width.max(0.0);
+                self.keep_turning();
+                self.fit_opened();
+            }
             C::Moved { id, motion } => self.moved(id, motion),
             C::Pieces { id, parts, failed } => self.pieces_made(id, parts, failed),
             C::Pointer { phase, x, y, button, shift, alt, pressure } => {
@@ -865,6 +921,8 @@ impl Engine {
                 self.keying.iter_mut().for_each(|s| s.follow = true);
                 self.casing.iter_mut().for_each(|s| s.follow = true);
                 self.heading.iter_mut().for_each(|s| s.follow = true);
+                self.mapping.iter_mut().for_each(|s| s.follow = true);
+                self.blocking.iter_mut().for_each(|s| s.follow = true);
                 self.lighting.iter_mut().for_each(|s| s.follow = true);
                 self.scripting.iter_mut().for_each(|s| s.follow = true);
                 if self.moving.is_some() { self.fit_mechanism() } else { self.fit() }
@@ -963,7 +1021,14 @@ impl Engine {
                 self.repeat = Repeat { mirror, turns: turns.clamp(1, 32), axis: axis.min(2), center };
             }
             C::SpeedTest => self.speed_test(),
-            C::LeaveSculpt => self.leave_sculpt(),
+            C::LeaveSculpt => {
+                let back = self.after_sculpt.take();
+                self.leave_sculpt();
+                if let Some((step, camera)) = back {
+                    self.open_head(Some(step));
+                    self.heading.iter_mut().for_each(|h| h.camera = camera.clone());
+                }
+            }
             // The split form sends this as it closes, also when Sculpt opens.
             C::PreviewCut { cut } => self.cut = cut,
             C::Grid { step } => self.state.grid = if step.is_finite() { step.clamp(0.0, 100.0) } else { 1.0 },
@@ -976,132 +1041,63 @@ impl Engine {
             C::Case { action, .. } if self.casing.is_none() && !matches!(action, CaseEdit::Open { .. } | CaseEdit::Import { .. } | CaseEdit::Around { .. }) => {}
             C::Head { action, .. } if self.heading.is_none() && !matches!(action, HeadEdit::Open { .. }) => {}
             C::Sign { action, gesture } => {
-                self.leave_sculpt();
-                self.finish_open();
-                self.close_mechanism();
-                self.close_track();
-                self.close_keys();
-                self.close_case();
-                self.close_head();
-                self.close_light();
-                self.close_scad();
+                self.only("sign");
                 self.sign_with(action, gesture);
             }
             C::Mechanism { action, gesture } => {
-                self.leave_sculpt();
-                self.finish_open();
-                self.close_sign();
-                self.close_track();
-                self.close_keys();
-                self.close_case();
-                self.close_head();
-                self.close_light();
-                self.close_scad();
+                self.only("mechanism");
                 self.mech_with(action, gesture);
             }
             C::Track { action, gesture } => {
-                self.leave_sculpt();
-                self.finish_open();
-                self.close_sign();
-                self.close_mechanism();
-                self.close_keys();
-                self.close_case();
-                self.close_head();
-                self.close_light();
-                self.close_scad();
+                self.only("track");
                 self.track_with(action, gesture);
             }
             C::Keys { action, gesture } => {
-                self.leave_sculpt();
-                self.finish_open();
-                self.close_sign();
-                self.close_mechanism();
-                self.close_track();
-                self.close_case();
-                self.close_head();
-                self.close_light();
-                self.close_scad();
+                self.only("keys");
                 self.key_with(action, gesture);
             }
             C::Case { action, gesture } => {
-                self.leave_sculpt();
-                self.finish_open();
-                self.close_sign();
-                self.close_mechanism();
-                self.close_track();
-                self.close_keys();
-                self.close_head();
-                self.close_light();
-                self.close_scad();
+                self.only("case");
                 self.case_with(action, gesture);
             }
             C::Head { action, gesture } => {
-                self.leave_sculpt();
-                self.finish_open();
-                self.close_sign();
-                self.close_mechanism();
-                self.close_track();
-                self.close_keys();
-                self.close_case();
-                self.close_light();
-                self.close_scad();
+                self.only("head");
                 self.head_with(action, gesture);
+            }
+            C::Blocks { action, .. } if self.blocking.is_none() && !matches!(action, BlockEdit::Open { .. }) => {}
+            C::Blocks { action, gesture } => {
+                self.only("blocks");
+                self.blocks_with(action, gesture);
+            }
+            C::Map { action, .. } if self.mapping.is_none() && !matches!(action, MapEdit::Open { .. }) => {}
+            C::Map { action, gesture } => {
+                self.only("map");
+                self.map_with(action, gesture);
             }
             C::Light { action, .. } if self.lighting.is_none() && !matches!(action, LightEdit::Open { .. } | LightEdit::Card { .. }) => {}
             C::Light { action, gesture } => {
-                self.leave_sculpt();
-                self.finish_open();
-                self.close_sign();
-                self.close_mechanism();
-                self.close_track();
-                self.close_keys();
-                self.close_case();
-                self.close_head();
-                self.close_scad();
+                self.only("light");
                 self.light_with(action, gesture);
             }
             C::Scad { action, .. } if self.scripting.is_none() && !matches!(action, ScadEdit::Open { .. } | ScadEdit::Choose { .. } | ScadEdit::Starter) => {}
             C::Scad { action, gesture } => {
-                self.leave_sculpt();
-                self.finish_open();
-                self.close_sign();
-                self.close_mechanism();
-                self.close_track();
-                self.close_keys();
-                self.close_case();
-                self.close_head();
-                self.close_light();
+                self.only("scad");
                 self.scad_with(action, gesture);
             }
             C::Ran(told) => self.told_scad(told),
+            C::Mapped(found) => self.mapped(found),
             // The picture then shows what another filament does.
             C::Filaments { .. } if self.lighting.is_some() => self.edit(command),
             C::Make { action } => {
                 self.leave_sculpt();
-                self.close_sign();
-                self.close_mechanism();
-                self.close_track();
-                self.close_keys();
-                self.close_case();
-                self.close_head();
-                self.close_light();
-                self.close_scad();
+                self.close_modes("");
                 self.make(action);
             }
             C::SetParameter { old, name, formula } => self.set_parameters(|d| d.set_parameter(old.as_deref(), &name, &formula)),
             C::RemoveParameter { name } => self.set_parameters(|d| d.remove_parameter(&name)),
             // Everything below works on the design, so finish what is open first.
             other => {
-                self.leave_sculpt();
-                self.finish_open();
-                self.close_sign();
-                self.close_mechanism();
-                self.close_track();
-                self.close_keys();
-                self.close_case();
-                self.close_head();
-                self.close_light();
-                self.close_scad();
+                self.only("");
                 self.edit(other);
             }
         }
@@ -1342,6 +1338,8 @@ impl Engine {
                 Some(Op::Keys { .. }) => self.open_keys(Some(step)),
                 Some(Op::Case { .. }) => self.open_case(step),
                 Some(Op::Head { .. }) => self.open_head(Some(step)),
+                Some(Op::Map { .. }) => self.open_map(Some(step)),
+                Some(Op::Blocks { .. }) => self.open_blocks(Some(step)),
                 Some(Op::Scad { .. }) => self.open_scad(Some(step)),
                 Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. }) => {
                     self.open_step(step)
@@ -1479,12 +1477,28 @@ impl Engine {
         if self.head_step().is_none() && let Some(h) = self.heading.take() {
             self.camera = h.camera;
         }
+        self.forget_marks();
+        self.check_blocks();
         self.unlit = true;
-        self.job(Job::Evaluate { rev: self.rev, design: self.design.clone() });
+        self.job(Job::Evaluate { rev: self.rev, design: self.tried() });
         // Movements show at once, without waiting for the rebuild.
         if !self.holding {
             self.refresh();
         }
+    }
+
+    /// Finishes everything that is open, except for one mode.
+    fn only(&mut self, mode: &str) {
+        self.leave_sculpt();
+        self.finish_open();
+        self.close_modes(mode);
+    }
+    fn close_modes(&mut self, but: &str) {
+        let all: [(&str, fn(&mut Self)); 10] = [
+            ("sign", Self::close_sign), ("mechanism", Self::close_mechanism), ("track", Self::close_track), ("keys", Self::close_keys), ("case", Self::close_case),
+            ("head", Self::close_head), ("map", Self::close_map), ("blocks", Self::close_blocks), ("light", Self::close_light), ("scad", Self::close_scad),
+        ];
+        all.into_iter().filter(|m| m.0 != but).for_each(|m| m.1(self));
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -1529,6 +1543,10 @@ impl Engine {
         }
         self.finish_stroke();
         self.pending = None;
+        if let Some(Drag::Blocks { back }) = self.drag {
+            self.drag = None;
+            self.hand_back(back);
+        }
         self.casing.iter_mut().for_each(|c| (c.next, c.put) = (vec![], None));
         let top = if forward { self.redo.last() } else { self.undo.last() };
         match top {
@@ -1558,8 +1576,25 @@ impl Engine {
             }
         };
         if forward { self.undo.push(opposite) } else { self.redo.push(opposite) }
+        self.back_to_head();
         self.state.warning = None;
         self.state.notice = None;
+    }
+
+    /// After a sculpt that was started from an open head was undone.
+    fn back_to_head(&mut self) {
+        self.sculpt_next = self.sculpt_next.filter(|id| self.design.step(id.0).is_some());
+        if self.live.is_some() || self.sculpt_next.is_some() {
+            return;
+        }
+        let Some((step, camera)) = self.after_sculpt.take() else { return };
+        self.state.busy = None;
+        if self.design.active().iter().any(|s| s.id == step && s.alive()) {
+            self.open_head(Some(step));
+            self.heading.iter_mut().for_each(|h| h.camera = camera.clone());
+        } else {
+            self.camera = camera;
+        }
     }
 
     fn put_design(&mut self, s: Snapshot) {
@@ -1574,7 +1609,9 @@ impl Engine {
     fn replace_design(&mut self, design: Design, path: Option<PathBuf>) {
         self.forget_requests();
         self.live = None;
+        self.pieces.clear();
         self.sculpt_next = None;
+        self.after_sculpt = None;
         self.open = None;
         self.sketching = None;
         self.aim = None;
@@ -1584,6 +1621,8 @@ impl Engine {
         self.keying = None;
         self.casing = None;
         self.heading = None;
+        self.mapping = None;
+        self.blocking = None;
         self.lighting = None;
         self.scripting = None;
         self.scripts.forget();
@@ -1750,6 +1789,8 @@ impl Engine {
                 self.keys_made();
                 self.case_made();
                 self.head_made();
+                self.map_made();
+                self.blocks_made();
                 self.light_made();
                 self.scad_made();
             }
@@ -1757,6 +1798,12 @@ impl Engine {
                 if self.shown_rev != rev && rev == self.rev && self.keep_old_scad(rev) {
                     self.state.busy = None;
                     self.state.notice = Some("Stopped. The shape from before stays.".into());
+                } else if rev == self.rev && self.shown_rev != rev && self.tried_rev == rev {
+                    // Nothing in the design has changed, so there is nothing to undo.
+                    self.state.busy = None;
+                    if self.drop_suggestion() {
+                        self.state.notice = Some("Stopped. The suggestion was taken back.".into());
+                    }
                 } else if rev == self.rev && self.shown_rev != rev {
                     self.sculpt_next = None;
                     self.begin_next = None;
@@ -1768,6 +1815,7 @@ impl Engine {
                     } else if self.sketching.is_none() && matches!(self.undo.last(), Some(Entry::Design(_))) {
                         self.step_back(false);
                     }
+                    self.back_to_head();
                     self.state.notice = Some("Stopped. The last change was taken back.".into());
                 }
             }
@@ -2101,6 +2149,7 @@ impl Engine {
     // ---- Sculpting ----
 
     fn start_sculpt(&mut self, triangles: usize) {
+        self.after_sculpt = None;
         self.triangles = triangles.clamp(1_000, 5_000_000);
         let [id] = self.selection[..] else {
             self.state.warning = Some("Select one body to sculpt.".into());
@@ -2133,6 +2182,13 @@ impl Engine {
         let Some(item) = self.item(id) else { return };
         let Geom::Sculpt(mesh) = &item.part.geom else { return };
         let mut mesh = (**mesh).clone();
+        let from = match self.design.step(id.0).map(|s| &s.op) {
+            Some(Op::Sculpt { input, .. }) => self.shown.body(*input).map(|b| b.part.clone()).filter(|p| p.keep.is_some()),
+            _ => None,
+        };
+        if let Some(keep) = from.as_ref().and_then(|p| p.keep.as_ref()) {
+            mesh = mesh.guarded(keep);
+        }
         mesh.take_dirty();
         let drawn = self.gpu.model(&mesh.gpu_vertices(0..mesh.positions.len()), mesh.tris.as_flattened());
         let place = item.place;
@@ -2141,7 +2197,7 @@ impl Engine {
             _ => None,
         };
         let middle = base.unwrap_or_else(|| mesh.bounds()).center();
-        self.live = Some(Live { id, mesh, drawn, place, changed: false, saved: Instant::now(), middle });
+        self.live = Some(Live { id, mesh, drawn, place, changed: false, saved: Instant::now(), middle, base: from });
         self.selection = vec![id];
         self.state.mode = Mode::Select;
     }
@@ -2160,11 +2216,18 @@ impl Engine {
             *source = now;
         }
         *revision += 1;
+        // What is fixed follows from the original, and only counts while a brush is at work.
+        let mesh = if mesh.guard.is_none() { mesh } else {
+            let mut plain = (*mesh).clone();
+            plain.guard = None;
+            Arc::new(plain)
+        };
         step.layer = Some(Layer(mesh));
     }
 
     fn leave_sculpt(&mut self) {
         self.sculpt_next = None;
+        self.after_sculpt = None;
         self.finish_stroke();
         let Some(live) = self.live.take() else { return };
         // From here on, undo treats the whole session as one step.
@@ -2184,7 +2247,7 @@ impl Engine {
         if self.state.busy.is_none() {
             self.triangles = triangles.clamp(1_000, 5_000_000);
             self.state.busy = Some(if reduce { "Reducing" } else { "Remeshing" }.into());
-            self.job(Job::Remesh { mesh: live.mesh.clone(), triangles: self.triangles, reduce });
+            self.job(Job::Remesh { mesh: live.mesh.clone(), triangles: self.triangles, reduce, base: live.base.clone() });
         }
     }
 
@@ -2309,8 +2372,15 @@ impl Engine {
         if let Some(mine) = self.in_case(i.id.0) {
             return mine;
         }
-        if let Some(step) = self.keys_step().or(self.head_step()).or(self.light_step()).or(self.scad_step()) {
+        if let Some(step) = self.head_step().or(self.after_sculpt.as_ref().map(|a| a.0)) {
+            return self.of_head(step, i.id);
+        }
+        if let Some(step) = self.keys_step().or(self.light_step()).or(self.scad_step()).or(self.map_step()).or(self.blocks_step()) {
             return i.id.0 == step;
+        }
+        // Beside a map or blocks that are only begun, nothing else belongs.
+        if self.mapping.is_some() || self.blocking.is_some() {
+            return false;
         }
         // An open mechanism draws its parts itself.
         if let Some(m) = &self.moving {
@@ -2332,6 +2402,7 @@ impl Engine {
         match phase {
             Phase::Leave => {
                 (self.cursor, self.hot, self.hot_face, self.aim) = (None, None, None, None);
+                self.leave_blocks();
             }
             Phase::Hover => self.hover(at),
             Phase::Down => {
@@ -2352,7 +2423,11 @@ impl Engine {
                     self.press_track(at, shift)
                 } else if self.keying.is_some() {
                     self.press_keys(at, shift)
-                } else if self.casing.is_some() || self.heading.is_some() || self.lighting.is_some() || self.scripting.is_some() {
+                } else if self.heading.is_some() {
+                    self.press_head(at)
+                } else if self.blocking.is_some() {
+                    self.press_blocks(at, alt)
+                } else if self.casing.is_some() || self.mapping.is_some() || self.lighting.is_some() || self.scripting.is_some() {
                     Some(Drag::Orbit { click: false })
                 } else if self.shaping() {
                     self.press_feature(at)
@@ -2442,6 +2517,17 @@ impl Engine {
                     }
                     self.drag = Some(Drag::Track { held, start, moved, gesture });
                 }
+                Some(Drag::Blocks { back }) => {
+                    self.drag_blocks(at, shift);
+                    self.drag = Some(Drag::Blocks { back });
+                }
+                Some(Drag::Mark { mark, start, moved }) => {
+                    let moved = moved || (at - start).length() > 2.0;
+                    if moved {
+                        self.drag_mark(mark, at);
+                    }
+                    self.drag = Some(Drag::Mark { mark, start, moved });
+                }
                 None => self.hover(at),
             },
             Phase::Up => {
@@ -2459,6 +2545,14 @@ impl Engine {
                 if let Some(Drag::Track { held, moved: true, gesture, .. }) = &self.drag {
                     let (held, gesture) = (held.clone(), *gesture);
                     self.drop_piece(&held, gesture);
+                }
+                if let Some(Drag::Blocks { back }) = self.drag {
+                    self.drag = None;
+                    self.drop_blocks(at, back);
+                }
+                if matches!(self.drag, Some(Drag::Mark { .. })) {
+                    self.drag = None;
+                    self.drop_mark();
                 }
                 if matches!(self.drag, Some(Drag::Orbit { click: true })) {
                     if let Some(s) = &mut self.signing {
@@ -2601,7 +2695,13 @@ impl Engine {
         if self.tracking.is_some() {
             return self.hover_track(at);
         }
-        if self.keying.is_some() || self.casing.is_some() || self.heading.is_some() || self.lighting.is_some() || self.scripting.is_some() {
+        if self.blocking.is_some() {
+            return self.hover_blocks(at);
+        }
+        if self.heading.is_some() {
+            return self.hover_mark(at);
+        }
+        if self.keying.is_some() || self.casing.is_some() || self.mapping.is_some() || self.lighting.is_some() || self.scripting.is_some() {
             return;
         }
         if self.open.is_some() {
@@ -2808,6 +2908,8 @@ impl Engine {
         self.keying.iter_mut().for_each(|s| s.follow = false);
         self.casing.iter_mut().for_each(|s| s.follow = false);
         self.heading.iter_mut().for_each(|s| s.follow = false);
+        self.mapping.iter_mut().for_each(|s| s.follow = false);
+        self.blocking.iter_mut().for_each(|s| s.follow = false);
         self.lighting.iter_mut().for_each(|s| s.follow = false);
         self.scripting.iter_mut().for_each(|s| s.follow = false);
     }
@@ -2816,6 +2918,15 @@ impl Engine {
         let chosen = |i: &&Item| self.is_drawn(i) && (self.selection.is_empty() || self.selection.contains(&i.id));
         if let Some(b) = self.items.iter().filter(chosen).map(|i| i.bounds).reduce(Aabb::union) {
             self.fit_box(b);
+        }
+    }
+
+    /// Only after a mode was opened is it known how much room its panels leave.
+    fn fit_opened(&mut self) {
+        self.head_made();
+        self.map_made();
+        if self.blocking.as_ref().is_some_and(|b| b.follow) && self.blocks_step().is_some() {
+            self.fit_again();
         }
     }
 
@@ -2837,6 +2948,7 @@ impl Engine {
         let settled = self.shown_rev == self.rev;
         let new = State {
             sculpting: self.live.is_some(),
+            guarded: self.live.as_ref().is_some_and(|l| l.base.is_some()),
             progress: self.progress(),
             filaments: ekcad_core::color::complete(&self.design.filaments),
             paint: self.paint,
@@ -2855,6 +2967,9 @@ impl Engine {
             keys: self.key_state(),
             case: self.case_state(),
             head: self.head_state(),
+            map: self.map_state(),
+            blocks: self.block_state(),
+            atlas: crate::fetch::Atlas(Some(self.atlas.clone())),
             light: self.light_state(),
             lit: self.lit(),
             scad: self.scad_state(),
@@ -2898,7 +3013,7 @@ impl Engine {
             return None;
         }
         let part = self.shown.body(id).map(|b| &b.part);
-        let built = matches!(step.op, Op::Case { .. } | Op::Head { .. }) || self.shown.bodies.iter().any(|b| b.id.0 == step.id);
+        let built = matches!(step.op, Op::Case { .. } | Op::Head { .. } | Op::Map { .. }) || self.shown.bodies.iter().any(|b| b.id.0 == step.id);
         if part.is_none() && has_places(&step.op) && built {
             return None;
         }
@@ -2953,6 +3068,8 @@ impl Engine {
                 Op::Keys { keys } => keys.name.clone(),
                 Op::Case { case } => case.name.clone(),
                 Op::Head { head } => head.name.clone(),
+                Op::Map { map } => map.name.clone(),
+                Op::Blocks { blocks } => blocks.name.clone(),
                 Op::Pair { pair } => match pair.kind {
                     PairKind::Bevel => "Bevel gears",
                     PairKind::Worm => "Worm and wheel",
@@ -3143,6 +3260,7 @@ impl Engine {
         let scene = self.scene(&self.camera, size, cut);
         self.load_backdrop();
         let backdrop = self.backdrop.clone();
+        let sheet = self.load_sheet();
         let models = self.moving.as_ref().map(|m| m.models.clone()).unwrap_or_default();
         let pieces = self.moving.as_ref().map(|m| m.pieces.clone()).unwrap_or_default();
         let glow = self.glow_model();
@@ -3195,10 +3313,12 @@ impl Engine {
         self.draw_planes(&mut f);
         self.draw_features(&mut f);
         self.draw_backdrop(backdrop.as_deref(), &mut f);
+        self.draw_sheet(sheet.as_deref(), &mut f);
         self.draw_sketch(&mut f);
         self.draw_sign(&mut f);
         self.draw_mechanism(&models, &pieces, &mut f);
         self.draw_track(&mut f);
+        self.draw_blocks(&mut f);
         if let Some(cut) = &self.cut {
             self.draw_cut(cut, &mut f);
         }
@@ -3224,6 +3344,8 @@ impl Engine {
             && self.keying.is_none()
             && self.casing.is_none()
             && self.heading.is_none()
+            && self.mapping.is_none()
+            && self.blocking.is_none()
             && self.lighting.is_none()
             && self.scripting.is_none()
             && self.open.is_none()
@@ -3305,7 +3427,7 @@ impl Engine {
 /// These have a place for every piece they could have. A picture may do without
 /// one of its colors.
 fn has_places(op: &Op) -> bool {
-    matches!(op, Op::Case { .. } | Op::Head { .. }) || matches!(op, Op::Object { object } if object.is_lit())
+    matches!(op, Op::Case { .. } | Op::Head { .. } | Op::Map { .. }) || matches!(op, Op::Object { object } if object.is_lit())
 }
 
 fn tone(c: Rgba) -> Vec4 {

@@ -202,6 +202,8 @@ pub struct SculptMesh {
     pub rest: Vec<Vec3>,
     /// 0 where the brush works fully, 255 where the surface is protected.
     pub mask: Vec<u8>,
+    /// What no brush can move, whatever the mask says.
+    pub guard: Option<std::sync::Arc<crate::guard::Guard>>,
     pub tris: Vec<[u32; 3]>,
     pub patches: Vec<Patch>,
     patch_of: Vec<u32>,
@@ -223,6 +225,7 @@ impl Clone for SculptMesh {
             colors: self.colors.clone(),
             rest: self.rest.clone(),
             mask: self.mask.clone(),
+            guard: self.guard.clone(),
             tris: self.tris.clone(),
             patches: self.patches.clone(),
             patch_of: self.patch_of.clone(),
@@ -302,6 +305,7 @@ impl SculptMesh {
             colors,
             rest,
             mask,
+            guard: None,
             tris,
             patches,
             patch_of,
@@ -347,7 +351,7 @@ impl SculptMesh {
 
     /// How freely a vertex moves, from 0 to 1.
     pub fn free(&self, v: usize) -> f32 {
-        1.0 - self.mask[v] as f32 / 255.0
+        (1.0 - self.mask[v] as f32 / 255.0) * self.guard.as_ref().map_or(1.0, |g| g.free[v])
     }
 
     pub fn bounds(&self) -> Aabb {
@@ -463,7 +467,13 @@ impl SculptMesh {
     ) {
         let edits: Vec<_> = patches
             .par_iter()
-            .map(|&p| (p, edit(self, self.patches[p].verts.clone())))
+            .map(|&p| {
+                let mut list = edit(self, self.patches[p].verts.clone());
+                if let Some(g) = &self.guard {
+                    list.iter_mut().for_each(|(v, p)| *p = g.hold(*v as usize, self.rest[*v as usize], *p));
+                }
+                (p, list)
+            })
             .filter(|(_, e)| !e.is_empty())
             .collect();
         let touched: Vec<usize> = edits.iter().map(|e| e.0).collect();
@@ -610,8 +620,9 @@ impl SculptMesh {
         verts
             .map(|v| {
                 let [r, g, b, _] = self.colors[v];
+                let fixed = self.guard.as_ref().map_or(0, |g| ((1.0 - g.free[v]) * 255.0) as u8);
                 // A sculpt is never see-through, so the last value is free for the mask.
-                GpuVertex { position: self.positions[v], normal: self.normals[v], color: [r, g, b, 255 - self.mask[v]] }
+                GpuVertex { position: self.positions[v], normal: self.normals[v], color: [r, g, b, 255 - fixed.max(self.mask[v])] }
             })
             .collect()
     }

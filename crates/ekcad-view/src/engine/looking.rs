@@ -63,8 +63,10 @@ impl Engine {
     pub(super) fn keep_turning(&mut self) {
         // Modes bring their own view back, but these count for all of them.
         let shift = -(self.cover / self.view_size().x.max(1.0)).min(0.7);
+        // Marks on a picture only fit without perspective.
+        let flat = !self.state.perspective || self.is_matching();
         for c in std::iter::once(&mut self.camera).chain(self.turning.as_mut().map(|t| &mut t.last)) {
-            (c.flat, c.shift) = (!self.state.perspective, shift);
+            (c.flat, c.shift) = (flat, shift);
         }
         self.turning = self.turning.take().filter(|t| t.last == self.camera);
         if let Some(t) = &mut self.turning {
@@ -101,7 +103,9 @@ impl Engine {
             self.menu_track(at);
         } else if self.keying.is_some() {
             self.menu_keys(at);
-        } else if self.casing.is_some() || self.heading.is_some() || self.lighting.is_some() || self.scripting.is_some() {
+        } else if self.blocking.is_some() {
+            self.menu_blocks(at);
+        } else if self.casing.is_some() || self.heading.is_some() || self.mapping.is_some() || self.lighting.is_some() || self.scripting.is_some() {
         } else if !self.shaping() {
             match self.pick(at) {
                 Some((id, ..)) if self.selection.contains(&id) => {}

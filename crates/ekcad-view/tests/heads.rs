@@ -99,7 +99,7 @@ fn it_is_looked_at_from_its_own_front() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::new(dir.path());
     let h = act(&mut app, HeadEdit::Open { step: None });
-    let mut look = |app: &mut App, yaw: f32| {
+    let look = |app: &mut App, yaw: f32| {
         act(app, HeadEdit::Look { yaw });
         std::thread::sleep(std::time::Duration::from_millis(500));
         app.settle();
@@ -115,4 +115,159 @@ fn it_is_looked_at_from_its_own_front() {
     act(&mut app, HeadEdit::Open { step: Some(h.step) });
     let at = look(&mut app, -FRAC_PI_2);
     assert!(near(at, 0.0), "{at:?}");
+}
+
+/// A plain picture with a dark face on it.
+fn picture(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("face.png");
+    let dots = image::RgbImage::from_fn(300, 400, |x, y| {
+        let (u, v) = ((x as f32 - 150.0) / 100.0, (y as f32 - 200.0) / 150.0);
+        if u * u + v * v < 1.0 { image::Rgb([200, 120, 90]) } else { image::Rgb([40, 60, 120]) }
+    });
+    dots.save(&path).unwrap();
+    path
+}
+
+#[test]
+fn a_head_is_sculpted_and_opens_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path());
+    let h = act(&mut app, HeadEdit::Open { step: None });
+    assert_eq!(h.skins.iter().map(|s| (s.0, s.2)).collect::<Vec<_>>(), [(0, false), (16, false)]);
+    app.send(Command::Head { action: HeadEdit::Look { yaw: -std::f32::consts::FRAC_PI_2 }, gesture: 0 });
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    app.send(Command::Head { action: HeadEdit::Sculpt { slot: 0, triangles: 60_000 }, gesture: 0 });
+    let s = app.until("sculpting", |s| s.sculpting);
+    assert!(s.guarded && s.head.is_none());
+    let before = app.shot("head-sculpt-before");
+    app.act(Command::Brush { tool: "draw".into(), radius: 18.0, strength: 1.0, color: 1 });
+    // Across the forehead.
+    app.drag(glam::Vec2::new(520.0, 250.0), glam::Vec2::new(680.0, 250.0));
+    assert!(app.last.can_undo);
+    assert_ne!(before, app.shot("head-sculpt"));
+    let s = app.act(Command::LeaveSculpt);
+    let h = s.head.expect("the head opens again");
+    assert!(h.skins[0].2 && !h.skins[1].2, "{:?}", h.skins);
+    // The sculpted front takes the place of the plain one, and stays when a setting changes.
+    let sculpted = |app: &App| app.last.bodies.iter().filter(|b| b.id.0 != h.step).count();
+    assert_eq!(sculpted(&app), 1);
+    set(&mut app, "mouthWide", Value::Text("120".into()));
+    app.shot("head-sculpt-later");
+    assert_eq!(sculpted(&app), 1);
+    let row = app.last.steps.iter().find(|s| s.kind == "sculpt").unwrap();
+    assert!(row.problem.is_none(), "{:?}", row.problem);
+    // The same sculpt opens again.
+    app.send(Command::Head { action: HeadEdit::Sculpt { slot: 0, triangles: 60_000 }, gesture: 0 });
+    app.until("sculpting", |s| s.sculpting);
+    app.act(Command::LeaveSculpt);
+    assert_eq!(app.last.steps.iter().filter(|s| s.kind == "sculpt").count(), 1);
+}
+
+#[test]
+fn marks_on_a_picture_change_the_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path());
+    act(&mut app, HeadEdit::Open { step: None });
+    let path = picture(dir.path());
+    let h = act(&mut app, HeadEdit::Picture { side: false, path: dir.path().join("none.png") });
+    assert!(app.last.warning.is_some() && h.like.unwrap().sheets.is_empty());
+    act(&mut app, HeadEdit::Picture { side: false, path });
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let like = |app: &App| app.last.head.as_ref().unwrap().like.clone().unwrap();
+    app.settle();
+    assert_eq!(like(&app).side, Some(false));
+    app.shot("head-like");
+    // The marks in the middle: the chin is the lowest.
+    let find = |app: &mut App, mark: usize, x: f32| -> glam::Vec2 {
+        for y in (100..790).rev().step_by(6) {
+            app.point(Phase::Hover, glam::Vec2::new(x, y as f32), false);
+            app.settle();
+            if like(app).hot == Some(mark) {
+                return glam::Vec2::new(x, y as f32 - 8.0);
+            }
+        }
+        panic!("no mark {mark}")
+    };
+    let chin = find(&mut app, 11, 600.0);
+    let mouth = find(&mut app, 10, 600.0);
+    assert!(mouth.y < chin.y - 10.0);
+    // Where they are now they stay, which takes three clicks with a tiny move.
+    let by = glam::Vec2::new(0.0, 3.0);
+    app.drag(chin, chin + by);
+    let l = like(&app);
+    assert_eq!(l.sheets[0].marks.iter().filter(|m| m.1).count(), 1);
+    assert!(l.off.unwrap().1 < 0.1, "one mark only moves the picture: {:?}", l.off);
+    let before = app.last.head.as_ref().unwrap().style.clone();
+    let mouth = find(&mut app, 10, 600.0);
+    app.drag(mouth, mouth - by * 4.0);
+    assert_eq!(app.last.head.as_ref().unwrap().style, before, "two marks say nothing about the settings");
+    app.shot("head-marks");
+    // Undo takes back a mark as one step.
+    app.act(Command::Undo);
+    assert_eq!(like(&app).sheets[0].marks.iter().filter(|m| m.1).count(), 1);
+    act(&mut app, HeadEdit::Unmark { side: false, mark: None });
+    assert_eq!(like(&app).sheets[0].marks.iter().filter(|m| m.1).count(), 0);
+    let h = act(&mut app, HeadEdit::PictureLook { side: false, opacity: Some(0.3), flipped: Some(true) });
+    assert!(h.like.unwrap().sheets[0].flipped);
+    let h = act(&mut app, HeadEdit::NoPicture { side: false });
+    assert!(h.like.as_ref().unwrap().sheets.is_empty() && h.like.unwrap().side.is_none());
+    app.act(Command::Undo);
+    // It is all there after opening the file.
+    let file = dir.path().join("head.ekcad");
+    app.act(Command::Save { path: file.clone() });
+    let s = app.act(Command::Open { path: file });
+    assert!(s.warning.is_none(), "{:?}", s.warning);
+    let step = s.steps[0].id;
+    let h = act(&mut app, HeadEdit::Open { step: Some(step) });
+    assert_eq!(h.like.unwrap().sheets[0].name, "face.png");
+}
+
+/// Sculpts the forehead and stays in there.
+fn sculpt(app: &mut App) {
+    app.send(Command::Head { action: HeadEdit::Look { yaw: -std::f32::consts::FRAC_PI_2 }, gesture: 0 });
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    app.send(Command::Head { action: HeadEdit::Sculpt { slot: 0, triangles: 60_000 }, gesture: 0 });
+    app.until("sculpting", |s| s.sculpting);
+}
+
+#[test]
+fn undo_out_of_a_sculpt_goes_back_to_the_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path());
+    app.add(ekcad_core::shape::Kind::Box, None, 1);
+    act(&mut app, HeadEdit::Open { step: None });
+    sculpt(&mut app);
+    let s = app.act(Command::Undo);
+    assert!(!s.sculpting && s.head.is_some() && !s.steps.iter().any(|s| s.kind == "sculpt"));
+    act_close(&mut app);
+    assert!(app.last.head.is_none());
+}
+fn act_close(app: &mut App) {
+    app.act(Command::Head { action: HeadEdit::Close, gesture: 0 });
+}
+
+#[test]
+fn sculpting_goes_on_over_all_pieces_of_a_cut_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path());
+    act(&mut app, HeadEdit::Open { step: None });
+    sculpt(&mut app);
+    app.act(Command::Brush { tool: "draw".into(), radius: 18.0, strength: 1.0, color: 1 });
+    app.drag(glam::Vec2::new(520.0, 250.0), glam::Vec2::new(680.0, 250.0));
+    app.act(Command::LeaveSculpt);
+    let sculpts = |s: &State| s.steps.iter().filter(|s| s.kind == "sculpt").count();
+    assert_eq!(sculpts(&app.last), 1);
+    set(&mut app, "bedX", Value::Text("150".into()));
+    let s = app.until("all pieces are sculpted", |s| s.head.as_ref().is_some_and(|h| h.skins.iter().filter(|k| k.0 < 16).count() > 1 && h.skins.iter().filter(|k| k.0 < 16).all(|k| k.2)));
+    assert!(sculpts(&s) > 1 && s.steps.iter().all(|s| s.problem.is_none()), "{:?}", s.steps);
+    app.settle();
+    app.shot("head-sculpt-cut");
+    // On a larger bed it is one piece again, and one undo takes back one change.
+    set(&mut app, "bedX", Value::Text("256".into()));
+    let s = app.until("one piece", |s| s.steps.iter().filter(|s| s.kind == "sculpt").count() == 1);
+    assert!(s.steps.iter().all(|s| s.problem.is_none()), "{:?}", s.steps);
+    app.act(Command::Undo);
+    app.act(Command::Undo);
+    assert_eq!(sculpts(&app.last), 1);
+    assert!(app.last.can_undo);
 }

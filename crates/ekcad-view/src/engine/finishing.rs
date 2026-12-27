@@ -107,12 +107,12 @@ impl Kinds {
 /// The picture behind a sketch, on the graphics card.
 pub(super) struct Backdrop {
     stamp: u64,
-    opacity: u8,
-    model: Model,
+    pub opacity: u8,
+    pub model: Model,
 }
 
 /// Dots along the longer side of such a picture.
-const DOTS: u32 = 512;
+pub(super) const DOTS: u32 = 512;
 /// Sculpting never adds triangles beyond this.
 const MOST: usize = 5_000_000;
 
@@ -200,10 +200,15 @@ impl Engine {
         let mesh = live.mesh.to_trimesh();
         let count = mesh.tris.len();
         let fine = refine(mesh, (radius * 0.1).max(0.03), MOST, |p| spots.iter().any(|s| s.distance_squared(p) < radius * radius));
-        if fine.tris.len() == count {
+        let same = fine.tris.len() == count;
+        let mut fine = SculptMesh::new(fine);
+        if let Some(keep) = live.base.as_ref().filter(|_| !same).and_then(|p| p.keep.clone()) {
+            fine = fine.guarded_as(&keep, live.mesh.guard.as_deref());
+        }
+        if same {
             return Entry::Stroke(step);
         }
-        let mut old = self.replace_live(SculptMesh::new(fine));
+        let mut old = self.replace_live(fine);
         // From after the stroke back to before it.
         old.swap(&mut step);
         old.take_dirty();
@@ -521,25 +526,7 @@ impl Engine {
             return;
         }
         let Some(file) = self.design.step(step).and_then(|s| s.file.clone()) else { return };
-        let Ok((w, h, dots)) = ekcad_core::trace::dots(&file.0, DOTS) else { return };
-        // One vertex for every dot, from -0.5 to 0.5.
-        let vertices: Vec<GpuVertex> = dots
-            .iter()
-            .enumerate()
-            .map(|(i, c)| GpuVertex {
-                position: Vec3::new((i % w) as f32 / (w - 1).max(1) as f32 - 0.5, 0.5 - (i / w) as f32 / (h - 1).max(1) as f32, 0.0),
-                normal: Vec3::Z,
-                color: [c[0], c[1], c[2], (c[3] as u16 * opacity as u16 / 255) as u8],
-            })
-            .collect();
-        let mut index = Vec::with_capacity(w * h * 6);
-        for y in 1..h as u32 {
-            for x in 1..w as u32 {
-                let at = |x: u32, y: u32| y * w as u32 + x;
-                index.extend([at(x - 1, y - 1), at(x - 1, y), at(x, y), at(x - 1, y - 1), at(x, y), at(x, y - 1)]);
-            }
-        }
-        self.backdrop = Some(Rc::new(Backdrop { stamp: p.stamp, opacity, model: self.gpu.model(&vertices, &index) }));
+        self.backdrop = picture_model(&self.gpu, &file.0, p.stamp, opacity, false).map(Rc::new);
     }
 
     pub(super) fn draw_backdrop<'a>(&self, picture: Option<&'a Backdrop>, f: &mut Frame<'a>) {
@@ -596,6 +583,30 @@ impl Engine {
             }
         }
     }
+}
+
+/// A picture as a sheet with one vertex for every dot, from -0.5 to 0.5.
+pub(super) fn picture_model(gpu: &Gpu, bytes: &[u8], stamp: u64, opacity: u8, flipped: bool) -> Option<Backdrop> {
+    let (w, h, dots) = ekcad_core::trace::dots(bytes, DOTS).ok()?;
+    let vertices: Vec<GpuVertex> = (0..dots.len())
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let c = dots[y * w + if flipped { w - 1 - x } else { x }];
+            GpuVertex {
+                position: Vec3::new(x as f32 / (w - 1).max(1) as f32 - 0.5, 0.5 - y as f32 / (h - 1).max(1) as f32, 0.0),
+                normal: Vec3::Z,
+                color: [c[0], c[1], c[2], (c[3] as u16 * opacity as u16 / 255) as u8],
+            }
+        })
+        .collect();
+    let mut index = Vec::with_capacity(w * h * 6);
+    for y in 1..h as u32 {
+        for x in 1..w as u32 {
+            let at = |x: u32, y: u32| y * w as u32 + x;
+            index.extend([at(x - 1, y - 1), at(x - 1, y), at(x, y), at(x - 1, y - 1), at(x, y), at(x, y - 1)]);
+        }
+    }
+    Some(Backdrop { stamp, opacity, model: gpu.model(&vertices, &index) })
 }
 
 /// What there is to know about an edge.

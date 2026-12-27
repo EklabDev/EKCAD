@@ -1,6 +1,6 @@
 # EKCAD 1.1 and 1.2 plan
 
-Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, which is all of version 1.1. Heads, version 1.2, are begun. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, which is all of version 1.1. Stages 14 to 16, version 1.2, are built too, and wait for your review. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
 
 ## 1. What is in it
 
@@ -14,6 +14,8 @@ Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, whi
 | 13. AI (MCP) | Let AI apps see and change the open design | An AI app makes a keycap set and a case from a written request, and each change can be undone |
 | **1.1.0 was released here on 2026-12-26** | | |
 | 14. Heads (version 1.2) | Kigurumi and furry heads | An anime full-face head in your size prints in parts, closes with its hinge, and can be worn |
+| 15. Maps (version 1.2) | A model of a real place from OpenStreetMap | A place is found by name, an area is drawn, and the chosen layers become a model in colors |
+| 16. Blocks (version 1.2) | Building with blocks | A model of whole, part, slanted and round blocks is built with the pointer alone and exports as one body |
 
 **Stage 8 was finished on 2026-12-25.** The test object is a storage box, under "Made to size" in Build. The pinned plugins are Keyboard and Mechanism.
 
@@ -215,13 +217,38 @@ It fits well: the app already runs on a list of commands, and the official Rust 
 | HD-14 | Suggest settings from the picture, through a connected AI app. You see the suggestion over the picture before it is used | Must |
 | HD-15 | Wig line and attachment points for hair | Must |
 
-**State on 2026-12-26 (pre-release 1.2.0-rc-1).** Built: three styles, your measurements, the face settings, the shelf, the full face, the hinge with magnets and pegs, open eyes with flat eye pieces, the side view, ears on the front half, and an opening for a neck of 38 cm. Not built yet: 3/4 and half face (HD-5), the lift-off back, latches and screws (HD-6), reference pictures with marks (HD-7), openings for air and their warning (HD-9), cutting for the bed (HD-10), sculpting only the outside (HD-13), settings from a picture (HD-14), and the wig line (HD-15). No head has been printed or worn yet.
+**State on 2026-12-26, in 1.2.0-rc-2.** All of the table is built. New since 1.2.0-rc-1: 3/4 and half face (HD-5), a lift-off back, latches and screws (HD-6), reference pictures with marks (HD-7), openings for air with a warning (HD-9), cutting for the bed with pegs and numbers (HD-10), sculpting only the outside (HD-13), suggestions from an AI app (HD-14), and the wig line (HD-15). The ears of anime and doll heads now follow the line of the face. When a sculpted half is cut into pieces later, the sculpting goes on over all of them. No head has been printed or worn yet.
 
 **About choosing settings from a picture.** I do not expect a reliable automatic result, because one drawing does not show depth and face finders are made for real faces. HD-7 is the dependable way: you place about ten marks and the face follows. HD-14 uses the AI connection from stage 13: the AI looks at the picture, proposes settings, and compares its result with the picture. So it needs an AI app that can see pictures, and its quality depends on that app. HD-7 works without one.
 
 **The fixed inside.** A head is two surfaces: the inside, made from your measurements, and the outside, which you shape. Sculpt works on the outside only. The wall between them is checked after every stroke, so padding, hinge and fit stay as they were set.
 
 **Base models.** Many head bases online forbid changes or business use, so none are used. The ones you sent are only looked at. The bases are made for EKCAD. My first ones will be plain. How good they look depends on your corrections, or on a base you own.
+
+### Maps (stage 15)
+
+| ID | Requirement | Priority |
+|---|---|---|
+| MA-1 | Find a place by name or address, and draw a rectangle on the map or put a square of 1 km there | Must |
+| MA-2 | Layers that can be switched on and off: ground with hills, buildings with their heights and roofs, roads, paths, railways, water, green areas. Each is a body with its own color | Must |
+| MA-3 | Whole area, round or hexagon, with size, height of the hills and thickness of the base as settings | Must |
+| MA-4 | A file exported from openstreetmap.org works too, also without the internet | Must |
+| MA-5 | Nothing is asked for before you have seen which servers it goes to and agreed. The servers can be changed. Answers are kept, so that the same area is not asked for twice | Must |
+| MA-6 | "© OpenStreetMap contributors" is on the map, in the panel and on the underside of the model | Must |
+
+An area can have sides of up to a few kilometres with buildings, and larger ones without them. Many buildings have no height on the map. Theirs is guessed, and the panel says for how many. The public servers are run by volunteers, limit how much one may ask, and are busy at times.
+
+### Blocks (stage 16)
+
+| ID | Requirement | Priority |
+|---|---|---|
+| BL-1 | 32 shapes: whole, 3/4, 1/2 and 1/4 blocks, beams and plates, slopes and corners, long slopes, and round edges, corners and hollows | Must |
+| BL-2 | A block goes on the side that is clicked, and is turned to stand on it. It can also be turned and tipped over | Must |
+| BL-3 | Lines by dragging, areas with Shift, and up to three mirrors | Must |
+| BL-4 | Remove, paint, swap the shape, and pick up a block that is there | Must |
+| BL-5 | It is one body for printing, and the panel says when pieces do not hold together | Must |
+
+Nothing but building blocks: no wheels, weapons or other parts with a function. A model can have up to 10,000 blocks.
 
 ## 9. Risks
 
@@ -245,7 +272,7 @@ Editing boards or switch wiring, making keycap molds, hair and wigs as models, a
 
 | # | Topic | Decision |
 |---|---|---|
-| P1 | Releases | 1.1 after stage 13. Heads are version 1.2 |
+| P1 | Releases | 1.1 after stage 13. Heads, maps and blocks are version 1.2 |
 | P2 | First profiles | Cherry MX and SA |
 | P3 | First case mounting | Standoffs and screws |
 | P4 | Pinned at first | Keyboard and Mechanism |

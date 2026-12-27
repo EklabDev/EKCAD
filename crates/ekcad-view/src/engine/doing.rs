@@ -18,7 +18,8 @@ use ekcad_core::geom::{EdgeRef, apart};
 use ekcad_core::keycap::Row as KeyRow;
 use ekcad_core::keyset::{Key, KeySet, MOST_KEYS};
 use ekcad_core::layouts;
-use ekcad_core::object::{Kind as Sort, MAKERS, Maker, Setting, Value as Given};
+use ekcad_core::design::FileBytes;
+use ekcad_core::object::{Kind as Sort, Object, MAKERS, Maker, Setting, Value as Given};
 use ekcad_core::outline::Outline;
 use ekcad_core::planar;
 use ekcad_core::sketch::{Form as Curve, Id, Link as Rule, ORIGIN, Sketch, X_AXIS, Y_AXIS, is_built_in};
@@ -59,7 +60,7 @@ fn formula_or(a: &Option<Amount>, other: &str) -> String {
 }
 
 /// Letters and digits only, to compare names that people write differently.
-fn plain(s: &str) -> String {
+pub(super) fn plain(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
@@ -86,7 +87,7 @@ fn names_of(ids: &Ids) -> Vec<&str> {
 fn done(text: impl Into<String>) -> Next {
     Next::Done(Ok(Answer::say(text)))
 }
-fn rebuilt(then: impl FnOnce(&mut Engine) -> Made<Next> + 'static) -> Next {
+pub(super) fn rebuilt(then: impl FnOnce(&mut Engine) -> Made<Next> + 'static) -> Next {
     Next::Rebuilt(Box::new(move |e| then(e).into()))
 }
 
@@ -113,6 +114,8 @@ impl Engine {
             Wish::StartRequest(r) => Ok(done(format!("Started \"{}\". What you change from now on belongs to it.\n\n{}", r.what.trim(), self.overview()))),
             Wish::GetDesign(_) => Ok(done(self.overview())),
             Wish::GetDetails(w) => self.tell_details(w).map(done),
+            Wish::CompareHead(w) => self.compare_head(w).map(|a| Next::Done(Ok(a))),
+            Wish::SuggestHead(w) => self.suggest_head(w),
             Wish::TakePicture(w) => self.take_picture(w).map(|a| Next::Done(Ok(a))),
             Wish::ListObjects(w) => self.list_objects(w.kind.as_deref()).map(done),
             Wish::AddShapes(w) => self.make_shapes(w),
@@ -546,6 +549,13 @@ impl Engine {
                 match op {
                     Op::Keys { keys } => out += &keys_text(keys),
                     Op::Case { .. } => out += &self.case_text(step),
+                    Op::Map { map } => {
+                        let facts = self.shown.maps.get(&step).cloned().unwrap_or_default();
+                        let m = map.area.middle();
+                        let _ = writeln!(out, "Middle: {:.5}, {:.5}", m[0], m[1]);
+                        facts.rows.iter().for_each(|(name, value)| _ = writeln!(out, "{name}: {value}"));
+                        let _ = writeln!(out, "Only the person can choose another area, in the Maps mode.");
+                    }
                     Op::Head { .. } => {
                         let rows = self.shown.heads.get(&step).map(|f| f.rows.clone()).unwrap_or_default();
                         rows.iter().for_each(|(name, value)| _ = writeln!(out, "{name}: {value}"));
@@ -557,7 +567,7 @@ impl Engine {
         out
     }
 
-    fn value_text(&self, v: &Given) -> String {
+    pub(super) fn value_text(&self, v: &Given) -> String {
         match v {
             Given::On(on) => on.to_string(),
             Given::Color(c) => self.color_name(*c),
@@ -754,7 +764,7 @@ impl Engine {
 
     /// Turns the view so that new bodies can be seen, if they are outside it.
     fn show_new(&mut self, ids: &[BodyId]) {
-        let quiet = self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() && self.keying.is_none() && self.casing.is_none() && self.heading.is_none() && self.lighting.is_none() && self.scripting.is_none();
+        let quiet = self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() && self.keying.is_none() && self.casing.is_none() && self.heading.is_none() && self.mapping.is_none() && self.blocking.is_none() && self.lighting.is_none() && self.scripting.is_none();
         if !quiet || self.turning.is_some() {
             return;
         }
@@ -924,6 +934,20 @@ impl Engine {
             };
             new = self.changed_object(&new, ObjectEdit::Preset { name, own }).ok_or_else(|| self.refused())?.0;
         }
+        let (next, picture) = self.with_settings(&new, settings)?;
+        (new, file) = (next, picture.or(file));
+        if new == old && file.is_none() {
+            return Ok(());
+        }
+        let filaments = self.find_inks(Some(step), &old, &mut new);
+        self.put_object(step, new, file, filaments, 0);
+        Ok(())
+    }
+
+    /// The same settings with some of them changed, and the file of a new picture.
+    pub(super) fn with_settings(&mut self, old: &Object, settings: &Map<String, Value>) -> Made<(Object, Option<FileBytes>)> {
+        let maker = old.maker().ok_or("This version of EKCAD cannot change this object.")?;
+        let (mut new, mut file) = (old.clone(), None);
         for (key, value) in settings {
             let k = plain(key);
             let s = maker.settings.iter().find(|s| plain(&s.key) == k).or_else(|| maker.settings.iter().find(|s| plain(&s.name) == k));
@@ -935,12 +959,7 @@ impl Engine {
             let (next, picture) = self.changed_object(&new, edit).ok_or_else(|| self.refused())?;
             (new, file) = (next, picture.or(file));
         }
-        if new == old && file.is_none() {
-            return Ok(());
-        }
-        let filaments = self.find_inks(Some(step), &old, &mut new);
-        self.put_object(step, new, file, filaments, 0);
-        Ok(())
+        Ok((new, file))
     }
 
     fn refused(&mut self) -> String {
