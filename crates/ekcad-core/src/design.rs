@@ -93,6 +93,8 @@ pub enum Op {
     Kept { stamp: u64 },
     /// One body for every colour. Painted areas become as thick as `depth`.
     ByColor { input: BodyId, depth: f64, colors: Vec<u8> },
+    /// One body for every piece that does not hang together with the others.
+    Pieces { input: BodyId },
 }
 
 /// A plane made from another one: turned around a line first, then moved
@@ -226,6 +228,7 @@ impl Op {
             Op::Split { input, .. }
             | Op::Sculpt { input, .. }
             | Op::ByColor { input, .. }
+            | Op::Pieces { input }
             | Op::Edges { input, .. }
             | Op::Shell { input, .. }
             | Op::Stretch { input, .. } => (vec![input], vec![]),
@@ -431,7 +434,7 @@ impl Step {
         match &self.op {
             Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Head { .. } | Op::Map { .. } | Op::Blocks { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Scad { .. } | Op::Kept { .. } => vec![],
             Op::Combine { inputs, .. } => inputs.clone(),
-            Op::Split { input, .. } | Op::Sculpt { input, .. } | Op::ByColor { input, .. } => vec![*input],
+            Op::Split { input, .. } | Op::Sculpt { input, .. } | Op::ByColor { input, .. } | Op::Pieces { input } => vec![*input],
             op => op.passes().into_iter().collect(),
         }
     }

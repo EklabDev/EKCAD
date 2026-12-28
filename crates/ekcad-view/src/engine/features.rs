@@ -117,6 +117,7 @@ pub(super) fn kind_of(op: &Op) -> &'static str {
         Op::Import { .. } => "import",
         Op::Scad { .. } => "scad",
         Op::ByColor { .. } => "colors",
+        Op::Pieces { .. } => "pieces",
         Op::Kept { .. } => "sculpt",
         _ => "",
     }

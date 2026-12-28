@@ -40,6 +40,7 @@ pub mod object;
 pub mod outline;
 pub mod pairs;
 pub mod parts;
+pub mod pieces;
 pub mod planar;
 pub mod rails;
 pub mod remesh;

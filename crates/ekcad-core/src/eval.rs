@@ -163,7 +163,7 @@ impl Evaluator {
                 }
             }
             let base = match &step.op {
-                Op::Sculpt { .. } | Op::ByColor { .. } => inputs.first().map_or(Placement::default(), |b| b.place),
+                Op::Sculpt { .. } | Op::ByColor { .. } | Op::Pieces { .. } => inputs.first().map_or(Placement::default(), |b| b.place),
                 // New solids are drawn in the coordinates of their first sketch.
                 Op::Feature { form, join: Join::New, .. } => {
                     form.profiles().first().and_then(|p| out.sketches.get(&p.sketch)).map_or(Placement::default(), |d| d.plane)
@@ -595,7 +595,7 @@ fn fingerprint(
         (keys.get(&b.id.0), b.id.1, b.hole).hash(&mut h);
         if matches!(step.op, Op::Edges { .. } | Op::Shell { .. } | Op::ByColor { .. }) {
             b.place.scale.to_bits().hash(&mut h);
-        } else if !matches!(step.op, Op::Sculpt { .. } | Op::Stretch { .. } | Op::ByColor { .. }) {
+        } else if !matches!(step.op, Op::Sculpt { .. } | Op::Stretch { .. } | Op::ByColor { .. } | Op::Pieces { .. }) {
             serde_json::to_string(&b.place).unwrap().hash(&mut h);
         }
     }
@@ -872,6 +872,18 @@ fn make_new(step: &Step, inputs: &[Body], values: &[f64], sketches: &HashMap<Ste
                 None => Ok(Part::sculpt(Arc::new(SculptMesh::new(Default::default())))),
             });
             Ok((parts.collect::<Result<_, _>>()?, note))
+        }
+        Op::Pieces { .. } => {
+            let (parts, count) = crate::pieces::split(&inputs[0].part, step.outs.len())?;
+            // The shape may have been changed since it was taken apart.
+            let note = match (count, step.outs.len()) {
+                (n, m) if n > m => Some(format!("There are {n} pieces now. The smallest ones are together in the last body.")),
+                (n, m) if n < m => Some(format!("There are only {n} pieces left.")),
+                _ => None,
+            };
+            let mut parts = parts.into_iter().enumerate().map(|(i, p)| finish(p, i)).collect::<Result<Vec<_>, _>>()?;
+            parts.resize_with(step.outs.len(), || Part::sculpt(Arc::new(SculptMesh::new(Default::default()))));
+            Ok((parts, note))
         }
         Op::Blocks { blocks } => {
             let (part, note) = crate::blocks::build(blocks)?;

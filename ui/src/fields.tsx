@@ -166,6 +166,7 @@ const ICONS: Record<string, string> = {
   subtract: "M4 4h9v5H9v4H4zM11 11h9v9h-9z",
   intersect: "M4 4h9v9H4zM9 9h11v11H9zM9 13l4-4",
   split: "M4 5h7v14H4zM15 5h5v14h-5zM13 3v18",
+  pieces: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
   sculpt: "M4 18c4 0 3-6 7-6s2 6 9 6M14 9l6-6 1 1-6 6z",
   sketch: "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",
   extrude: "M4 17l8-3 8 3-8 4zM12 14V3M8.500 6.500L12 3l3.500 3.500",

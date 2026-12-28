@@ -246,6 +246,39 @@ impl Engine {
 
     // ---- Colours ----
 
+    pub(super) fn take_apart(&mut self) {
+        let [id] = self.selection[..] else {
+            self.state.warning = Some("Select one body first.".into());
+            return;
+        };
+        if self.design.user_of(id).is_some() {
+            self.state.warning = Some("Ungroup this body first.".into());
+            return;
+        }
+        let Some(part) = self.item(id).map(|i| i.part.clone()) else { return };
+        let (parts, count) = match ekcad_core::pieces::split(&part, ekcad_core::pieces::MOST) {
+            Ok(p) => p,
+            Err(e) => return self.state.warning = Some(e),
+        };
+        if count < 2 {
+            self.state.warning = Some("This body is one piece. Nothing in it is separate.".into());
+            return;
+        }
+        let Some(from) = self.design.out(id) else { return };
+        // Each keeps the color it has now.
+        let out = Out { hole: from.hole, color: from.color.filter(|_| from.faces.is_empty()), ..Default::default() };
+        let made = parts.len();
+        self.change(|d, s| {
+            let step = d.add(Op::Pieces { input: id }, vec![out; made]);
+            *s = (0..made).map(|i| BodyId(step, i as u8)).collect();
+        });
+        self.state.notice = Some(if count > made {
+            format!("{count} pieces were found. The smallest {} are together in the last body.", count - made + 1)
+        } else {
+            format!("Split into {made} objects.")
+        });
+    }
+
     pub(super) fn by_color(&mut self, depth: f64) {
         let [id] = self.selection[..] else {
             self.state.warning = Some("Select one body first.".into());

@@ -750,6 +750,7 @@ export type Command =
   | { type: "pauseSculpt"; step: number; on: boolean }
   | { type: "bringBack"; step: number }
   | { type: "byColor"; depth: number }
+  | { type: "separate" }
   | { type: "setDepth"; step: number; depth: number }
   | { type: "filaments"; filaments: Filament[] }
   | { type: "align"; axis: number; to: number }

@@ -2,7 +2,7 @@
 
 A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan, results and known limits. Version 1.1 has every Must and Should item of 1.0, and five new things:
 
-- **Build:** drag and drop shapes, holes, threads, bevel and worm gears, patterns, measuring, section view
+- **Build:** drag and drop shapes, holes, threads, bevel and worm gears, patterns, measuring, section view, and splitting a file with several objects into single ones
 - **Sketch:** constraints, sizes and formulas, tracing a picture, and the features that make solids
 - **Sculpt:** brushes, protected areas, painting, even remesh and fewer triangles
 - **Made to size:** objects made from a list of settings, with presets (new in 1.1)

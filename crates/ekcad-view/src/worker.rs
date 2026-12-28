@@ -406,7 +406,7 @@ pub fn body_name(design: &Design, id: BodyId) -> String {
         Op::Sculpt { input, .. } => format!("{} sculpt", body_name(design, *input)),
         Op::Import { name, .. } => if step.outs.len() > 1 { format!("{name} {}", id.1 + 1) } else { name.clone() },
         Op::Scad { script } => script.name.clone(),
-        Op::ByColor { input, .. } => format!("{} {}", body_name(design, *input), id.1 + 1),
+        Op::ByColor { input, .. } | Op::Pieces { input } => format!("{} {}", body_name(design, *input), id.1 + 1),
         Op::Kept { .. } => "Earlier sculpt".into(),
         Op::Feature { form, .. } => {
             use ekcad_core::feature::Form;

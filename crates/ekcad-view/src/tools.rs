@@ -385,8 +385,8 @@ pub struct CombineBodies {
 #[serde(deny_unknown_fields)]
 pub struct SplitBody {
     pub id: String,
-    /// The cut is across this axis.
-    pub axis: Axis,
+    /// The cut is across this axis. Leave it out to make a body of every piece that is not joined to the others, such as copies in one STL.
+    pub axis: Option<Axis>,
     /// Where on that axis. The middle of the body if left out.
     pub at: Option<Amount>,
     /// Add pegs and holes, so that the halves fit together.
@@ -995,7 +995,7 @@ tools! {
     PlaceBodies(PlaceBodies), "place_bodies", "Move, turn and size bodies", Changes, "Done in this order: size, scale, rotation, turn_by, align, position, move_by, on_bed.";
     CopyBodies(CopyBodies), "copy_bodies", "Copy bodies", Changes, "Copies bodies, mirrors one, or repeats one in rows or around an axis.";
     CombineBodies(CombineBodies), "combine_bodies", "Combine bodies", Changes, "Joins bodies, cuts holes, keeps what overlaps, or takes a group apart. The bodies stay adjustable inside the result.";
-    SplitBody(SplitBody), "split_body", "Split a body", Changes, "Cuts a body in two, for example to print it in halves.";
+    SplitBody(SplitBody), "split_body", "Split a body", Changes, "Cuts a body in two, for example to print it in halves, or takes apart one that holds several separate objects.";
     DrawSketch(DrawSketch), "draw_sketch", "Draw a sketch", Changes, "Draws closed shapes on a plane or on a face of a solid, for make_solid. The answer lists the areas they make. Shapes inside others make holes.";
     MakeSolid(MakeSolid), "make_solid", "Make a solid from a sketch", Changes, "Extrudes, revolves, sweeps or lofts areas of sketches, as a new body or as a change to one.";
     FinishBody(FinishBody), "finish_body", "Round, bevel or hollow", Changes, "Rounds or bevels edges of a solid, or hollows it out.";

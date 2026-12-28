@@ -511,6 +511,13 @@ fn sizes_are_what_was_asked_for() {
     // Notes of steps are passed on.
     let thin = id(&ai.ok("add_shapes", json!({"shapes": [{"kind": "box", "size": {"width": 40, "depth": 2.5}, "position": {"y": 60}}]})), 'b');
     assert!(ai.ok("split_body", json!({"id": thin, "axis": "x", "pegs": true})).contains("no room for pegs"));
+    // Without an axis it takes apart what is not joined.
+    let two = ai.ok("add_shapes", json!({"shapes": [{"kind": "box", "position": {"y": 100}}, {"kind": "box", "position": {"x": 50, "y": 100}}]}));
+    let two: Vec<String> = two.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|w| w.starts_with('b') && w[1..].starts_with(|c: char| c.is_ascii_digit())).map(String::from).collect();
+    assert!(ai.no("split_body", json!({"id": two[0]})).contains("is one piece"));
+    let both = id(&ai.ok("combine_bodies", json!({"ids": two, "how": "group"})), 'b');
+    let s = ai.ok("split_body", json!({"id": both}));
+    assert_eq!(s.lines().filter(|l| l.contains("20 x 20 x 20")).count(), 2, "{s}");
 }
 
 #[test]

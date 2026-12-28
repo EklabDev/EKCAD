@@ -595,6 +595,7 @@ fn commands_match_what_the_interface_sends() {
         r#"{"type":"pauseSculpt","step":1,"on":true}"#,
         r#"{"type":"bringBack","step":1}"#,
         r#"{"type":"byColor","depth":1.5}"#,
+        r#"{"type":"separate"}"#,
         r#"{"type":"setDepth","step":1,"depth":2}"#,
         r#"{"type":"filaments","filaments":[{"name":"Red","color":[255,0,0],"loaded":true}]}"#,
         r#"{"type":"align","axis":0,"to":2}"#,

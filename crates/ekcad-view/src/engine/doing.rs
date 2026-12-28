@@ -1368,7 +1368,18 @@ impl Engine {
         let id = self.one_body(&w.id)?;
         self.free(&[id])?;
         self.unused(&[id])?;
-        let k = axis(w.axis);
+        let Some(across) = w.axis else {
+            if w.at.is_some() || w.pegs {
+                return Err("To cut the body, also give the axis.".into());
+            }
+            let part = self.there(id)?.part.clone();
+            if ekcad_core::pieces::split(&part, 2)?.1 < 2 {
+                return Err(format!("{} is one piece. Give an axis to cut it.", self.label(id)));
+            }
+            let new = self.with(&[id], |e| e.edit(Command::Separate));
+            return Ok(rebuilt(move |e| Ok(done(format!("Split:\n{}", e.list_bodies(&new))))));
+        };
+        let k = axis(across);
         let b = self.box_of(&[id])?;
         let offset = self.number_or(&w.at, b[k][1])?;
         if !(offset > b[k][0] && offset < b[k][2]) {

@@ -244,6 +244,8 @@ pub enum Command {
     BringBack { step: StepId },
     /// One body for every color of the selected one.
     ByColor { depth: f64 },
+    /// A body for every piece of the selected one.
+    Separate,
     SetDepth { step: StepId, depth: f64 },
     /// What the numbers of the palette stand for.
     Filaments { filaments: Vec<Filament> },
@@ -1368,6 +1370,7 @@ impl Engine {
             }),
             C::BringBack { step } => self.bring_back(step),
             C::ByColor { depth } => self.by_color(depth),
+            C::Separate => self.take_apart(),
             C::SetDepth { step, depth: new } => self.change(|d, _| {
                 if let Some(Op::ByColor { depth, .. }) = d.step_mut(step).map(|s| &mut s.op) {
                     *depth = new;
@@ -3048,7 +3051,7 @@ impl Engine {
                 op => kind_of(op).into(),
             },
             name: match &s.op {
-                Op::Split { input, .. } => format!("Split {}", body_name(&self.design, *input)),
+                Op::Split { input, .. } | Op::Pieces { input } => format!("Split {}", body_name(&self.design, *input)),
                 Op::Sketch { .. } => sketch_name(&self.design, s.id),
                 Op::Plane { name, .. } => name.clone(),
                 Op::Copies { input, .. } => format!("{} of {}", planes::copies_name(&s.op), body_name(&self.design, *input)),
@@ -3164,7 +3167,7 @@ impl Engine {
             let Some(step) = self.design.active().iter().find(|s| s.id == b.id.0 && s.alive()) else { continue };
             // A sculpt sits wherever the body it was made from sits.
             let base = match step.op {
-                Op::Sculpt { input, .. } | Op::ByColor { input, .. } => self.placement(input),
+                Op::Sculpt { input, .. } | Op::ByColor { input, .. } | Op::Pieces { input } => self.placement(input),
                 Op::Copies { join: false, .. } => b.base,
                 _ => step.op.passes().map_or(b.base, |input| self.placement(input)),
             };
@@ -3199,7 +3202,7 @@ impl Engine {
     fn placement(&self, id: BodyId) -> Placement {
         let own = self.design.out(id).map(|o| o.place).unwrap_or_default();
         match self.design.step(id.0).map(|s| &s.op) {
-            Some(Op::Sculpt { input, .. } | Op::ByColor { input, .. }) => own.then(&self.placement(*input)),
+            Some(Op::Sculpt { input, .. } | Op::ByColor { input, .. } | Op::Pieces { input }) => own.then(&self.placement(*input)),
             Some(Op::Copies { join: false, .. }) => own.then(&self.shown.body(id).map(|b| b.base).unwrap_or_default()),
             Some(op) => match op.passes() {
                 Some(input) => own.then(&self.placement(input)),
