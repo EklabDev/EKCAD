@@ -1,6 +1,6 @@
 # EKCAD
 
-A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan, results and known limits. Version 1.1 has every Must and Should item of 1.0, and five new things:
+A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan, results and known limits. It has every Must and Should item of 1.0, and what came with 1.1 and 1.2:
 
 - **Build:** drag and drop shapes, holes, threads, bevel and worm gears, patterns, measuring, section view, and splitting a file with several objects into single ones
 - **Sketch:** constraints, sizes and formulas, tracing a picture, and the features that make solids

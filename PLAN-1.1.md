@@ -1,6 +1,6 @@
 # EKCAD 1.1 and 1.2 plan
 
-Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, which is all of version 1.1. Stages 14 to 16, version 1.2, are built too, and wait for your review. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, which is all of version 1.1. Stages 14 to 16 are version 1.2, released as 1.2.0 on 2026-12-27. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
 
 ## 1. What is in it
 
@@ -225,6 +225,8 @@ It fits well: the app already runs on a list of commands, and the official Rust 
 **New in 1.2.0-rc-3 (2026-12-27).** HD-19 and HD-20, a color of their own for lashes, and the layers of a color lithophane in the 3D view. Heads from earlier versions get the new area around the eyes when they are opened. How far it turns is a setting (Eyes turned to the front), and at 0 the face follows the round of the head as before. The deepest corner of an eye now lies about 7 to 9 mm behind the skin, where it was up to 15 mm.
 
 **New in 1.2.0-rc-4 (2026-12-27).** A body that holds several separate objects, such as an STL with copies, can be split into single ones, from the right-click menu, the panel or by an AI app. Files have version 13.
+
+**Released as 1.2.0 (2026-12-27).** The same as 1.2.0-rc-4.
 
 **About choosing settings from a picture.** I do not expect a reliable automatic result, because one drawing does not show depth and face finders are made for real faces. HD-7 is the dependable way: you place about ten marks and the face follows. HD-14 uses the AI connection from stage 13: the AI looks at the picture, proposes settings, and compares its result with the picture. So it needs an AI app that can see pictures, and its quality depends on that app. HD-7 works without one.
 
