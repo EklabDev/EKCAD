@@ -3,7 +3,7 @@
 
 use super::casing::{CaseEdit, Thing};
 use super::features::{kind_of, level, sketch_name};
-use super::finishing::{Amount as Size, between, edge_spot, face_spot, point_spot};
+use super::inspecting::{Amount as Size, between, edge_spot, face_spot, gap, gap_from, point_spot};
 use super::helping::{Answer, Ended, Next, is_odd};
 use super::keying::changed;
 use super::objects::ObjectEdit;
@@ -1821,11 +1821,11 @@ impl Engine {
     // ---- Checking ----
 
     fn tell_sizes(&self, w: t::Measure) -> Made<String> {
-        let spot = |s: &t::Spot| -> Made<(BodyId, finishing::Spot, bool)> {
+        let spot = |s: &t::Spot| -> Made<(BodyId, inspecting::Spot, bool)> {
             let id = self.one_body(&s.id)?;
             let i = self.there(id)?;
             Ok(match (&s.face, s.edge) {
-                (Some(f), _) => (id, face_spot(i, self.face_of(id, f)?), false),
+                (Some(f), _) => (id, face_spot(i, self.face_of(id, f)?, None), false),
                 (None, Some(n)) if (n as usize) < i.part.edges.len() => (id, edge_spot(i, n), false),
                 (None, Some(n)) => return Err(format!("{} has no edge {n}. get_details lists its edges.", self.label(id))),
                 _ => (id, point_spot(i.bounds.center().as_dvec3()), true),
@@ -1833,14 +1833,25 @@ impl Engine {
         };
         let row = |(l, v): (String, Size)| match v {
             Size::Mm(v) => format!("{l}: {} mm", tidy(v)),
+            Size::Mm2(v) => format!("{l}: {} mm²", tidy(v)),
             Size::Degrees(v) => format!("{l}: {}°", tidy(v)),
         };
         let a = spot(&w.from)?;
         let Some(b) = w.to.as_ref().map(spot).transpose()? else {
-            let sizes = between(&[a.1]).into_iter().map(row).collect::<Vec<_>>().join("\n");
+            let sizes = between(&[a.1], None).into_iter().map(row).collect::<Vec<_>>().join("\n");
             return if a.2 { self.tell_details(t::GetDetails { ids: Ids::One(w.from.id), faces_and_edges: false }) } else { Ok(sizes) };
         };
-        let mut out: Vec<String> = between(&[a.1, b.1]).into_iter().map(row).collect();
+        // From all of a body, not from its middle.
+        let near = match (a.2, b.2) {
+            (true, false) => gap_from(self.there(a.0)?, &b.1),
+            (false, true) => gap_from(self.there(b.0)?, &a.1),
+            _ => gap(&a.1, &b.1),
+        };
+        let mut out: Vec<String> = between(&[a.1, b.1], near).into_iter().map(row).collect();
+        if a.2 != b.2 {
+            let whole = self.label(if a.2 { a.0 } else { b.0 });
+            out = out.into_iter().map(|l| if l.starts_with("To the ") { l.replacen("To the", &format!("Middle of {whole} to the"), 1) } else { l.replace("Between the points", "Between their middles") }).collect();
+        }
         if a.2 && b.2 {
             out = out.into_iter().map(|l| l.replace("Between the points", "Between their middles")).collect();
             let (i, j) = (self.there(a.0)?, self.there(b.0)?);

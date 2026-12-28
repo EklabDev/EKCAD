@@ -27,6 +27,7 @@ pub mod land;
 pub mod like;
 pub mod maps;
 pub mod import;
+pub mod inspect;
 pub mod keycap;
 pub mod keyset;
 pub mod kit;

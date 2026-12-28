@@ -344,7 +344,9 @@ pub fn finish(kind: Finish, body: &Placed, marks: &[EdgeRef], size: f64) -> Resu
     let color = body.part.main_color();
     let mut first = 0;
     let mut out = Vec::new();
-    for s in solids.lock().unwrap().iter() {
+    // A copy, so that nobody waits for these solids meanwhile.
+    let solids = solids.lock().unwrap().clone();
+    for s in solids.iter() {
         let count = s.iter_edge().count();
         let list: Vec<&Edge> = s.iter_edge().enumerate().filter(|(i, _)| chosen.contains(&(i + first))).map(|e| e.1).collect();
         first += count;
@@ -376,7 +378,9 @@ pub fn shell(body: &Placed, marks: &[FaceRef], thickness: f64) -> Result<Part, S
     let color = body.part.main_color();
     let mut first = 0;
     let mut out = Vec::new();
-    for s in solids.lock().unwrap().iter() {
+    // A copy, so that nobody waits for these solids meanwhile.
+    let solids = solids.lock().unwrap().clone();
+    for s in solids.iter() {
         let count = s.iter_face().count();
         let list: Vec<_> = s.iter_face().enumerate().filter(|(i, _)| chosen.contains(&(i + first))).map(|e| e.1).collect();
         first += count;

@@ -1032,12 +1032,8 @@ impl Engine {
 
     /// Tints one face of a body.
     pub(super) fn shade_face(&self, body: BodyId, face: u32, f: &mut Frame) {
-        let Some(i) = self.item(body) else { return };
-        for (t, _) in i.part.tris.iter().zip(&i.part.tri_face).filter(|(_, n)| **n == face) {
-            for v in t.map(|k| &i.part.vertices[k as usize]) {
-                let p = i.place.point((v.position + v.normal * 0.03).as_dvec3()).as_vec3();
-                f.sheets.push(GpuVertex { position: p, normal: Vec3::Z, color: [255, 150, 60, 110] });
-            }
+        if let Some(i) = self.item(body) {
+            inspecting::shade(&i.part, &i.place, face, [255, 150, 60, 110], self.section_plane(), f);
         }
     }
 }

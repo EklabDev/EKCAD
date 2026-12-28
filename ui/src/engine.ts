@@ -710,6 +710,7 @@ export type Command =
   | { type: "export"; path: string; open: boolean; selected: boolean }
   | { type: "mode"; mode: Mode }
   | { type: "rough"; rough: Rough }
+  | { type: "ruler"; action: RulerEdit }
   | { type: "grid"; step: number }
   | { type: "turn"; yaw: number; pitch: number }
   | { type: "cover"; width: number }
@@ -778,7 +779,8 @@ export type MaskEdit = "clear" | "invert" | "soften" | "grow" | "shrink" | "othe
 export type Filament = { name: string; color: [number, number, number]; loaded: boolean; /** Half of the light is left after this many mm, if it was measured. */ light?: number };
 export type Output = { quality: "draft" | "normal" | "fine"; triangles: number | null; bed: [number, number, number]; thin: number };
 export type Checked = { id: BodyId; name: string; triangles: number; size: [number, number, number]; closed: boolean; fits: boolean; thin: number };
-export type Amount = { mm: number } | { degrees: number };
+export type RulerEdit = { do: "switch"; on: boolean } | { do: "type"; key: string; text: string; done: boolean } | { do: "done" } | { do: "cancel" };
+export type Amount = { mm: number } | { mm2: number } | { degrees: number };
 export type Row = {
   id: BodyId;
   name: string;
@@ -900,7 +902,23 @@ export type State = {
   paint: number;
   masked: boolean;
   section: { axis: number; at: number; flip: boolean; range: [number, number] } | null;
-  measured: { rows: [label: string, amount: Amount][]; spots: number } | null;
+  ruler: {
+    on: boolean;
+    box: {
+      /** The middle of what was moved, in points of the view, and how far it reaches. */
+      at: [number, number];
+      reach: number;
+      /** The width of the view that panels do not cover. */
+      room: number;
+      moving: boolean;
+      title: string;
+      note: string | null;
+      fields: { key: string; label: string; unit: "mm" | "deg"; value: number }[];
+      main: string;
+      problem: string | null;
+    } | null;
+  };
+  measured: { rows: [label: string, amount: Amount][]; spots: number; /** What was clicked, in words. */ items: string[]; note: string | null } | null;
   check: Checked[] | null;
   mode: Mode;
   grid: number;

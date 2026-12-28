@@ -7,7 +7,7 @@ use glam::{DVec3, Vec2, Vec3};
 use std::f32::consts::TAU;
 
 pub const ORANGE: Rgba = [255, 150, 60, 255];
-const AXES: [Rgba; 3] = [[235, 86, 80, 255], [92, 196, 96, 255], [84, 142, 245, 255]];
+pub const AXES: [Rgba; 3] = [[235, 86, 80, 255], [92, 196, 96, 255], [84, 142, 245, 255]];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Handle {
@@ -23,6 +23,8 @@ pub enum Handle {
 pub struct Around {
     /// The body's own box and placement. None when several bodies are selected.
     pub own: Option<(Aabb, Placement)>,
+    /// Its width is a standard one, so only the height can be pulled.
+    pub upright: bool,
     pub center: Vec3,
     /// Highest point along the work plane's normal, above the center.
     pub top: f32,
@@ -36,6 +38,11 @@ pub fn side_point(b: &Aabb, axis: u8, dir: i8) -> Vec3 {
 }
 
 const SIDES: [(u8, i8); 5] = [(0, 1), (0, -1), (1, 1), (1, -1), (2, 1)];
+
+fn sides(a: &Around) -> impl Iterator<Item = (u8, i8)> {
+    let upright = a.upright;
+    SIDES.into_iter().filter(move |s| s.0 == 2 || !upright)
+}
 
 fn arc(a: &Around, plane: &Placement, axis: u8, mm: f32) -> Vec<Vec3> {
     let dirs = [DVec3::X, DVec3::Y, DVec3::Z].map(|d| (plane.rot * d).as_vec3());
@@ -69,7 +76,7 @@ pub fn pick(a: &Around, plane: &Placement, camera: &Camera, at: Vec2, size: Vec2
     let (base, up) = lift_base(a, plane, mm);
     (0..4).for_each(|i| offer(gap(base + up * i as f32 * 4.0 * mm), Handle::Lift));
     if let Some((b, place)) = &a.own {
-        for (axis, dir) in SIDES {
+        for (axis, dir) in sides(a) {
             offer(gap(place.point(side_point(b, axis, dir).as_dvec3()).as_vec3()), Handle::Side(axis, dir));
         }
     }
@@ -85,7 +92,7 @@ pub fn draw(a: &Around, plane: &Placement, camera: &Camera, size: Vec2, hot: Opt
     let (base, up) = lift_base(a, plane, mm);
     cone(tris, base, up, 6.0 * mm, 14.0 * mm, color(Handle::Lift, AXES[2]));
     if let Some((b, place)) = &a.own {
-        for (axis, dir) in SIDES {
+        for (axis, dir) in sides(a) {
             let p = place.point(side_point(b, axis, dir).as_dvec3()).as_vec3();
             let r = 4.5 * camera.mm_per_point(p, size);
             cube(tris, p, r, place, color(Handle::Side(axis, dir), [245, 245, 245, 255]));

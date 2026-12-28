@@ -27,6 +27,7 @@ mod doing;
 mod features;
 mod finishing;
 mod heading;
+mod inspecting;
 mod liking;
 mod blocking;
 mod mapping;
@@ -36,6 +37,7 @@ mod lighting;
 mod looking;
 mod moving;
 mod objects;
+mod ruling;
 mod scripting;
 mod planes;
 mod projecting;
@@ -67,8 +69,12 @@ pub use crate::worker::Output;
 pub use surfaces::{Rough, Surface};
 use surfaces::Spread;
 pub use objects::{ObjectEdit, ObjectState, SettingState};
-pub use finishing::{Measured, Section, SectionState};
-use finishing::{Backdrop, Spot, Touch};
+pub use finishing::{Section, SectionState};
+pub use inspecting::{Amount, Measured};
+pub use ruling::{RulerBox, RulerEdit, RulerField, RulerState};
+use finishing::{Backdrop, Touch};
+use inspecting::Spot;
+use ruling::{Held, Ruling, Way, factors, moved, stretched};
 pub use signing::{Outlines, SignEdit};
 pub use sketching::Draw;
 use features::{Aim, FeatureState, Open, SketchRow, kind_of, level, sketch_name};
@@ -260,6 +266,8 @@ pub enum Command {
     /// Cuts the view open. Null closes it.
     Section { section: Option<Section> },
     ClearMeasure,
+    /// Shows how far things are from where they were.
+    Ruler { action: RulerEdit },
     /// What counts as a flat face on a mesh.
     Rough { rough: Rough },
     /// Shapes from an STL, OBJ, 3MF or STEP file.
@@ -442,6 +450,7 @@ pub struct State {
     pub masked: bool,
     pub section: Option<SectionState>,
     pub measured: Option<Measured>,
+    pub ruler: RulerState,
     pub rough: Rough,
     /// The face under the pointer, on a body that has none of its own.
     pub surface: Option<Surface>,
@@ -581,7 +590,7 @@ enum Drag {
     Stroke { last: Vec2 },
     Grab { grab: Grab, start: Vec2, depth: f32 },
     Shift { from: DVec3, start: Vec2, moved: bool },
-    Pull { handle: Handle, from: f64, start: Vec2 },
+    Pull { handle: Handle, held: Option<Held>, from: f64, start: Vec2 },
     /// The distance arrow of an extrude.
     Arrow { foot: DVec3, up: DVec3, shift: f64, start: Vec2 },
     /// The height arrow of a sign's segments.
@@ -657,6 +666,10 @@ pub struct Engine {
     spread: Option<Spread>,
     guides: Vec<GpuVertex>,
     pending: Option<Pending>,
+    /// What the drag did so far, in numbers.
+    way: Option<Way>,
+    ruler: bool,
+    ruling: Option<Ruling>,
     /// Boxes to snap to, measured in the work plane, taken when a drag starts.
     targets: Vec<handles::Marks>,
 
@@ -717,7 +730,11 @@ pub struct Engine {
     /// Where this stroke went, in the mesh's coordinates.
     stroked: Vec<Vec3>,
     section: Option<Section>,
+    /// What is being inspected, what came out, and what the pointer is on.
     spots: Vec<Spot>,
+    inspected: Measured,
+    near: Option<ekcad_core::inspect::Near>,
+    hot_spot: Option<(inspecting::What, DVec3)>,
     output: Output,
     backdrop: Option<Rc<Backdrop>>,
     drag: Option<Drag>,
@@ -804,6 +821,9 @@ impl Engine {
             spread: None,
             guides: vec![],
             pending: None,
+            way: None,
+            ruler: false,
+            ruling: None,
             targets: vec![],
             open: None,
             sketching: None,
@@ -846,6 +866,9 @@ impl Engine {
             stroked: vec![],
             section: None,
             spots: vec![],
+            inspected: Measured::default(),
+            near: None,
+            hot_spot: None,
             output: Output::default(),
             backdrop: None,
             drag: None,
@@ -882,6 +905,7 @@ impl Engine {
             self.tick_map();
             self.tick_sculpts();
             self.tick_help();
+            self.check_ruling();
             self.keep_turning();
             self.autosave();
             self.publish_state();
@@ -1023,6 +1047,7 @@ impl Engine {
             C::Mask { edit } => self.edit_mask(edit),
             C::Section { section } => self.section = section,
             C::ClearMeasure => self.spots.clear(),
+            C::Ruler { action } => self.rule_with(action),
             C::Output { output } => {
                 self.output = output;
                 self.state.check = None;
@@ -1126,7 +1151,7 @@ impl Engine {
             C::Mode { mode } => {
                 self.state.mode = mode;
                 self.spots.clear();
-                (self.hot_face, self.spread) = (None, None);
+                (self.hot_face, self.spread, self.hot_spot) = (None, None, None);
                 self.hot_plane = None;
             }
             C::ResetPlane => (self.plane, self.plane_step) = (Placement::default(), None),
@@ -1207,8 +1232,12 @@ impl Engine {
             }
             C::Drop => {
                 let Some(b) = self.selected_box(&self.plane) else { return };
-                let by = Placement::at(self.plane.rot * DVec3::new(0.0, 0.0, -b[2][0]));
-                self.transform(by);
+                let by = DVec3::new(0.0, 0.0, -b[2][0]);
+                if self.ruler && !self.is_acting() {
+                    self.rule(Way::Shift(by));
+                } else {
+                    self.transform(Placement::at(self.plane.rot * by));
+                }
             }
             C::SavePart { name } => self.save_part(name),
 
@@ -1481,7 +1510,7 @@ impl Engine {
         self.design.fit_copies();
         let design = &self.design;
         self.selection.retain(|id| design.active().iter().any(|s| s.id == id.0) && design.out(*id).is_some_and(|o| !o.removed));
-        (self.hot_face, self.spread) = (None, None);
+        (self.hot_face, self.spread, self.hot_spot) = (None, None, None);
         self.state.check = None;
         self.spots.clear();
         self.check_sign();
@@ -1560,6 +1589,7 @@ impl Engine {
         }
         self.finish_stroke();
         self.pending = None;
+        self.end_ruling();
         if let Some(Drag::Blocks { back }) = self.drag {
             self.drag = None;
             self.hand_back(back);
@@ -2008,51 +2038,15 @@ impl Engine {
     fn transform(&mut self, by: Placement) {
         let ids = self.movable();
         if !ids.is_empty() && by != Placement::default() {
-            self.change(|d, _| {
-                for id in ids {
-                    let outer = outer(d, id);
-                    if let Some(o) = d.out_mut(id) {
-                        o.place = outer.inverse().then(&by).then(&outer).then(&o.place);
-                    }
-                }
-            });
+            self.change(|d, _| moved(d, &ids, &by));
         }
     }
 
     fn stretch(&mut self, by: [f64; 3], anchor: DVec3) {
         let [id] = self.selection[..] else { return };
         let Some(place) = self.item(id).map(|i| i.place) else { return };
-        let shift = place.rot * (place.scale * (anchor - anchor * DVec3::from(by)));
-        let ids = self.movable();
-        if ids.is_empty() {
-            return;
-        }
-        if matches!(self.design.step(id.0).map(|s| &s.op), Some(Op::Shape { .. })) {
-            self.change(|d, _| {
-                let outer = outer(d, id);
-                let Some(step) = d.step_mut(id.0) else { return };
-                if let Op::Shape { shape } = &mut step.op {
-                    shape.stretch(by);
-                    // Dragging gives long fractions; keep sizes readable.
-                    for f in ["width", "depth", "height", "detail"] {
-                        let v = shape.get(f).unwrap_or(0.0);
-                        shape.set(f, (v * 1000.0).round() / 1000.0);
-                    }
-                }
-                let o = &mut step.outs[0];
-                o.place = outer.inverse().then(&Placement::at(shift)).then(&outer).then(&o.place);
-            });
-        } else if by[0] != by[1] || by[1] != by[2] {
-            let by = DVec3::from(by);
-            let shift = anchor - anchor * by;
-            self.change(|d, s| match d.step_mut(id.0).map(|s| &mut s.op) {
-                // Pulling again changes the same step.
-                Some(Op::Stretch { by: b, shift: s, .. }) => (*b, *s) = (*b * by, *s * by + shift),
-                _ => *s = vec![d.follow_with(id, Op::Stretch { input: id, by, shift })],
-            });
-        } else {
-            let at = place.point(anchor);
-            self.transform(Placement { pos: at - at * by[0], rot: DQuat::IDENTITY, scale: by[0] });
+        if !self.movable().is_empty() {
+            self.change(|d, s| stretched(d, s, id, &place, by, anchor));
         }
     }
 
@@ -2420,7 +2414,9 @@ impl Engine {
         let moved = at - self.pointer;
         self.pointer = at;
         if self.live.is_none() && self.state.mode == Mode::Measure && phase == Phase::Down && button == 0 {
-            self.measure(at, shift);
+            if !self.measure(at, shift) {
+                self.drag = Some(Drag::Orbit { click: !shift });
+            }
             return;
         }
         if self.sketching.is_some() && self.drag.is_none() && self.sketch_point(phase, at, button) {
@@ -2429,13 +2425,14 @@ impl Engine {
         match phase {
             Phase::Leave => {
                 (self.cursor, self.hot, self.hot_face, self.aim) = (None, None, None, None);
+                self.hot_spot = None;
                 self.spread = None;
                 self.leave_blocks();
             }
             Phase::Hover => self.hover(at),
             Phase::Down => {
                 self.finish_stroke();
-                self.pending = None;
+                (self.pending, self.way) = (None, None);
                 self.hover(at);
                 self.drag = if button == 1 || button == 2 && shift {
                     Some(Drag::Pan)
@@ -2508,11 +2505,11 @@ impl Engine {
                     }
                     self.drag = Some(Drag::Shift { from, start, moved });
                 }
-                Some(Drag::Pull { handle, from, start }) => {
+                Some(Drag::Pull { handle, held, from, start }) => {
                     if (at - start).length() > 1.0 {
-                        self.pull(handle, from, at, shift);
+                        self.pull(handle, held, from, at, shift);
                     }
-                    self.drag = Some(Drag::Pull { handle, from, start });
+                    self.drag = Some(Drag::Pull { handle, held, from, start });
                 }
                 Some(Drag::Arrow { foot, up, shift, start }) => {
                     if (at - start).length() > 1.0 {
@@ -2591,6 +2588,8 @@ impl Engine {
                         self.clear_track_pick();
                     } else if self.heading.is_some() {
                         self.click_head(at);
+                    } else if self.state.mode == Mode::Measure {
+                        self.spots.clear();
                     } else {
                         self.selection.clear();
                     }
@@ -2598,7 +2597,9 @@ impl Engine {
                 }
                 self.finish_stroke();
                 self.guides.clear();
+                let way = self.way.take();
                 match self.pending.take() {
+                    Some(_) if self.ruler && way.is_some() => way.into_iter().for_each(|w| self.rule(w)),
                     Some(Pending::Move(by)) => self.transform(by),
                     Some(p @ Pending::Stretch(by, anchor)) => {
                         let before = self.rev;
@@ -2640,8 +2641,9 @@ impl Engine {
     fn press(&mut self, at: Vec2, shift: bool) -> Option<Drag> {
         if let Some(handle) = self.hot {
             self.collect_targets();
-            let from = self.reading(handle, at)?;
-            return Some(Drag::Pull { handle, from, start: at });
+            let held = if let Handle::Side(axis, dir) = handle { Some(self.hold(axis, dir)?) } else { None };
+            let from = self.reading(handle, held, at)?;
+            return Some(Drag::Pull { handle, held, from, start: at });
         }
         let Some((id, point, normal, face)) = self.pick(at).or(self.hot_plane.map(|_| (BodyId(0, 0), DVec3::ZERO, DVec3::Z, None))) else { return Some(Drag::Orbit { click: !shift }) };
         match (self.state.mode, face) {
@@ -2731,13 +2733,14 @@ impl Engine {
     fn hover(&mut self, at: Vec2) {
         let layout = matches!(self.open_op(), Some(Op::Plane { .. } | Op::Copies { .. }));
         let projecting = self.sketching.as_ref().is_some_and(|s| s.projects());
-        if self.live.is_some() || !projecting && (self.sketching.is_some() || !layout && !matches!(self.state.mode, Mode::Plane | Mode::Sketch)) {
+        if self.live.is_some() || !projecting && (self.sketching.is_some() || !layout && !matches!(self.state.mode, Mode::Plane | Mode::Sketch | Mode::Measure)) {
             self.spread = None;
         }
         self.cursor = self.hit(at);
         self.hot = None;
         self.hot_face = None;
         self.hot_plane = None;
+        self.hot_spot = None;
         if self.live.is_some() || self.sketching.is_some() {
             return;
         }
@@ -2768,6 +2771,7 @@ impl Engine {
                     self.hot = handles::pick(&a, &self.plane, &self.camera, at, self.view_size());
                 }
             }
+            Mode::Measure => self.hot_spot = self.find_at(at),
             mode => {
                 let body = self.pick(at);
                 let eye = self.camera.eye().as_dvec3();
@@ -2826,13 +2830,18 @@ impl Engine {
             return None;
         }
         let b = self.selected_box(&self.plane)?;
-        let middle = DVec3::new(b[0][1], b[1][1], b[2][1]);
-        let half = DVec3::new(b[0][2], b[1][2], b[2][2]) - middle;
+        let (low, high) = (DVec3::from(b.map(|k| k[0])), DVec3::from(b.map(|k| k[2])));
+        let middle = self.ruled_middle().map_or((low + high) / 2.0, |p| self.plane.inverse().point(p));
+        let half = (high - middle).max(middle - low);
         let own = match self.selection[..] {
             [id] => self.item(id).map(|i| (i.part.bounds, i.place)),
             _ => None,
         };
-        Some(Around { own, center: self.plane.point(middle).as_vec3(), top: half.z as f32, radius: half.length() as f32 })
+        let upright = match self.selection[..] {
+            [id] => matches!(self.design.step(id.0).map(|s| &s.op), Some(Op::Shape { shape }) if matches!(shape.kind, Kind::Thread | Kind::ScrewHole)),
+            _ => false,
+        };
+        Some(Around { own, upright, center: self.plane.point(middle).as_vec3(), top: (high.z - middle.z) as f32, radius: half.length() as f32 })
     }
 
     /// How close, in millimetres, counts as "nearly touching" on screen.
@@ -2864,11 +2873,14 @@ impl Engine {
         }
         let reach = self.reach(from);
         self.guides.clear();
+        // With the ruler it is the distance that comes in whole steps.
+        let so_far = self.moved_so_far();
         let mut lines = [None; 2];
         for k in 0..2 {
             if !straight || by[k] != 0.0 {
                 let others: Vec<_> = self.targets.iter().map(|t| t[k]).collect();
-                (by[k], lines[k]) = snap(&b[k], by[k], &others, reach, b[k][1], self.state.grid);
+                (by[k], lines[k]) = snap(&b[k], by[k], &others, reach, so_far.map_or(b[k][1], |s| s[k]), self.state.grid);
+                by[k] = home(by[k], so_far.map(|s| s[k]).filter(|_| lines[k].is_none()), reach);
             }
         }
         by.z = 0.0;
@@ -2878,11 +2890,12 @@ impl Engine {
                 self.guide(k, *at, &moved);
             }
         }
+        self.way = Some(Way::Shift(by));
         self.pending = Some(Pending::Move(Placement::at(self.plane.rot * by)));
     }
 
     /// Turns the pointer position into a distance or an angle for a handle.
-    fn reading(&self, handle: Handle, at: Vec2) -> Option<f64> {
+    fn reading(&self, handle: Handle, held: Option<Held>, at: Vec2) -> Option<f64> {
         let a = self.around()?;
         let (eye, ray) = self.ray(at);
         let along = |p: DVec3, dir: DVec3| {
@@ -2892,11 +2905,7 @@ impl Engine {
         };
         match handle {
             Handle::Lift => along(a.center.as_dvec3(), self.plane.rot * DVec3::Z),
-            Handle::Side(axis, dir) => {
-                let (b, place) = a.own?;
-                let p = place.point(side_point(&b, axis, dir).as_dvec3());
-                along(p, place.rot * (DVec3::AXES[axis as usize] * dir as f64))
-            }
+            Handle::Side(..) => held.and_then(|h| along(h.point, h.dir)),
             Handle::Turn(axis) => {
                 let axes = DVec3::AXES.map(|d| self.plane.rot * d);
                 let k = axis as usize;
@@ -2906,62 +2915,64 @@ impl Engine {
         }
     }
 
-    fn pull(&mut self, handle: Handle, from: f64, at: Vec2, fine: bool) {
+    fn pull(&mut self, handle: Handle, held: Option<Held>, from: f64, at: Vec2, fine: bool) {
         // `around` still describes the start of the drag; only `pending` changes.
-        let (Some(now), Some(a), Some(b)) = (self.reading(handle, at), self.around(), self.selected_box(&self.plane)) else {
+        let (Some(now), Some(a), Some(b)) = (self.reading(handle, held, at), self.around(), self.selected_box(&self.plane)) else {
             return;
         };
         let by = now - from;
         let reach = self.reach(a.center.as_dvec3());
         self.guides.clear();
+        let way;
         self.pending = Some(match handle {
             Handle::Lift => {
                 let mut others: Vec<_> = self.targets.iter().map(|t| t[2]).collect();
                 others.push([0.0; 3]);
-                let (by, _) = snap(&b[2], by, &others, reach, b[2][0], self.state.grid);
+                let so_far = self.moved_so_far().map(|s| s.z);
+                let (by, line) = snap(&b[2], by, &others, reach, so_far.unwrap_or(b[2][0]), self.state.grid);
+                let by = home(by, so_far.filter(|_| line.is_none()), reach);
+                way = Way::Shift(DVec3::Z * by);
                 Pending::Move(Placement::at(self.plane.rot * (DVec3::Z * by)))
             }
             Handle::Turn(axis) => {
                 let step = if fine { 1f64 } else { 15.0 }.to_radians();
-                let angle = (by / step).round() * step;
+                let so_far = if self.ruler { self.turned_so_far(axis) } else { 0.0 };
+                let angle = ((so_far + by) / step).round() * step - so_far;
+                way = Way::Turn(axis, angle);
                 let turn = DQuat::from_axis_angle(self.plane.rot * DVec3::AXES[axis as usize], angle);
                 Pending::Move(turn_about(a.center.as_dvec3(), turn))
             }
             Handle::Side(axis, dir) => {
-                let (Some((own, place)), &[id]) = (a.own, &self.selection[..]) else { return };
+                let (Some((own, place)), &[id], Some(held)) = (a.own, &self.selection[..], held) else { return };
                 let k = axis as usize;
                 let size = own.size()[k] as f64 * place.scale;
                 let tidy = |v: f64| if self.state.grid > 0.0 { (v / self.state.grid).round() * self.state.grid } else { v };
-                let mut new = tidy(size + by);
+                let mut new = tidy(held.size + by);
                 // The side can line up with other bodies and with planes.
-                let out = self.plane.rot.inverse() * (place.rot * (DVec3::AXES[k] * dir as f64));
+                let out = self.plane.rot.inverse() * held.dir;
                 if let Some(j) = (0..3).find(|j| out[*j].abs() > 0.99999) {
-                    let side = self.plane.inverse().point(place.point(side_point(&own, axis, dir).as_dvec3()))[j];
+                    let side = self.plane.inverse().point(held.point)[j];
                     let mut others: Vec<_> = self.targets.iter().map(|t| t[j]).collect();
                     if j == 2 {
                         others.push([0.0; 3]);
                     }
                     let (moved, line) = snap(&[side; 3], by * out[j], &others, reach, side, 0.0);
                     if let Some(at) = line {
-                        new = size + moved * out[j];
+                        new = held.size + moved * out[j];
                         if j < 2 {
                             self.guide(j, at, &b);
                         }
                     }
                 }
-                let f = new.max(self.state.grid.max(0.1)) / size;
+                let new = new.max(self.state.grid.max(0.1));
+                way = Way::Side { axis, dir, size: new, even: fine };
                 let anchor = side_point(&own, axis, -dir).as_dvec3();
-                let by = match self.design.step(id.0).map(|s| &s.op) {
-                    // Shift keeps the proportions.
-                    _ if fine => [f; 3],
-                    Some(Op::Shape { shape }) if !shape.is_round() => std::array::from_fn(|i| if i == k { f } else { 1.0 }),
-                    Some(Op::Shape { shape }) if shape.kind != Kind::Sphere => if k == 2 { [1.0, 1.0, f] } else { [f, f, 1.0] },
-                    Some(Op::Shape { .. }) => [f; 3],
-                    _ => std::array::from_fn(|i| if i == k { f } else { 1.0 }),
-                };
+                // Shift keeps the proportions.
+                let by = factors(&self.design, id, k, new / size, fine);
                 Pending::Stretch(by, anchor)
             }
         });
+        self.way = Some(way);
     }
 
     /// The user moved the view, so it no longer adjusts itself.
@@ -3019,6 +3030,7 @@ impl Engine {
             masked: self.live.as_ref().is_some_and(|l| l.mesh.has_mask()),
             section: self.section_state(),
             measured: self.measured(),
+            ruler: self.ruler_state(),
             surface: self.surface(),
             has_meshes: self.has_meshes(),
             triangles: self.live.as_ref().map_or(0, |l| l.mesh.tris.len()),
@@ -3249,6 +3261,7 @@ impl Engine {
         }
         self.items = items;
         self.cache = cache;
+        self.check_spots();
         if let Some(step) = self.plane_step {
             match self.shown.planes.get(&step).filter(|_| self.design.active().iter().any(|s| s.id == step)) {
                 Some(p) => self.plane = *p,
@@ -3289,7 +3302,7 @@ impl Engine {
     fn preview(&self, i: &Item) -> DAffine3 {
         match self.pending {
             Some(Pending::Move(by)) if self.selection.contains(&i.id) => by.matrix() * i.place.matrix(),
-            Some(Pending::Stretch(by, anchor)) if self.selection.contains(&i.id) => {
+            Some(Pending::Stretch(by, anchor)) if self.selection.contains(&i.id) || self.holding && self.design.user_of(i.id).is_some_and(|s| self.selection.contains(&BodyId(s, 0))) => {
                 let by = DVec3::from(by);
                 i.place.matrix() * DAffine3::from_translation(anchor - anchor * by) * DAffine3::from_scale(by)
             }
@@ -3314,6 +3327,23 @@ impl Engine {
         }
     }
 
+    /// Nothing is open and nothing special is being done, so bodies can be moved.
+    fn is_plain(&self) -> bool {
+        self.live.is_none()
+            && self.signing.is_none()
+            && self.moving.is_none()
+            && self.tracking.is_none()
+            && self.keying.is_none()
+            && self.casing.is_none()
+            && self.heading.is_none()
+            && self.mapping.is_none()
+            && self.blocking.is_none()
+            && self.lighting.is_none()
+            && self.scripting.is_none()
+            && self.open.is_none()
+            && self.state.mode == Mode::Select
+    }
+
     fn frame(&mut self) -> bool {
         if let Some(live) = &mut self.live {
             for p in live.mesh.take_dirty() {
@@ -3330,6 +3360,7 @@ impl Engine {
         let models = self.moving.as_ref().map(|m| m.models.clone()).unwrap_or_default();
         let pieces = self.moving.as_ref().map(|m| m.pieces.clone()).unwrap_or_default();
         let glow = self.glow_model();
+        let ruled = self.ruled();
         let mut f = Frame::default();
         if self.sketching.is_none() {
             handles::bed(&mut f.lines, self.output.bed);
@@ -3385,7 +3416,9 @@ impl Engine {
         if let Some((id, face)) = self.hot_face {
             self.shade_face(id, face, &mut f);
         }
-        self.draw_spread(&mut f);
+        if self.hot_spot.is_none() {
+            self.draw_spread(&mut f);
+        }
         self.draw_aim(&mut f);
         self.draw_planes(&mut f);
         self.draw_features(&mut f);
@@ -3412,21 +3445,11 @@ impl Engine {
             }
         }
         self.draw_symmetry(&mut f);
+        ruled.iter().for_each(|r| self.draw_ruler(r, &mut f));
+        self.draw_inspected(&mut f);
         self.draw_finishing(&mut f);
         // While dragging, handles would only be in the way.
-        if self.live.is_none()
-            && self.signing.is_none()
-            && self.moving.is_none()
-            && self.tracking.is_none()
-            && self.keying.is_none()
-            && self.casing.is_none()
-            && self.heading.is_none()
-            && self.mapping.is_none()
-            && self.blocking.is_none()
-            && self.lighting.is_none()
-            && self.scripting.is_none()
-            && self.open.is_none()
-            && self.state.mode == Mode::Select
+        if self.is_plain()
             && self.pending.is_none()
             && let Some(a) = self.around()
         {
@@ -3527,6 +3550,11 @@ fn meet(eye: DVec3, ray: DVec3, on: DVec3, normal: DVec3) -> Option<DVec3> {
     let slope = ray.dot(normal);
     let t = (on - eye).dot(normal) / slope;
     (slope.abs() > 1e-4 && t > 0.0).then(|| eye + ray * t)
+}
+
+/// Back to where it was, if it is nearly there again.
+fn home(by: f64, so_far: Option<f64>, reach: f64) -> f64 {
+    so_far.filter(|s| *s != 0.0 && (s + by).abs() < reach).map_or(by, |s| -s)
 }
 
 fn turn_about(center: DVec3, turn: DQuat) -> Placement {

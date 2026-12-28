@@ -291,3 +291,20 @@ export function Icon({ name }: { name: string }) {
     </svg>
   );
 }
+
+/** Puts text on the clipboard. False if that did not work. */
+export async function toClipboard(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // An older way, for when the page may not write there by itself.
+    const field = document.createElement("textarea");
+    field.value = text;
+    document.body.append(field);
+    field.select();
+    const done = document.execCommand("copy");
+    field.remove();
+    return done;
+  }
+}

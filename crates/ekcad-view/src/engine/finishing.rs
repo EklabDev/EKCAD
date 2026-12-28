@@ -1,5 +1,5 @@
 //! Sculpting tools beyond the brush, bringing shapes in, taking colours apart,
-//! measuring, lining up, looking inside, and checks before printing.
+//! lining up, looking inside, and checks before printing.
 
 use super::*;
 use crate::worker::Brought;
@@ -51,21 +51,6 @@ pub struct SectionState {
     pub range: [f64; 2],
 }
 
-/// The results of measuring, as label and value.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Measured {
-    pub rows: Vec<(String, Amount)>,
-    pub spots: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Amount {
-    Mm(f64),
-    Degrees(f64),
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SculptInfo {
@@ -77,31 +62,6 @@ pub struct SculptInfo {
     earlier: bool,
     /// Places where detail got lost.
     lost: usize,
-}
-
-/// Something that was clicked while measuring.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Spot {
-    point: DVec3,
-    kind: Kinds,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Kinds {
-    Point,
-    Line { dir: DVec3, length: f64 },
-    Round { normal: DVec3, radius: f64, length: f64 },
-    Curve { length: f64 },
-    Flat { normal: DVec3 },
-}
-
-impl Kinds {
-    fn normal(self) -> Option<DVec3> {
-        match self {
-            Self::Flat { normal } | Self::Round { normal, .. } => Some(normal),
-            _ => None,
-        }
-    }
 }
 
 /// The picture behind a sketch, on the graphics card.
@@ -484,47 +444,6 @@ impl Engine {
         (slope < -1e-9).then(|| (eye + ray * ((w - n.dot(eye)) / slope), ray))
     }
 
-    // ---- Measuring ----
-
-    pub(super) fn measure(&mut self, at: Vec2, more: bool) {
-        let Some(spot) = self.spot_at(at) else {
-            self.spots.clear();
-            return;
-        };
-        if self.spots.len() >= 2 && !more {
-            self.spots.clear();
-        } else if self.spots.len() >= 2 {
-            self.spots.pop();
-        }
-        self.spots.push(spot);
-    }
-
-    fn spot_at(&self, at: Vec2) -> Option<Spot> {
-        if let Some(Aim::Edge(body, n)) = self.edge_at(at) {
-            let i = self.item(body)?;
-            let e = &i.part.edges[n as usize];
-            let [a, b] = [e.points[0], e.points[e.points.len() - 1]].map(|p| i.place.point(p.as_dvec3()));
-            // A corner, if the pointer is on one.
-            let corner = [a, b].into_iter().find(|p| self.camera.project(p.as_vec3(), self.view_size()).is_some_and(|q| q.distance(at) < 9.0));
-            if let Some(point) = corner.filter(|_| a.distance(b) >= 1e-4) {
-                return Some(Spot { point, kind: Kinds::Point });
-            }
-            return Some(edge_spot(i, n));
-        }
-        let (id, point, _, face) = self.pick(at)?;
-        let i = self.item(id)?;
-        let flat = face.map(|f| &i.part.faces[f as usize]).filter(|f| f.flat);
-        Some(match flat {
-            Some(f) => Spot { point, kind: Kinds::Flat { normal: i.place.rot * f.normal.as_dvec3() } },
-            None => Spot { point, kind: Kinds::Point },
-        })
-    }
-
-    pub(super) fn measured(&self) -> Option<Measured> {
-        let on = self.state.mode == Mode::Measure && self.live.is_none();
-        on.then(|| Measured { rows: between(&self.spots), spots: self.spots.len() })
-    }
-
     // ---- Before printing ----
 
     pub(super) fn check_print(&mut self, selected: bool) {
@@ -580,31 +499,6 @@ impl Engine {
         let size = self.view_size();
         let camera = &self.camera;
         let mut ink = sketching::Ink { camera, size, plane: Placement::default(), out: &mut f.marks };
-        if self.state.mode == Mode::Measure && self.live.is_none() {
-            const BLUE: Rgba = [110, 190, 255, 255];
-            for s in &self.spots {
-                match s.kind {
-                    Kinds::Line { dir, length } => ink.stroke((s.point - dir * length / 2.0).as_vec3(), (s.point + dir * length / 2.0).as_vec3(), 3.5, BLUE),
-                    Kinds::Round { normal, radius, .. } => {
-                        let (u, v) = normal.any_orthonormal_pair();
-                        let at = |i: usize| {
-                            let (s2, c) = (i as f64 / 64.0 * std::f64::consts::TAU).sin_cos();
-                            (s.point + (u * c + v * s2) * radius).as_vec3()
-                        };
-                        ink.path(&(0..=64).map(at).collect::<Vec<_>>(), 3.0, BLUE);
-                    }
-                    _ => {}
-                }
-                if let Some(n) = s.kind.normal() {
-                    let mm = camera.mm_per_point(s.point.as_vec3(), size) as f64;
-                    ink.stroke(s.point.as_vec3(), (s.point + n * 22.0 * mm).as_vec3(), 2.0, BLUE);
-                }
-                ink.dot(s.point.as_vec3(), 9.0, ORANGE);
-            }
-            if let [a, b] = self.spots[..] {
-                ink.stroke(a.point.as_vec3(), b.point.as_vec3(), 2.0, ORANGE);
-            }
-        }
         // Walls that are too thin, and places where sculpting got lost.
         const RED: Rgba = [255, 70, 80, 230];
         if self.live.is_none() {
@@ -640,83 +534,4 @@ pub(super) fn picture_model(gpu: &Gpu, bytes: &[u8], stamp: u64, opacity: u8, fl
         }
     }
     Some(Backdrop { stamp, opacity, model: gpu.model(&vertices, &index) })
-}
-
-/// What there is to know about an edge.
-pub(super) fn edge_spot(i: &Item, n: u32) -> Spot {
-    let e = &i.part.edges[n as usize];
-    let world: Vec<DVec3> = e.points.iter().map(|p| i.place.point(p.as_dvec3())).collect();
-    let closed = world[0].distance(world[world.len() - 1]) < 1e-4;
-    let length: f64 = world.windows(2).map(|w| w[0].distance(w[1])).sum();
-    match e.axis() {
-        Some((c, d)) => {
-            let (c, d) = (i.place.point(c), i.place.rot * d);
-            if (world[0] - c).cross(d).length() < 1e-3 {
-                Spot { point: c, kind: Kinds::Line { dir: d, length } }
-            } else {
-                let radius = world[0].distance(c);
-                // The drawn edge has corners, a circle does not.
-                let length = if closed { std::f64::consts::TAU * radius } else { length };
-                Spot { point: c, kind: Kinds::Round { normal: d, radius, length } }
-            }
-        }
-        None => Spot { point: world[world.len() / 2], kind: Kinds::Curve { length } },
-    }
-}
-
-/// The middle of a face.
-pub(super) fn face_spot(i: &Item, n: u32) -> Spot {
-    let f = &i.part.faces[n as usize];
-    let kind = if f.flat { Kinds::Flat { normal: i.place.rot * f.normal.as_dvec3() } } else { Kinds::Point };
-    Spot { point: i.place.point(f.center.as_dvec3()), kind }
-}
-
-pub(super) fn point_spot(point: DVec3) -> Spot {
-    Spot { point, kind: Kinds::Point }
-}
-
-/// The sizes of one thing, or the distances between two.
-pub(super) fn between(spots: &[Spot]) -> Vec<(String, Amount)> {
-    use Amount::*;
-    let mut rows: Vec<(String, Amount)> = Vec::new();
-    let mut put = |label: &str, v| rows.push((label.into(), v));
-    match spots[..] {
-        [a] => match a.kind {
-            Kinds::Line { length, .. } | Kinds::Curve { length } => put("Length", Mm(length)),
-            Kinds::Round { radius, length, .. } => {
-                put("Radius", Mm(radius));
-                put("Diameter", Mm(radius * 2.0));
-                put("Length", Mm(length));
-            }
-            Kinds::Point | Kinds::Flat { .. } => {
-                ["X", "Y", "Z"].iter().zip(a.point.to_array()).for_each(|(l, v)| put(l, Mm(v)));
-            }
-        },
-        [a, b] => {
-            let by = b.point - a.point;
-            let fold = |x: f64| x.abs().clamp(0.0, 1.0).acos().to_degrees();
-            let parallel = |d: f64| d.abs() > 0.999_999;
-            match (a.kind, b.kind) {
-                (Kinds::Flat { normal: n }, Kinds::Flat { normal: m }) if parallel(n.dot(m)) => put("Between the faces", Mm(by.dot(n).abs())),
-                (Kinds::Flat { normal: n }, Kinds::Flat { normal: m }) => put("Angle", Degrees(180.0 - n.dot(m).clamp(-1.0, 1.0).acos().to_degrees())),
-                (Kinds::Line { dir: d, .. }, Kinds::Line { dir: e, .. }) if parallel(d.dot(e)) => put("Between the edges", Mm(by.reject_from(d).length())),
-                (Kinds::Line { dir: d, .. }, Kinds::Line { dir: e, .. }) => put("Angle", Degrees(fold(d.dot(e)))),
-                (Kinds::Line { dir: d, .. }, Kinds::Flat { normal: n }) | (Kinds::Flat { normal: n }, Kinds::Line { dir: d, .. }) => {
-                    let angle = 90.0 - fold(d.dot(n));
-                    if angle < 0.001 { put("To the face", Mm(by.dot(n).abs())) } else { put("Angle", Degrees(angle)) }
-                }
-                (Kinds::Flat { normal: n }, _) | (_, Kinds::Flat { normal: n }) => put("To the face", Mm(by.dot(n).abs())),
-                (Kinds::Line { dir: d, .. }, _) | (_, Kinds::Line { dir: d, .. }) => put("To the edge", Mm(by.reject_from(d).length())),
-                _ => {}
-            }
-            if let (Kinds::Round { .. }, Kinds::Round { .. }) = (a.kind, b.kind) {
-                put("Between the middles", Mm(by.length()));
-            } else {
-                put("Between the points", Mm(by.length()));
-            }
-            ["Along X", "Along Y", "Along Z"].iter().zip(by.to_array()).for_each(|(l, v)| put(l, Mm(v.abs())));
-        }
-        _ => {}
-    }
-    rows
 }

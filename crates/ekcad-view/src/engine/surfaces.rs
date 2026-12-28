@@ -55,7 +55,11 @@ impl Engine {
             self.spread = None;
             return;
         };
-        let rough = self.state.rough;
+        let mut rough = self.state.rough;
+        // That is for placing things. To inspect it, all of a face counts.
+        if self.state.mode == Mode::Measure && self.sketching.is_none() && self.open.is_none() {
+            rough.reach = None;
+        }
         // As long as the pointer stays on it, a face stays the same.
         let same = |s: &Spread| s.body == body && s.rough == rough && rough.reach.is_none() && Arc::ptr_eq(&s.part, &part) && s.patch.tris.binary_search(&tri).is_ok();
         if self.spread.as_ref().is_some_and(same) {

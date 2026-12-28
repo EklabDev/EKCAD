@@ -33,6 +33,9 @@ export const show = (v: number, digits = 3) => String(Number(v.toFixed(digits)))
 /** A length to read, with its unit. */
 export const length = (mm: number) => (unit.get() === "in" ? `${show(mm / 25.4)} in` : `${show(mm, 2)} mm`);
 
+/** The same for an area. */
+export const area = (mm2: number) => (unit.get() === "in" ? `${show(mm2 / 645.16)} in²` : `${show(mm2, 2)} mm²`);
+
 /** Several lengths, with the unit once. */
 export const sizes = (list: number[]) => {
   const [number, name] = [list.map((v) => length(v).split(" ")[0]).join(" × "), length(0).split(" ")[1]];
@@ -67,7 +70,7 @@ export const sameSpool = (a: Filament, b: Filament) => a.name === b.name && Stri
 export const KEYS: Record<string, string> = {
   search: "cmd+k", save: "cmd+s", saveAs: "cmd+shift+s", open: "cmd+o", new: "cmd+n", import: "cmd+i", export: "cmd+e", settings: "cmd+,", stop: "cmd+.",
   undo: "cmd+z", redo: "cmd+shift+z", copy: "cmd+c", cut: "cmd+x", paste: "cmd+v", selectAll: "cmd+a", duplicate: "cmd+d", group: "cmd+g", ungroup: "cmd+shift+g",
-  fit: "f", drop: "d", plane: "w", sketch: "s", hide: "h", measure: "m", section: "x",
+  fit: "f", drop: "d", plane: "w", sketch: "s", hide: "h", measure: "m", ruler: "r", section: "x",
   "draw.select": "v", "draw.line": "l", "draw.rectangle": "r", "draw.circle": "c", "draw.arc": "a", "draw.freehand": "b", "draw.control": "k", "draw.dimension": "d",
   "draw.trim": "t", "draw.offset": "o", "draw.mirror": "m", "draw.construction": "x", "draw.project": "p",
   "brush.draw": "1", "brush.smooth": "2", "brush.grab": "3", "brush.inflate": "4", "brush.flatten": "5", "brush.pinch": "6", "brush.crease": "7", "brush.paint": "8", "brush.clay": "9",

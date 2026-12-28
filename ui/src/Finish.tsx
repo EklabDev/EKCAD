@@ -1,8 +1,8 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
-import { type Checked, type Filament, send, type State } from "./engine";
-import { Dialog, NumberField } from "./fields";
-import { length, output, putOutput, sameSpool, sizes, spools, unit } from "./settings";
+import { type Amount, type Checked, type Filament, send, type State } from "./engine";
+import { Dialog, NumberField, toClipboard } from "./fields";
+import { area, length, output, putOutput, sameSpool, show, sizes, spools, unit } from "./settings";
 
 const AXES = ["X", "Y", "Z"];
 const many = (n: number) => n.toLocaleString("en");
@@ -210,24 +210,53 @@ export function FilamentDialog({ filaments, onClose }: { filaments: Filament[]; 
 
 // ---- Measuring, lining up, looking inside ----
 
-export function MeasureCard({ measured }: { measured: NonNullable<State["measured"]> }) {
+const HINTS = ["Click an edge, a face or a corner.", "Click a second one for the distance and the angle between them. Hold Shift to add up any number.", "Click again to start over. Shift-click adds one or takes it away."];
+const FEW = 5;
+
+/** A result with everything that is known of it, for use elsewhere. */
+const plain = (a: Amount) => {
+  const inches = unit.get() === "in";
+  if ("mm" in a) return show(inches ? a.mm / 25.4 : a.mm, 6);
+  return "mm2" in a ? show(inches ? a.mm2 / 645.16 : a.mm2, 6) : show(a.degrees, 6);
+};
+
+export function InspectCard({ measured: m }: { measured: NonNullable<State["measured"]> }) {
   unit.use();
+  const [copied, setCopied] = useState<string | null>(null);
+  const timer = useRef(0);
+  const copy = async (label: string, text: string) => {
+    if (!(await toClipboard(text))) return;
+    setCopied(label);
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(null), 1200);
+  };
+  const told = (a: Amount) => ("mm" in a ? length(a.mm) : "mm2" in a ? area(a.mm2) : `${show(a.degrees, 2)}°`);
   return (
-    <div className="card" role="group" aria-label="Measure">
-      <h2>Measure</h2>
-      {measured.rows.length > 0 && (
+    <div className="card inspect" role="group" aria-label="Inspect">
+      <h2>Inspect</h2>
+      {m.items.length > 0 && (
+        <ul className="picked">
+          {m.items.slice(0, FEW).map((name, i) => <li key={i}>{name}</li>)}
+          {m.items.length > FEW && <li>and {m.items.length - FEW} more</li>}
+        </ul>
+      )}
+      {m.rows.length > 0 && (
         <dl className="facts" aria-live="polite">
-          {measured.rows.map(([label, amount]) => (
+          {m.rows.map(([label, amount]) => (
             <div key={label}>
               <dt>{label}</dt>
-              <dd>{"mm" in amount ? length(amount.mm) : `${Number(amount.degrees.toFixed(2))}°`}</dd>
+              <dd>
+                <button title={`Copy ${plain(amount)}`} onClick={() => void copy(label, plain(amount))}>{copied === label ? "Copied" : told(amount)}</button>
+              </dd>
             </div>
           ))}
         </dl>
       )}
-      <p className="hint">{["Click a corner, an edge or a face.", "Click a second one for the distance or the angle between them.", "Click again to start over."][Math.min(2, measured.spots)]}</p>
+      {m.note && <p className="hint">{m.note}</p>}
+      <p className="hint">{HINTS[Math.min(2, m.spots)]}</p>
       <div className="answers">
-        <button disabled={measured.spots === 0} onClick={() => send({ type: "clearMeasure" })}>Clear</button>
+        <button disabled={m.spots === 0} onClick={() => send({ type: "clearMeasure" })}>Clear</button>
+        <button disabled={m.rows.length === 0} title="Copy all values, for a table" onClick={() => void copy("", m.rows.map(([l, a]) => `${l}\t${plain(a)}`).join("\n"))}>{copied === "" ? "Copied" : "Copy all"}</button>
         <span className="space" />
         <button onClick={() => send({ type: "mode", mode: "select" })}>Done</button>
       </div>

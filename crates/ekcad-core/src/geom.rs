@@ -10,6 +10,7 @@ use manifold3d::{Manifold, MeshGL};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Position, rotation and one overall scale.
@@ -91,6 +92,33 @@ impl Rim {
         let round = p.iter().all(|q| (q.distance(center) - radius).abs() < 0.01 * radius.max(0.1));
         (round && n.length() > 1e-9).then(|| (center, n.normalize()))
     }
+
+    /// The radius, if it really is an arc or a circle and not only close to one.
+    pub fn radius(&self) -> Option<f64> {
+        let (c, d) = self.axis()?;
+        let first = self.points[0].as_dvec3() - c;
+        let r = first.length();
+        let round = first.cross(d).length() > 1e-3 && self.points.iter().all(|p| (p.as_dvec3().distance(c) - r).abs() < (r * 1e-4).max(5e-4));
+        round.then_some(r)
+    }
+
+    pub fn is_straight(&self) -> bool {
+        self.axis().is_some_and(|(c, d)| (self.points[0].as_dvec3() - c).cross(d).length() < 1e-3)
+    }
+
+    fn drawn_length(&self) -> f64 {
+        self.points.windows(2).map(|w| w[0].as_dvec3().distance(w[1].as_dvec3())).sum()
+    }
+
+    /// The length of a straight line or an arc. The drawn one cuts corners.
+    fn exact_length(&self) -> Option<f64> {
+        if self.is_straight() {
+            return Some(self.points[0].as_dvec3().distance(self.points[self.points.len() - 1].as_dvec3()));
+        }
+        let (c, _) = self.axis()?;
+        let angle = |w: &[Vec3]| (w[0].as_dvec3() - c).angle_between(w[1].as_dvec3() - c);
+        self.radius().map(|r| r * self.points.windows(2).map(angle).sum::<f64>())
+    }
 }
 
 /// Geometry in its own coordinates, plus what is needed to draw and pick it.
@@ -131,6 +159,8 @@ pub(crate) fn from_kernel(c: Option<&Color>) -> u8 {
 }
 
 const DRAW: Tessellation = Tessellation { deflection_linear: 0.02, deflection_angular: 0.1, relative_linear: false };
+/// For adding up the length of a curve that has no formula.
+const CLOSE: Tessellation = Tessellation { deflection_linear: 0.001, deflection_angular: 0.01, relative_linear: false };
 const PRINT: Tessellation = Tessellation { deflection_linear: 0.01, deflection_angular: 0.05, relative_linear: false };
 
 /// How closely triangles follow round shapes in an exported file.
@@ -250,6 +280,30 @@ impl Part {
         let solids = s.lock().unwrap();
         let (p, n) = solids.iter().flat_map(|s| s.iter_face()).nth(index)?.project(face.center.as_dvec3());
         n.try_normalize().map(|n| (p, n))
+    }
+
+    /// Works with a face as the kernel knows it. None if that goes wrong.
+    pub(crate) fn kernel_face<T>(&self, index: usize, f: impl FnOnce(&cadrum::Face) -> T) -> Option<T> {
+        let Geom::Solid(s) = &self.geom else { return None };
+        let solids = s.lock().unwrap();
+        let face = solids.iter().flat_map(|s| s.iter_face()).nth(index)?;
+        catch_unwind(AssertUnwindSafe(|| f(face))).ok()
+    }
+
+    pub(crate) fn kernel_edge<T>(&self, index: usize, f: impl FnOnce(&cadrum::Edge) -> T) -> Option<T> {
+        let Geom::Solid(s) = &self.geom else { return None };
+        let solids = s.lock().unwrap();
+        let edge = solids.iter().flat_map(|s| s.iter_edge()).nth(index)?;
+        catch_unwind(AssertUnwindSafe(|| f(edge))).ok()
+    }
+
+    /// How long an edge is.
+    pub fn edge_length(&self, index: usize) -> f64 {
+        let Some(rim) = self.edges.get(index) else { return 0.0 };
+        rim.exact_length().unwrap_or_else(|| {
+            let fine = self.kernel_edge(index, |e| e.approximation_segments(CLOSE));
+            fine.map_or_else(|| rim.drawn_length(), |p| p.windows(2).map(|w| w[0].distance(w[1])).sum())
+        })
     }
 
     fn drawn(solids: Vec<Solid>) -> Result<Self, String> {
@@ -476,9 +530,10 @@ impl Part {
         let solids = match &self.geom {
             Geom::Mesh(m) => return Ok(m.clone()),
             Geom::Sculpt(m) => return Ok(m.to_trimesh()),
-            Geom::Solid(s) => s.lock().unwrap(),
+            // A copy, so that nobody waits for these solids meanwhile.
+            Geom::Solid(s) => s.lock().unwrap().clone(),
         };
-        let mesh = Solid::mesh(&*solids, quality.steps()).map_err(|e| format!("Meshing failed: {e}"))?;
+        let mesh = Solid::mesh(&solids, quality.steps()).map_err(|e| format!("Meshing failed: {e}"))?;
         let colors: HashMap<u64, u8> = solids.iter().flat_map(|s| s.colormap()).map(|(id, c)| (*id, from_kernel(Some(c)))).collect();
         let mut spot = HashMap::new();
         let mut ids = HashMap::new();

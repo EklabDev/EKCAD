@@ -205,6 +205,9 @@ fn looks_measures_and_copies() {
     assert!(gap.contains("gap between them is 5 mm"), "{gap}");
     let faces = ai.ok("measure", json!({"from": {"id": ids[0], "face": "right"}, "to": {"id": ids[1], "face": "right"}}));
     assert!(faces.contains("Between the faces: 25 mm"), "{faces}");
+    // From all of a body to a face, not from its middle.
+    let near = ai.ok("measure", json!({"from": {"id": ids[0]}, "to": {"id": ids[1], "face": "left"}}));
+    assert!(near.contains("Nearest: 5 mm") && near.contains(&format!("Middle of {} to the face: 15 mm", ids[0])), "{near}");
     ai.ok("place_bodies", json!({"ids": ids[1], "move_by": {"x": -10}}));
     assert!(ai.ok("measure", json!({"from": {"id": ids[0]}, "to": {"id": ids[1]}})).contains("share is 2000 mm³"));
     let mut seen = vec![];

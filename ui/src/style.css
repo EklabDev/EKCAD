@@ -432,6 +432,18 @@ kbd { font: inherit; color: var(--quiet); text-align: right; }
 .card { padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .card .facts { display: block; margin: 0; }
 .card .facts div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+/* Above the cards and the view cube, or its fields could not be reached. */
+.ruler { position: absolute; z-index: 1; width: 208px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.35); }
+.ruler[data-moving="true"] { pointer-events: none; }
+.ruler h2 { margin: 0 0 8px; }
+.ruler .hint { margin: 0 0 6px; }
+.ruler .number { grid-template-columns: 1fr 72px 22px; margin-top: 4px; }
+.ruler .warning { margin: 6px 0 0; }
+.ruler .answers { margin-top: 10px; }
+.picked { list-style: none; margin: 0 0 8px; padding: 0; color: #8fc9ff; }
+.inspect .answers button { white-space: nowrap; }
+.inspect .facts dd button { padding: 0 4px; margin-right: -4px; background: none; border-color: transparent; font: inherit; font-variant-numeric: tabular-nums; }
+.inspect .facts dd button:hover { border-color: var(--line); }
 .card input[type="range"] { width: 100%; margin: 12px 0 0; }
 .card .answers { margin-top: 10px; }
 .card .triple button { padding-inline: 4px; }

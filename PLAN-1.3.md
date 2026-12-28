@@ -13,11 +13,13 @@ Written on 2026-12-28 from your list. It adds to [REQUIREMENTS.md](REQUIREMENTS.
 
 Stage 17 comes first because Inspect and Voronoi use its mesh faces too.
 
-**State:** stage 17 is built and tested. Known limits:
+**State:** stages 17 and 18 are built and tested. Known limits:
 
 - The outline of a whole body, seen from one direction, cannot be projected. Only its edges and faces can.
 - A hole that is added to a face later is not projected by itself. Click the face again.
 - If edges that met in a corner no longer meet, for example after that corner was rounded, the drawing keeps its last shape and the step shows a warning.
+- The ruler measures one thing at a time: moving and turning around one axis together, or pulling one side. Turning around another axis or pulling another side starts a new measurement.
+- Inspect cannot select the edges of a mesh face by themselves, only the face, its area and the length around it.
 
 ## 2. Faces on imported meshes
 
@@ -60,7 +62,7 @@ Today a sketch can copy an edge only if it is straight and lies in the sketch pl
 | RU-6 | The original place stays visible as a shadow | Must |
 | RU-7 | The same for pulling a side | Should |
 
-A click somewhere else keeps the movement.
+A click somewhere else keeps the movement. The key is R. With the ruler on, distances from the original place snap to the grid, and Drop onto work plane is measured too. Lining up, spreading and typing a position apply at once, as before.
 
 ## 5. Inspect
 
