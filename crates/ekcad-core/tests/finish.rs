@@ -143,6 +143,10 @@ fn masks_can_be_changed_undone_and_survive_remeshing_and_saving() {
     let layer = &back.step(s).unwrap().layer.as_ref().unwrap().0;
     let sum = |m: &SculptMesh| m.mask.iter().map(|k| *k as u64).sum::<u64>();
     assert_eq!(sum(layer), sum(&m));
+    // It is still recognized as the same sculpt, and a changed one is not.
+    assert_eq!(layer.fingerprint(), m.fingerprint());
+    m.set_mask(|_, _| 0);
+    assert_ne!(layer.fingerprint(), m.fingerprint());
 }
 
 #[test]

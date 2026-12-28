@@ -1,16 +1,19 @@
 # EKCAD
 
-A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan, results and known limits. Version 1.1 has every Must and Should item of 1.0, and five new things:
+A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan, results and known limits. It has every Must and Should item of 1.0, and what came with 1.1 and 1.2:
 
-- **Build:** drag and drop shapes, holes, threads, bevel and worm gears, patterns, measuring, section view
+- **Build:** drag and drop shapes, holes, threads, bevel and worm gears, patterns, measuring, section view, and splitting a file with several objects into single ones
 - **Sketch:** constraints, sizes and formulas, tracing a picture, and the features that make solids
 - **Sculpt:** brushes, protected areas, painting, even remesh and fewer triangles
 - **Made to size:** objects made from a list of settings, with presets (new in 1.1)
 - **Keyboard:** keycaps in eight profiles, for one key or a whole ISO or ANSI set, from a KiCad board or a Keyboard Layout Editor file, with a clicker and a fit strip. A tilted case with a plate around your own board, from a KiCad file or from Gerber and drill files (new in 1.1)
-- **Lithophane:** pictures that show when light comes through them, in white or in color, flat, curved, double curved or wavy, with a frame, a foot or a stand, a preview lit from behind, and a card to measure your filaments (new in 1.1)
+- **Lithophane:** pictures that show when light comes through them, in white or in color, flat, curved, double curved or wavy, with a frame, a foot or a stand, a preview lit from behind and of each layer of color, and a card to measure your filaments (new in 1.1)
 - **SCAD:** shapes from OpenSCAD files, with a settings panel, the code beside the view, and a new result when a file changes. Needs a current [OpenSCAD](https://openscad.org/downloads.html#snapshots) on the Mac (new in 1.1)
 - **AI:** AI apps on this Mac, such as Claude, can work in the open design over MCP. Off until you switch it on (new in 1.1)
-- **Keyboard, Lithophane, Mechanism, SCAD, Sign, Track:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
+- **Heads:** heads to wear in anime, doll or furry style, made to your measurements, each part of the face tuned with sliders, with separate eye pieces, a hinge or a lift-off back, openings for air, marks on your own reference pictures, and sculpting that leaves the inside alone (new in 1.2)
+- **Maps:** a model of a real place from OpenStreetMap, with ground, buildings, roads, water and green areas as layers (new in 1.2)
+- **Blocks:** building with whole, part, slanted and round blocks that turn to the side they are put on, with mirrors (new in 1.2)
+- **Blocks, Heads, Keyboard, Lithophane, Maps, Mechanism, SCAD, Sign, Track:** plugins that can be switched off in the app, or pinned to one of two places in the mode bar
 
 It imports STL, 3MF, OBJ, STEP, SVG, DXF and pictures, and boards from KiCad and Gerber files for the Keyboard plugin, and exports STL, 3MF, GLB and STEP.
 
@@ -29,7 +32,7 @@ cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 ## Release
 
 1. Set the new version in `src-tauri/tauri.conf.json` and the four `Cargo.toml` files of the crates, and commit.
-2. Tag it and push the tag: `git tag 1.1 && git push origin 1.1`.
+2. Tag it and push the tag: `git tag 1.1 && git push origin 1.1`. A version with a dash, such as `1.2.0-rc-1`, becomes a pre-release.
 
 [GitHub Actions](.github/workflows/release.yml) then tests and builds the app and puts a DMG on the tag's release page. It stops if the tag and the version differ. The app is not notarized, so macOS blocks the first start until you click "Open Anyway" in System Settings > Privacy & Security.
 
@@ -54,11 +57,17 @@ The app keeps your library parts, track systems, track pieces, presets and the r
 
 ## The AI connection
 
-Click AI at the top, switch it on, and give the shown command to your AI app. EKCAD has no AI inside and sends nothing itself. What the AI app sees of your design goes to the company that makes it.
+Click AI at the top, switch it on, and give the shown command to your AI app. EKCAD has no AI inside and sends your design nowhere itself. What the AI app sees of your design goes to the company that makes it.
 
 The AI app starts `EKCAD.app/Contents/MacOS/ekcad --mcp`, which reaches the open EKCAD through a socket file that only you can open, with a key that changes at every start. Nothing listens on a network.
 
 The tools, with everything an AI reads about them, are in `crates/ekcad-view/src/tools.rs`. What they do is in `engine/doing.rs`, and how a call is run, undone and asked about is in `engine/helping.rs`. To try them without a window or an AI, run `cargo run --release -p ekcad-ai --example headless -- FOLDER` and talk MCP to `--example helper -- FOLDER`.
+
+## Maps and the internet
+
+Maps is the only mode that uses the internet, and only after you agreed in the app. It asks OpenStreetMap for pictures of the map, Nominatim for places, an Overpass server for streets and buildings, and Mapterhorn or Terrain Tiles for heights. All of them can be changed under "Servers". They see your internet address and what you ask for. Models made from the data have to name "© OpenStreetMap contributors", which is why it is on the underside.
+
+What was agreed and the servers are in `Maps.json`, and answers in `Map cache`, both next to the presets. How the servers are asked, and how often, is in `crates/ekcad-view/src/fetch.rs`.
 
 ## Adding a plugin
 

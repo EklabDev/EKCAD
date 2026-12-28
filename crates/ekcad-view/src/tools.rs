@@ -133,6 +133,44 @@ pub struct TakePicture {
     pub height: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadSide {
+    Front,
+    Side,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompareHead {
+    /// The step of the head, such as "s3". Needed only if there are several.
+    pub head: Option<String>,
+    /// Both if left out.
+    pub side: Option<HeadSide>,
+}
+
+/// Places on the reference pictures by the name of the mark, each as [share of the width from the left, share of the height from the top], from 0 to 1. compare_head lists the names.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HeadMarks {
+    pub front: Option<std::collections::BTreeMap<String, [f64; 2]>>,
+    pub side: Option<std::collections::BTreeMap<String, [f64; 2]>>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SuggestHead {
+    /// The step of the head, such as "s3". Needed only if there are several.
+    pub head: Option<String>,
+    /// Where you see the marks on the pictures. Proportions follow from them more exactly than from guessed settings.
+    pub marks: Option<HeadMarks>,
+    /// Settings by their key, on top of what follows from the marks. get_details of the head lists them.
+    #[serde(default)]
+    pub settings: Map<String, Value>,
+    /// One or two plain sentences for the person: what you saw in the picture and changed.
+    pub why: String,
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListObjects {
@@ -282,11 +320,11 @@ pub enum CopyHow {
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Flat {
-    /// Seen from above. In a sketch, x goes right and y to the back, and it goes up from there.
+    /// Seen from above. x goes right, y to the back, and out is up.
     Bed,
-    /// Upright, seen from the front. In a sketch, x goes right and y up, and it goes toward the front (-y) from there.
+    /// Upright, seen from the front. x goes right, y up, and out is to the front (-y).
     Front,
-    /// Upright, seen from the right. In a sketch, x goes to the back and y up, and it goes to the right (+x) from there.
+    /// Upright, seen from the right. x goes to the back, y up, and out is to the right (+x).
     Side,
 }
 
@@ -347,8 +385,8 @@ pub struct CombineBodies {
 #[serde(deny_unknown_fields)]
 pub struct SplitBody {
     pub id: String,
-    /// The cut is across this axis.
-    pub axis: Axis,
+    /// The cut is across this axis. Leave it out to make a body of every piece that is not joined to the others, such as copies in one STL.
+    pub axis: Option<Axis>,
     /// Where on that axis. The middle of the body if left out.
     pub at: Option<Amount>,
     /// Add pegs and holes, so that the halves fit together.
@@ -891,6 +929,8 @@ fn schema<T: JsonSchema>() -> Value {
         top.entry("properties").or_insert_with(|| Value::Object(Map::new()));
     }
     shorten(&mut all);
+    // An unknown name is refused anyway, and the answer says which.
+    all["additionalProperties"] = false.into();
     all
 }
 
@@ -903,8 +943,16 @@ fn shorten(v: &mut Value) {
             if m.get("format").is_some_and(Value::is_string) {
                 m.remove("format");
             }
+            // Counts and numbers of things are never negative.
+            if m.get("minimum").is_some_and(|v| v == 0) {
+                m.remove("minimum");
+            }
+            if m.get("additionalProperties") == Some(&Value::Bool(false)) {
+                m.remove("additionalProperties");
+            }
             // Something that is not required can just be left out.
-            if m.get("default").is_some_and(Value::is_null) {
+            let says_nothing = |v: &Value| v.is_null() || v == false || v.as_array().is_some_and(Vec::is_empty) || v.as_object().is_some_and(Map::is_empty);
+            if m.get("default").is_some_and(says_nothing) {
                 m.remove("default");
             }
             if let Some(Value::Array(l)) = m.get_mut("type") {
@@ -937,6 +985,8 @@ tools! {
     GetDesign(Nothing), "get_design", "Look at the design", Looks, "Lists all bodies with their sizes and places, sketches, named numbers, filaments, what the person has selected, and steps that do not work.";
     GetDetails(GetDetails), "get_details", "Look at details", Looks, "Everything about some bodies or steps: size, place, angles, volume, settings that can be changed, and on request the numbers of faces and edges.";
     TakePicture(TakePicture), "take_picture", "Take a picture", Looks, "A picture of the design from any side, to check your work. It does not move the person's view.";
+    CompareHead(CompareHead), "compare_head", "Compare a head with its pictures", Looks, "The person's pictures of a head to wear, the head from the same sides, and the marks. Call it before suggest_head.";
+    SuggestHead(SuggestHead), "suggest_head", "Suggest settings for a head", Looks, "Shows settings on a head to wear, and the person accepts or declines them. To make a head like a picture, use this instead of change_settings. The answer has pictures to compare.";
     ListObjects(ListObjects), "list_objects", "List objects", Looks, "The objects, shapes, keycaps and cases that EKCAD can make, and the settings and presets of each.";
     AddShapes(AddShapes), "add_shapes", "Add shapes", Changes, "Adds simple shapes such as boxes, cylinders, text and screw holes. Combine them to make a body.";
     AddObject(AddObject), "add_object", "Add an object", Changes, "Adds a ready-made object with settings, such as a box with a lid or a lithophane. list_objects has them.";
@@ -945,7 +995,7 @@ tools! {
     PlaceBodies(PlaceBodies), "place_bodies", "Move, turn and size bodies", Changes, "Done in this order: size, scale, rotation, turn_by, align, position, move_by, on_bed.";
     CopyBodies(CopyBodies), "copy_bodies", "Copy bodies", Changes, "Copies bodies, mirrors one, or repeats one in rows or around an axis.";
     CombineBodies(CombineBodies), "combine_bodies", "Combine bodies", Changes, "Joins bodies, cuts holes, keeps what overlaps, or takes a group apart. The bodies stay adjustable inside the result.";
-    SplitBody(SplitBody), "split_body", "Split a body", Changes, "Cuts a body in two, for example to print it in halves.";
+    SplitBody(SplitBody), "split_body", "Split a body", Changes, "Cuts a body in two, for example to print it in halves, or takes apart one that holds several separate objects.";
     DrawSketch(DrawSketch), "draw_sketch", "Draw a sketch", Changes, "Draws closed shapes on a plane or on a face of a solid, for make_solid. The answer lists the areas they make. Shapes inside others make holes.";
     MakeSolid(MakeSolid), "make_solid", "Make a solid from a sketch", Changes, "Extrudes, revolves, sweeps or lofts areas of sketches, as a new body or as a change to one.";
     FinishBody(FinishBody), "finish_body", "Round, bevel or hollow", Changes, "Rounds or bevels edges of a solid, or hollows it out.";

@@ -12,11 +12,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
+use crate::heads::{Facts, Head};
 use std::path::Path;
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
-const VERSION: u32 = 10;
+const VERSION: u32 = 13;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -24,6 +25,9 @@ struct Header {
     version: u32,
     design: Design,
     results: Vec<SavedResult>,
+    /// The settings of the last good heads. They are made again if the present ones have a problem.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    heads: Vec<(StepId, Head, Vec<f64>)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,7 +76,7 @@ pub fn write_whole(path: &Path, write: impl FnOnce(&mut BufWriter<File>) -> std:
 
 pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Result<(), String> {
     // Laid out copies and signs are quick to make again.
-    let saved = |m: &&Made| m.sign.is_none() && m.case.is_none() && m.spots.is_empty() && m.parts.iter().all(|p| !matches!(p.geom, Geom::Sculpt(_)));
+    let saved = |m: &&Made| m.sign.is_none() && m.case.is_none() && m.head.is_none() && m.map.is_none() && m.spots.is_empty() && m.parts.iter().all(|p| !matches!(p.geom, Geom::Sculpt(_)));
     let results: Vec<(StepId, &Made)> =
         design.steps.iter().filter_map(|s| Some((s.id, last.get(&s.id).filter(saved)?))).collect();
     let header = Header {
@@ -89,6 +93,7 @@ pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Resul
                 parts: m.parts.iter().map(|p| if p.is_solid() { Kind::Solid } else { Kind::Mesh }).collect(),
             })
             .collect(),
+        heads: design.steps.iter().filter_map(|s| last.get(&s.id)?.head.as_ref()?.from.clone().map(|(h, v)| (s.id, h, v))).collect(),
     };
     write_whole(path, |out| {
         let mut zip = zip::ZipWriter::new(out);
@@ -102,7 +107,8 @@ pub fn save(path: &Path, design: &Design, last: &HashMap<StepId, Made>) -> Resul
                 zip.write_all(&f.0)?;
             }
             for (i, f) in s.kept.iter().enumerate() {
-                zip.start_file(format!("scad/{}/{i}", s.id), options)?;
+                let folder = if matches!(s.op, Op::Head { .. }) { "picture" } else { "scad" };
+                zip.start_file(format!("{folder}/{}/{i}", s.id), options)?;
                 zip.write_all(&f.0)?;
             }
             for (layer, more) in [(&s.layer, ""), (&s.before, "-before")] {
@@ -152,8 +158,15 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
     for s in &mut design.steps {
         if matches!(&s.op, Op::Import { .. }) || matches!(&s.op, Op::Sketch { sketch, .. } if sketch.picture.is_some())
             || matches!(&s.op, Op::Object { object } if object.picture().is_some())
+            || matches!(&s.op, Op::Map { map } if map.stamp != 0)
         {
             s.file = Some(FileBytes(Arc::new(read(&format!("import/{}", s.id))?)));
+        }
+        if let Op::Head { head } = &mut s.op {
+            renew(head);
+        }
+        if let Op::Head { head } = &s.op {
+            s.kept = (0..head.sheets.len()).map(|i| Ok(FileBytes(Arc::new(read(&format!("picture/{}/{i}", s.id))?)))).collect::<Result<_, String>>()?;
         }
         if let Op::Scad { script } = &s.op {
             let names: Vec<String> = script.files.iter().map(|f| f.path.clone()).collect();
@@ -193,10 +206,29 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
             })
             .collect();
         if let Some(parts) = parts {
-            last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None, track: None, case: None });
+            last.insert(r.step, Made { key: r.key, parts, base: r.base, spots: vec![], note: r.note, sign: None, track: None, case: None, head: None, map: None });
         }
     }
+    for (step, mut head, mut values) in header.heads {
+        renew(&mut head);
+        // The numbers have no names, so they do not fit once there are other settings.
+        let formulas = head.style.formulas();
+        if formulas.len() != values.len() {
+            let Ok(again) = formulas.into_iter().map(|f| crate::formula::evaluate(f, &design.parameters)).collect() else { continue };
+            values = again;
+        }
+        let facts = Facts { from: Some((head, values)), ..Default::default() };
+        last.insert(step, Made { key: 0, parts: vec![], base: Placement::default(), spots: vec![], note: None, sign: None, track: None, case: None, head: Some(Arc::new(facts)), map: None });
+    }
     Ok((design, last))
+}
+
+/// Brings a head from an older version up to date: lashes once had the color of the pupils.
+fn renew(head: &mut Head) {
+    let all = &mut head.style.values;
+    if !all.contains_key("lashColor") && let Some(dark) = all.get("dark").cloned() {
+        all.insert("lashColor".into(), dark);
+    }
 }
 
 fn write_mesh(out: &mut impl Write, positions: &[Vec3], rest: &[Vec3], colors: &[[u8; 4]], tris: &[[u32; 3]], mask: &[u8]) -> std::io::Result<()> {

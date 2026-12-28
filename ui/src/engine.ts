@@ -72,7 +72,7 @@ export type SettingKind =
   | { type: "color"; pieces: string[] }
   | { type: "picture" }
   | { type: "font" };
-export type Setting = { key: string; name: string; group: string; kind: SettingKind; value: Value | null; result: string | null; problem: string | null };
+export type Setting = { key: string; name: string; group: string; kind: SettingKind; value: Value | null; start: Value | null; result: string | null; problem: string | null };
 /** Something made from settings. Only those that matter now are here. */
 export type ObjectState = { step: number; maker: string; name: string; settings: Setting[]; presets: string[]; own: string[] };
 export type ObjectEdit =
@@ -183,6 +183,8 @@ export type LightState = {
   card: boolean;
   style: ObjectState;
   glow: boolean;
+  /** What of the colors is shown in 3D. Nothing while it is not in color. */
+  inks: Inks | null;
   /** Both pictures have changed when this has. */
   revision: number;
   problem: string | null;
@@ -193,12 +195,14 @@ export type LightState = {
   reading: { spool: number; tint: [number, number, number]; half: number; steps: number } | null;
 };
 export type Crop = [left: number, right: number, top: number, bottom: number];
+export type Inks = "print" | "all" | "cyan" | "magenta" | "yellow" | "black";
 export type LightEdit =
   | { do: "open"; step: number | null }
   | { do: "close" }
   | { do: "style"; action: ObjectEdit }
   | { do: "crop"; left: number; right: number; top: number; bottom: number }
   | { do: "glow"; on: boolean }
+  | { do: "inks"; show: Inks }
   | { do: "card"; spool: number }
   | { do: "measured"; spool: number; half: number | null };
 type Shown = [address: string, size: [number, number]] | null;
@@ -250,6 +254,108 @@ export type CaseEdit =
   | { do: "outline"; sketch: number | null }
   | { do: "caps"; step: number | null }
   | { do: "showCaps"; on: boolean };
+/** Pictures to make a head like, their marks, and what an AI app suggests. */
+export type LikeState = {
+  sheets: { side: boolean; name: string; opacity: number; flipped: boolean; marks: [name: string, put: boolean][] }[];
+  /** The side whose marks are being put. */
+  side: boolean | null;
+  hot: number | null;
+  /** How far marks and head are apart, in mm: on average, the farthest, and which that is. */
+  off: [mean: number, far: number, name: string] | null;
+  suggestion: { who: string; note: string; rows: [name: string, from: string, to: string][] } | null;
+};
+/** The head that is open. */
+export type HeadState = {
+  /** The part of the face whose settings are shown. */
+  part: string;
+  step: number;
+  name: string;
+  style: ObjectState;
+  facts: { rows: [name: string, value: string][]; needs: string };
+  /** The pieces with a skin to sculpt, and whether that was done. */
+  skins: [slot: number, name: string, done: boolean][];
+  like: LikeState | null;
+  /** What of the shelf it has now. */
+  picked: [group: string, name: string][];
+  removed: boolean;
+};
+/** Degrees. */
+export type Area = { south: number; west: number; north: number; east: number };
+export type Place = { name: string; at: [lat: number, lon: number]; area: Area };
+export type Servers = { map: string; search: string; tiles: string; heights: string; otherHeights: string };
+export type MapState = {
+  step: number | null;
+  name: string;
+  style: ObjectState | null;
+  facts: { rows: [name: string, value: string][]; credits: string[] };
+  removed: boolean;
+  area: Area | null;
+  /** Its sides in metres. */
+  size: Point;
+  problem: string | null;
+  /** The model is about another area. */
+  differs: boolean;
+  places: Place[];
+  nothing: boolean;
+  busy: string | null;
+  agreed: boolean;
+  servers: Servers;
+};
+export type MapEdit =
+  | { do: "open"; step: number | null }
+  | { do: "close" | "agree" | "get" | "cancel" | "restore" }
+  | { do: "search"; text: string }
+  | { do: "area"; area: Area }
+  | { do: "file"; path: string }
+  | { do: "style"; action: ObjectEdit }
+  | { do: "rename"; name: string }
+  | { do: "servers"; servers: Servers };
+export type Hand = "place" | "remove" | "paint" | "swap" | "pick";
+export type BlockState = {
+  step: number | null;
+  name: string;
+  size: number;
+  hand: Hand;
+  /** The key of the block to place next. */
+  form: string;
+  color: number;
+  stick: boolean;
+  mirrors: [number | null, number | null, number | null];
+  facts: { count: number; pieces: number; size: [number, number, number] };
+  /** The block that a menu is about. */
+  aimed: string | null;
+};
+export type BlockEdit =
+  | { do: "open"; step: number | null }
+  | { do: "close" }
+  | { do: "hand" | "aimed"; hand: Hand }
+  | { do: "form"; form: string }
+  | { do: "color"; color: number }
+  | { do: "spin" | "tip"; by: number }
+  | { do: "stick"; on: boolean }
+  | { do: "mirror"; axis: number; on: boolean }
+  | { do: "moveMirror" | "shift"; axis: number; by: number }
+  | { do: "size"; size: number }
+  | { do: "rename"; name: string };
+/** Key, name, group, and flat pieces with their light. */
+export type BlockPicture = [key: string, name: string, group: string, drawn: [points: Point[], light: number][]];
+export type HeadEdit =
+  | { do: "open"; step: number | null }
+  | { do: "close" | "restore" }
+  | { do: "style"; action: ObjectEdit }
+  | { do: "pick"; group: string; name: string }
+  | { do: "focus" | "reset"; part: string }
+  | { do: "look"; yaw: number }
+  | { do: "sculpt"; slot: number; triangles: number }
+  | { do: "picture"; side: boolean; path: string }
+  | { do: "noPicture"; side: boolean }
+  | { do: "pictureLook"; side: boolean; opacity: number | null; flipped: boolean | null }
+  | { do: "match"; side: boolean | null }
+  | { do: "unmark"; side: boolean; mark: number | null }
+  | { do: "suggested"; accept: boolean }
+  | { do: "rename"; name: string };
+/** A shape for a head, to pick by its picture. */
+export type Ready = { group: string; name: string; values: Record<string, Value> };
 export type PairState = { step: number; pair: Pair; facts: [string, string][] };
 
 /** Artwork (0 for the plate), one of its shapes, and a part of what is left of that. */
@@ -578,6 +684,9 @@ export type Command =
   | { type: "track"; action: TrackEdit; gesture: number }
   | { type: "keys"; action: KeyEdit; gesture: number }
   | { type: "case"; action: CaseEdit; gesture: number }
+  | { type: "head"; action: HeadEdit; gesture: number }
+  | { type: "map"; action: MapEdit; gesture: number }
+  | { type: "blocks"; action: BlockEdit; gesture: number }
   | { type: "light"; action: LightEdit; gesture: number }
   | { type: "scad"; action: ScadEdit; gesture: number }
   | { type: "ai"; action: AiEdit }
@@ -641,6 +750,7 @@ export type Command =
   | { type: "pauseSculpt"; step: number; on: boolean }
   | { type: "bringBack"; step: number }
   | { type: "byColor"; depth: number }
+  | { type: "separate" }
   | { type: "setDepth"; step: number; depth: number }
   | { type: "filaments"; filaments: Filament[] }
   | { type: "align"; axis: number; to: number }
@@ -770,6 +880,8 @@ export type AiState = {
 };
 export type State = {
   sculpting: boolean;
+  /** Only its outer skin can be sculpted, because the rest has to fit. */
+  guarded: boolean;
   triangles: number;
   busy: string | null;
   warning: string | null;
@@ -808,6 +920,9 @@ export type State = {
   track: TrackState | null;
   keys: KeyState | null;
   case: CaseState | null;
+  head: HeadState | null;
+  map: MapState | null;
+  blocks: BlockState | null;
   light: LightState | null;
   scad: ScadState | null;
   /** OpenSCAD is at work. */
@@ -817,7 +932,7 @@ export type State = {
   sketches: { id: number; name: string; hidden: boolean }[];
   parameters: [name: string, formula: string, value: string][];
 };
-export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[]; objects: [key: string, name: string, about: string, place: string][]; keyboards: [sizes: [string, string][], languages: [string, string][]] };
+export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[]; objects: [key: string, name: string, about: string, place: string][]; keyboards: [sizes: [string, string][], languages: [string, string][]]; shelf: Ready[]; blocks: BlockPicture[] };
 /** A color that is not in the printer is only offered where it is used already. */
 export type Color = [name: string, css: string, loaded?: boolean];
 
@@ -834,6 +949,16 @@ export const rail = (action: TrackEdit, gesture = 0) => send({ type: "track", ac
 /** The same for the set of keycaps that is open. */
 export const keys = (action: KeyEdit, gesture = 0) => send({ type: "keys", action, gesture });
 export const casing = (action: CaseEdit, gesture = 0) => send({ type: "case", action, gesture });
+/** The same for the head that is open. */
+export const head = (action: HeadEdit, gesture = 0) => send({ type: "head", action, gesture });
+/** The same for the map that is open. */
+export const map = (action: MapEdit, gesture = 0) => send({ type: "map", action, gesture });
+/** The same for the blocks that are open. */
+export const blocks = (action: BlockEdit, gesture = 0) => send({ type: "blocks", action, gesture });
+/** A picture of a piece of the map. */
+export const mapTile = (z: number, x: number, y: number) => invoke<string | null>("map_tile", { z, x, y });
+/** Opens one of the pages about the maps in the browser. */
+export const showPage = (page: "copyright" | "fix" | "tiles" | "search" | "map" | "heights") => invoke("show_page", { page });
 /** The same for the lithophane or card that is open. */
 export const light = (action: LightEdit, gesture = 0) => send({ type: "light", action, gesture });
 /** The same for the SCAD file that is open. */

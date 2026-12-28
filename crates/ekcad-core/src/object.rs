@@ -151,7 +151,7 @@ pub struct Maker {
     pub build: fn(&Given) -> Result<(Vec<Part>, Vec<String>), String>,
 }
 
-pub static MAKERS: LazyLock<Vec<Maker>> = LazyLock::new(|| vec![crate::storage_box::maker(), crate::keyset::maker(), crate::clicker::clicker(), crate::clicker::fit_strip(), crate::case::maker(), crate::litho::maker(), crate::litho::card()]);
+pub static MAKERS: LazyLock<Vec<Maker>> = LazyLock::new(|| vec![crate::storage_box::maker(), crate::keyset::maker(), crate::clicker::clicker(), crate::clicker::fit_strip(), crate::case::maker(), crate::litho::maker(), crate::litho::card(), crate::heads::maker(), crate::maps::maker()]);
 
 /// An object in a design: which maker it has, and all its settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -220,7 +220,7 @@ impl Object {
     pub fn formulas(&self) -> Vec<&String> {
         self.numbers().into_iter().map(|n| n.1).collect()
     }
-    fn numbers(&self) -> Vec<(&'static Setting, &String)> {
+    pub(crate) fn numbers(&self) -> Vec<(&'static Setting, &String)> {
         let numbers = self.shown().filter(|s| matches!(s.kind, Kind::Number { .. }));
         numbers.filter_map(|s| if let Some(Value::Text(t)) = self.values.get(&s.key).or(s.start.as_ref()) { Some((s, t)) } else { None }).collect()
     }

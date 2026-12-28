@@ -3,6 +3,8 @@
 
 use crate::bring::Format;
 use crate::case::Case;
+use crate::heads::Head;
+use crate::maps::Map;
 use crate::color::Filament;
 use crate::feature::{Finish, Form, Join};
 use crate::formula::{Names, check_name, rename};
@@ -37,6 +39,11 @@ pub enum Op {
     /// Keycaps, one body for each key.
     Keys { keys: KeySet },
     Case { case: Case },
+    /// A head to wear.
+    Head { head: Head },
+    /// A place on the map, whose data is kept with the design.
+    Map { map: Map },
+    Blocks { blocks: crate::blocks::Blocks },
     Combine { kind: Combine, inputs: Vec<BodyId> },
     Split { input: BodyId, cut: Cut },
     Sculpt {
@@ -86,6 +93,8 @@ pub enum Op {
     Kept { stamp: u64 },
     /// One body for every colour. Painted areas become as thick as `depth`.
     ByColor { input: BodyId, depth: f64, colors: Vec<u8> },
+    /// One body for every piece that does not hang together with the others.
+    Pieces { input: BodyId },
 }
 
 /// A plane made from another one: turned around a line first, then moved
@@ -219,6 +228,7 @@ impl Op {
             Op::Split { input, .. }
             | Op::Sculpt { input, .. }
             | Op::ByColor { input, .. }
+            | Op::Pieces { input }
             | Op::Edges { input, .. }
             | Op::Shell { input, .. }
             | Op::Stretch { input, .. } => (vec![input], vec![]),
@@ -242,7 +252,7 @@ impl Op {
                 bodies.extend(body);
                 (bodies, step.into_iter().collect())
             }
-            Op::Mechanism { .. } | Op::Pair { .. } | Op::Import { .. } | Op::Scad { .. } | Op::Kept { .. } => (vec![], vec![]),
+            Op::Mechanism { .. } | Op::Head { .. } | Op::Map { .. } | Op::Blocks { .. } | Op::Pair { .. } | Op::Import { .. } | Op::Scad { .. } | Op::Kept { .. } => (vec![], vec![]),
             Op::Case { case } => (vec![], [&mut case.outline, &mut case.caps].into_iter().flatten().collect()),
             Op::Track { track } => (vec![], [&mut track.profile, &mut track.tab].into_iter().flatten().collect()),
             Op::Sign { sign } => (vec![], sign.art.iter_mut().filter_map(|a| a.source.sketch()).collect()),
@@ -269,13 +279,13 @@ impl Op {
     /// The settings of an object, or those of a whole set of keys.
     pub fn object(&self) -> Option<&Object> {
         match self {
-            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } => Some(object),
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } | Op::Head { head: Head { style: object, .. } } | Op::Map { map: Map { style: object, .. } } => Some(object),
             _ => None,
         }
     }
     pub fn object_mut(&mut self) -> Option<&mut Object> {
         match self {
-            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } => Some(object),
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } | Op::Head { head: Head { style: object, .. } } | Op::Map { map: Map { style: object, .. } } => Some(object),
             _ => None,
         }
     }
@@ -287,7 +297,7 @@ impl Op {
             Op::Shell { thickness, .. } => vec![thickness],
             Op::Plane { plane, .. } => vec![&plane.offset, &plane.angle],
             Op::Copies { how, .. } => how.formulas(),
-            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } => object.formulas(),
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } | Op::Head { head: Head { style: object, .. } } | Op::Map { map: Map { style: object, .. } } => object.formulas(),
             _ => vec![],
         }
     }
@@ -301,7 +311,7 @@ impl Op {
             Op::Shell { thickness, .. } => vec![thickness],
             Op::Plane { plane, .. } => vec![&mut plane.offset, &mut plane.angle],
             Op::Copies { how, .. } => how.formulas_mut(),
-            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } => object.formulas_mut(),
+            Op::Object { object } | Op::Keys { keys: KeySet { style: object, .. } } | Op::Case { case: Case { style: object, .. } } | Op::Head { head: Head { style: object, .. } } | Op::Map { map: Map { style: object, .. } } => object.formulas_mut(),
             _ => vec![],
         }
     }
@@ -422,9 +432,9 @@ impl Step {
     /// Bodies this step uses up.
     pub fn inputs(&self) -> Vec<BodyId> {
         match &self.op {
-            Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Scad { .. } | Op::Kept { .. } => vec![],
+            Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Head { .. } | Op::Map { .. } | Op::Blocks { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Scad { .. } | Op::Kept { .. } => vec![],
             Op::Combine { inputs, .. } => inputs.clone(),
-            Op::Split { input, .. } | Op::Sculpt { input, .. } | Op::ByColor { input, .. } => vec![*input],
+            Op::Split { input, .. } | Op::Sculpt { input, .. } | Op::ByColor { input, .. } | Op::Pieces { input } => vec![*input],
             op => op.passes().into_iter().collect(),
         }
     }
@@ -660,9 +670,14 @@ impl Design {
                 s.outs.iter_mut().zip(slots).filter(|(_, wanted)| !wanted).for_each(|(o, _)| *o = Out { place, removed: true, ..Default::default() });
                 continue;
             }
-            if let Op::Case { .. } = s.op {
+            if let Op::Case { .. } | Op::Head { .. } | Op::Map { .. } = s.op {
                 let place = s.outs.first().map_or(Placement::default(), |o| o.place);
-                s.outs.resize_with(crate::case::SLOTS, || Out { place, ..Default::default() });
+                let slots = match s.op {
+                    Op::Case { .. } => crate::case::SLOTS,
+                    Op::Map { .. } => crate::maps::SLOTS,
+                    _ => crate::heads::SLOTS,
+                };
+                s.outs.resize_with(slots, || Out { place, ..Default::default() });
                 continue;
             }
             if let Op::Object { object } = &s.op {

@@ -404,3 +404,54 @@ fn a_sculpted_and_painted_part_goes_to_the_printer() {
     colors.sort();
     assert_eq!(colors, [0, 1, 3]);
 }
+
+#[test]
+fn copies_in_one_stl_come_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path());
+    // Three boxes, saved as one shape.
+    for x in [-30.0, 0.0, 30.0] {
+        app.add(Kind::Box, Some(at(x, 0.0, 0.0)), 0);
+    }
+    let ids: Vec<BodyId> = app.last.bodies.iter().map(|b| BodyId(b.id.0, b.id.1)).collect();
+    app.select(&ids);
+    app.act(Command::Combine { kind: ekcad_core::geom::Combine::Group });
+    let path = dir.path().join("three.stl");
+    let placed: Vec<_> = app.last.bodies.iter().map(|b| BodyId(b.id.0, b.id.1)).collect();
+    assert_eq!(placed.len(), 1);
+    app.send(Command::Export { path: path.clone(), open: false, selected: false });
+    app.until("exported", |s| s.notice.as_deref().is_some_and(|n| n.starts_with("Saved three.stl")));
+    let group = placed[0];
+    app.select(&[group]);
+    app.act(Command::Delete);
+    app.send(serde_json::from_value(serde_json::json!({"type": "bring", "path": path})).unwrap());
+    app.until("imported", |s| s.bodies.len() == 1 && s.busy.is_none());
+    let s = app.last.clone();
+    assert_eq!(s.bodies.len(), 1, "{:?} {:?}", s.warning, s.notice);
+    app.select(&[BodyId(s.bodies[0].id.0, s.bodies[0].id.1)]);
+    let s = app.act(Command::Separate);
+    assert_eq!((s.bodies.len(), s.selection.len()), (3, 3), "{:?}", s.warning);
+    assert!(s.notice.as_ref().unwrap().contains("3 objects"));
+    assert!(s.steps.iter().all(|s| s.problem.is_none()), "{:?}", s.steps);
+    app.shot("separate");
+    // Each is an object of its own now, and is one piece.
+    let one = BodyId(s.bodies[1].id.0, s.bodies[1].id.1);
+    let s = app.select(&[one]);
+    near(size(&s), [20.0; 3], 0.1);
+    assert!(app.act(Command::Separate).warning.unwrap().contains("one piece"));
+    app.act(Command::Delete);
+    assert_eq!(app.last.bodies.len(), 2);
+    app.act(Command::Undo);
+    // It is still so after saving and opening.
+    let file = dir.path().join("a.ekcad");
+    app.send(serde_json::from_value(serde_json::json!({"type": "save", "path": file})).unwrap());
+    app.until("saved", |s| s.busy.is_none() && s.path.is_some());
+    app.act(Command::Delete);
+    app.send(serde_json::from_value(serde_json::json!({"type": "open", "path": file})).unwrap());
+    app.until("opened", |s| s.busy.is_none() && s.bodies.len() == 3);
+    app.settle();
+    assert_eq!(app.last.bodies.len(), 3);
+    assert!(app.last.steps.iter().all(|s| s.problem.is_none()));
+    app.act(Command::RemoveStep { step: one.0 });
+    assert_eq!(app.last.bodies.len(), 1);
+}

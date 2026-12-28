@@ -33,7 +33,8 @@ pub enum Job {
     /// With the number of the call if an AI app asked for it.
     Bring { path: PathBuf, call: Option<u32> },
     /// A new mesh with even triangles, or the same with fewer of them.
-    Remesh { mesh: SculptMesh, triangles: usize, reduce: bool },
+    /// With what it was made from, if that has to stay as it is in places.
+    Remesh { mesh: SculptMesh, triangles: usize, reduce: bool, base: Option<Arc<ekcad_core::geom::Part>> },
     /// Reads a drawing, or traces a picture.
     Import { path: PathBuf, picture: Option<Picture>, why: Importing },
     /// Forget everything about the previous design.
@@ -220,7 +221,12 @@ fn run(jobs: Receiver<Job>, reply: impl Fn(Done) + Clone + Send + 'static, contr
                 });
                 reply(Done::Brought { path, call, result });
             }
-            Job::Remesh { mesh, triangles, reduce: fewer } => reply(Done::Remeshed(guard(|| {
+            Job::Remesh { mesh, triangles, reduce: fewer, base } => reply(Done::Remeshed(guard(|| {
+                if let Some(base) = &base
+                    && let Some(keep) = &base.keep
+                {
+                    return Ok(Arc::new(ekcad_core::guard::renew(&base.trimesh()?, keep, triangles, Some(&mesh)).0));
+                }
                 let source = mesh.to_trimesh();
                 if fewer {
                     let small = reduce(source, triangles, &stopped);
@@ -392,12 +398,15 @@ pub fn body_name(design: &Design, id: BodyId) -> String {
         Op::Track { track } => track.slots.get(id.1 as usize).copied().flatten().map_or("Track".into(), |s| track.slot_name(s)),
         Op::Object { object } => object.piece_name(id.1 as usize, &design.parameters).into(),
         Op::Keys { keys } => keys.body_name(id.1),
+        Op::Head { .. } => ekcad_core::heads::piece_name(id.1 as usize),
         Op::Case { .. } => ekcad_core::case::piece_name(id.1 as usize),
+        Op::Blocks { blocks } => blocks.name.clone(),
+        Op::Map { map } => format!("{}, {}", map.name, ekcad_core::maps::LAYERS.get(id.1 as usize).copied().unwrap_or("").to_lowercase()),
         Op::Pair { pair } => pair.name(id.1 as usize).into(),
         Op::Sculpt { input, .. } => format!("{} sculpt", body_name(design, *input)),
         Op::Import { name, .. } => if step.outs.len() > 1 { format!("{name} {}", id.1 + 1) } else { name.clone() },
         Op::Scad { script } => script.name.clone(),
-        Op::ByColor { input, .. } => format!("{} {}", body_name(design, *input), id.1 + 1),
+        Op::ByColor { input, .. } | Op::Pieces { input } => format!("{} {}", body_name(design, *input), id.1 + 1),
         Op::Kept { .. } => "Earlier sculpt".into(),
         Op::Feature { form, .. } => {
             use ekcad_core::feature::Form;

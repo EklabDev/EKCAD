@@ -1,5 +1,5 @@
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type Catalog, type Crop, light as edit, type LightState, newGesture, pictures, type Pictures, type Point, send, type State } from "./engine";
+import { type Catalog, type Crop, type Inks, light as edit, type LightState, newGesture, pictures, type Pictures, type Point, send, type State } from "./engine";
 import { Check, NumberField } from "./fields";
 import { askPicture } from "./files";
 import { ObjectPanel } from "./Object";
@@ -13,6 +13,7 @@ async function choosePicture() {
   if (path) edit({ do: "style", action: { do: "picture", key: "picture", path } });
 }
 
+const INKS: [Inks, string][] = [["all", "All"], ["cyan", "Cyan"], ["magenta", "Magenta"], ["yellow", "Yellow"], ["black", "Black"]];
 const tone = (c: number[]) => `rgb(${c.join(" ")})`;
 /** These can be very thin, so more exact than other lengths. */
 const half = (mm: number) => (unit.get() === "in" ? `${(mm / 25.4).toFixed(4)} in` : `${show(mm)} mm`);
@@ -38,7 +39,31 @@ export function LightTools({ state, l }: { state: State; l: LightState }) {
           <h2>Picture</h2>
           <button className={l.step === null ? "wide primary" : "wide"} title="A PNG or JPG" onClick={() => void choosePicture()}>{l.step === null ? "Choose a picture" : "Use another picture"}</button>
           <p className="hint">{l.step === null ? "A PNG or JPG. Faces and scenes with light and dark parts work best." : `${sizes(l.size)} with the frame`}</p>
-          {l.step !== null && <Check label="Light behind it in 3D" on={l.glow} onChange={(on) => edit({ do: "glow", on })} />}
+          {l.step !== null && l.inks === null && <Check label="Light behind it in 3D" on={l.glow} onChange={(on) => edit({ do: "glow", on })} />}
+        </section>
+      )}
+      {!l.card && l.step !== null && l.inks !== null && (
+        <section>
+          <h2>Show in 3D</h2>
+          <div className="toolgrid three">
+            <button aria-pressed={!l.glow && l.inks !== "print"} title="The layers of color inside, without the white" onClick={() => edit({ do: "inks", show: "all" })}>Colors</button>
+            <button aria-pressed={!l.glow && l.inks === "print"} title="All that is printed. The white covers the colors" onClick={() => edit({ do: "inks", show: "print" })}>Outside</button>
+            <button aria-pressed={l.glow} title="With light behind it" onClick={() => edit({ do: "glow", on: true })}>Lit</button>
+          </div>
+          {!l.glow && l.inks !== "print" && (
+            <div className="inks" role="group" aria-label="Which color">
+              {INKS.filter(([key]) => key === "all" || l.spools.some((s) => s[0] === key)).map(([key, name]) => {
+                const spool = l.spools.find((s) => s[0] === key)?.[1];
+                return (
+                  <button key={key} aria-pressed={l.inks === key} onClick={() => edit({ do: "inks", show: key })}>
+                    {spool !== undefined && <i style={{ background: tone(state.filaments[spool].color) }} />}
+                    {name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <p className="hint">{l.glow ? "How the print looks in front of a light." : l.inks === "print" ? "From outside a print is white. Its colors are inside and show with light behind it." : l.inks === "all" ? "The layers of color, drawn apart. They are printed on each other, inside the white. Export 3MF keeps each as its own part with its filament." : "This layer is printed inside the white. Export 3MF keeps each one as its own part with its filament."}</p>
         </section>
       )}
       <section>

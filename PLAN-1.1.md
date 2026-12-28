@@ -1,6 +1,6 @@
 # EKCAD 1.1 and 1.2 plan
 
-Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, which is all of version 1.1. Heads, version 1.2, are not. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
+Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, which is all of version 1.1. Stages 14 to 16 are version 1.2, released as 1.2.0 on 2026-12-27. It adds to [REQUIREMENTS.md](REQUIREMENTS.md) and keeps its rules: one design file, everything is a timeline step, new modes are plugins that can be switched off.
 
 ## 1. What is in it
 
@@ -14,6 +14,8 @@ Reviewed on 2026-12-25, with your decisions in it. Stages 8 to 13 are built, whi
 | 13. AI (MCP) | Let AI apps see and change the open design | An AI app makes a keycap set and a case from a written request, and each change can be undone |
 | **1.1.0 was released here on 2026-12-26** | | |
 | 14. Heads (version 1.2) | Kigurumi and furry heads | An anime full-face head in your size prints in parts, closes with its hinge, and can be worn |
+| 15. Maps (version 1.2) | A model of a real place from OpenStreetMap | A place is found by name, an area is drawn, and the chosen layers become a model in colors |
+| 16. Blocks (version 1.2) | Building with blocks | A model of whole, part, slanted and round blocks is built with the pointer alone and exports as one body |
 
 **Stage 8 was finished on 2026-12-25.** The test object is a storage box, under "Made to size" in Build. The pinned plugins are Keyboard and Mechanism.
 
@@ -121,6 +123,7 @@ Checked with your boards (read only): the 30-key steno board and KisledG6 both c
 | LI-4 | White only: brightness becomes thickness, corrected for the filament | Must |
 | LI-5 | Color: thin cyan, magenta and yellow layers under a white relief. Dark comes from the white thickness, with black as an option | Must |
 | LI-6 | Every color is a separate body with its filament, so Bambu Studio needs no color matching | Must |
+| LI-10 | The layers of color can be seen in the 3D view: all drawn apart, or one alone, without the white around them | Must |
 | LI-7 | Calibration card to measure your filaments, and one saved value per filament | Must |
 
 Color works best **flat**. Lying on the bed, each color is a few layers and needs few filament changes. A curved one is printed standing, so the printer changes filament on nearly every layer. That is possible, but slow and wasteful. EKCAD says so once when you choose it.
@@ -197,26 +200,64 @@ It fits well: the app already runs on a list of commands, and the official Rust 
 
 | ID | Requirement | Priority |
 |---|---|---|
-| HD-1 | Two families: anime character and furry | Must |
-| HD-2 | Your measurements first: head circumference, width, depth, chin to crown, eye distance, glasses. The inside is made to fit them, with padding | Must |
-| HD-3 | Face settings: face width, cheeks, chin, forehead, nose, eye shape, size, tilt, height and spacing, mouth shape and position, ears | Must |
+| HD-1 | Three styles: anime, doll (like a ball-jointed doll, with a fuller nose, lids and lips) and furry | Must |
+| HD-2 | Your measurements first: head circumference, width, depth, chin to crown, eye distance, glasses. The inside is made to fit them, with padding. The padding is not the same everywhere: the measurements set the least, and forehead and mouth get as much more as the shape has (decided 2026-12-26) | Must |
+| HD-3 | Face settings: face width, cheeks, chin, forehead, how far mouth and chin stand out seen from the side, nose, eye shape, size, tilt, height and spacing, mouth shape and position, ears | Must |
 | HD-4 | A shelf of ready parts to pick by picture: face shapes, eyes, mouths, ears | Must |
-| HD-5 | Coverage: full first, then 3/4 and half face | Must |
+| HD-5 | Coverage: full first, then 3/4 and half face. A half face is worn with an elastic band through slots at the sides | Must |
 | HD-6 | Opening: a hinge between front and back first, then a lift-off back. Closed by magnets, latches or screws on the seam | Must |
 | HD-7 | Reference picture, front and side, lying over the model. Drag marks for eyes, mouth and chin, and the settings follow | Must |
-| HD-8 | Eye openings with a rim for mesh, separate iris parts, and a view from inside showing what you can see | Must |
+| HD-8 | The eyes of the head are open. The eye pieces are models of their own, put in from inside after printing and held by small magnets. They are flat, so they print with the colors on the bed. Small holes to look through lie only in the dark part of the eye. How well one sees through them does not limit the shape (decided 2026-12-26) | Must |
+| HD-16 | The ears belong to the front half, and the seam passes behind them | Must |
+| HD-19 | **Tune each part.** Pick a part (face, brows, eyes, iris, lashes, nose, mouth, ears) in the panel or by clicking it on the head. The view goes to it, with its ready shapes, and a slider with a value to type for each setting | Must |
+| HD-20 | The face around the eyes turns to the front instead of following the round of the head, so the eye pieces lie close behind the lids | Must |
+| HD-18 | Shape and proportions come first. The only limit on them is that the head of the wearer fits | Must |
+| HD-17 | The side view counts as much as the front: a hollow at the eyes, a nose that stands clear of the face, and a jaw line that rises from chin to ear. It is traced from pictures of real masks and kept to within 1 mm | Must |
 | HD-9 | Openings for air, and a warning if they are too small or if the head cannot be taken off quickly | Must |
 | HD-10 | Even wall, cut into parts for your bed, with pegs and numbers | Must |
-| HD-11 | Furry: muzzle length, width and angle, nose, teeth, ears, cheek shape, thicker muzzle wall | Must |
+| HD-11 | Furry: an upper muzzle and a shorter jaw with an open mouth between them. Muzzle length, width and angle, nose, teeth, ears, cheek shape, thicker muzzle wall. The base is a cat: whisker pads with holes for whiskers, a split lip, slit pupils, and ears as pieces of their own on pins | Must |
 | HD-13 | **Sculpt only the outside.** The inside, the seam, the hinge, the closing and the eye rims are fixed, and no brush can move them. A brush also stops where the wall would become too thin. Sculpting stays when a setting changes | Must |
 | HD-14 | Suggest settings from the picture, through a connected AI app. You see the suggestion over the picture before it is used | Must |
 | HD-15 | Wig line and attachment points for hair | Must |
+
+**State on 2026-12-26, in 1.2.0-rc-2.** All of the table is built. New since 1.2.0-rc-1: 3/4 and half face (HD-5), a lift-off back, latches and screws (HD-6), reference pictures with marks (HD-7), openings for air with a warning (HD-9), cutting for the bed with pegs and numbers (HD-10), sculpting only the outside (HD-13), suggestions from an AI app (HD-14), and the wig line (HD-15). The ears of anime and doll heads now follow the line of the face. When a sculpted half is cut into pieces later, the sculpting goes on over all of them. No head has been printed or worn yet.
+
+**New in 1.2.0-rc-3 (2026-12-27).** HD-19 and HD-20, a color of their own for lashes, and the layers of a color lithophane in the 3D view. Heads from earlier versions get the new area around the eyes when they are opened. How far it turns is a setting (Eyes turned to the front), and at 0 the face follows the round of the head as before. The deepest corner of an eye now lies about 7 to 9 mm behind the skin, where it was up to 15 mm.
+
+**New in 1.2.0-rc-4 (2026-12-27).** A body that holds several separate objects, such as an STL with copies, can be split into single ones, from the right-click menu, the panel or by an AI app. Files have version 13.
+
+**Released as 1.2.0 (2026-12-27).** The same as 1.2.0-rc-4.
 
 **About choosing settings from a picture.** I do not expect a reliable automatic result, because one drawing does not show depth and face finders are made for real faces. HD-7 is the dependable way: you place about ten marks and the face follows. HD-14 uses the AI connection from stage 13: the AI looks at the picture, proposes settings, and compares its result with the picture. So it needs an AI app that can see pictures, and its quality depends on that app. HD-7 works without one.
 
 **The fixed inside.** A head is two surfaces: the inside, made from your measurements, and the outside, which you shape. Sculpt works on the outside only. The wall between them is checked after every stroke, so padding, hinge and fit stay as they were set.
 
-**Base models.** Many head bases sold online forbid changes, so none are used. The bases are made for EKCAD. My first ones will be plain. How good they look depends on your corrections, or on a base you own.
+**Base models.** Many head bases online forbid changes or business use, so none are used. The ones you sent are only looked at. The bases are made for EKCAD. My first ones will be plain. How good they look depends on your corrections, or on a base you own.
+
+### Maps (stage 15)
+
+| ID | Requirement | Priority |
+|---|---|---|
+| MA-1 | Find a place by name or address, and draw a rectangle on the map or put a square of 1 km there | Must |
+| MA-2 | Layers that can be switched on and off: ground with hills, buildings with their heights and roofs, roads, paths, railways, water, green areas. Each is a body with its own color | Must |
+| MA-3 | Whole area, round or hexagon, with size, height of the hills and thickness of the base as settings | Must |
+| MA-4 | A file exported from openstreetmap.org works too, also without the internet | Must |
+| MA-5 | Nothing is asked for before you have seen which servers it goes to and agreed. The servers can be changed. Answers are kept, so that the same area is not asked for twice | Must |
+| MA-6 | "© OpenStreetMap contributors" is on the map, in the panel and on the underside of the model | Must |
+
+An area can have sides of up to a few kilometres with buildings, and larger ones without them. Many buildings have no height on the map. Theirs is guessed, and the panel says for how many. The public servers are run by volunteers, limit how much one may ask, and are busy at times.
+
+### Blocks (stage 16)
+
+| ID | Requirement | Priority |
+|---|---|---|
+| BL-1 | 32 shapes: whole, 3/4, 1/2 and 1/4 blocks, beams and plates, slopes and corners, long slopes, and round edges, corners and hollows | Must |
+| BL-2 | A block goes on the side that is clicked, and is turned to stand on it. It can also be turned and tipped over | Must |
+| BL-3 | Lines by dragging, areas with Shift, and up to three mirrors | Must |
+| BL-4 | Remove, paint, swap the shape, and pick up a block that is there | Must |
+| BL-5 | It is one body for printing, and the panel says when pieces do not hold together | Must |
+
+Nothing but building blocks: no wheels, weapons or other parts with a function. A model can have up to 10,000 blocks.
 
 ## 9. Risks
 
@@ -240,13 +281,13 @@ Editing boards or switch wiring, making keycap molds, hair and wigs as models, a
 
 | # | Topic | Decision |
 |---|---|---|
-| P1 | Releases | 1.1 after stage 13. Heads are version 1.2 |
+| P1 | Releases | 1.1 after stage 13. Heads, maps and blocks are version 1.2 |
 | P2 | First profiles | Cherry MX and SA |
 | P3 | First case mounting | Standoffs and screws |
 | P4 | Pinned at first | Keyboard and Mechanism |
 | P5 | Color lithophane | Bambu PLA Basic cyan, magenta, yellow and white |
 | P6 | First AI app | Claude |
-| P7 | First head | Anime, full face, with hinge |
+| P7 | First head | Anime, full face, with hinge. Doll and furry were added on 2026-12-26 |
 | P8 | License | Free for personal use. Business use needs written approval from Edward Wong or EKLAB. See [LICENSE.md](LICENSE.md) |
 | P9 | Removed | Print position for caps, lamp cylinder and filament change count for lithophanes, SCAD colors, AI setup button, AI without a window, moving jaw |
 

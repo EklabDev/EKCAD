@@ -463,6 +463,7 @@ export function Properties(p: Props & { color: number; setColor: (c: number) => 
           {single && <button aria-pressed={splitting} onClick={() => setSplitting(!splitting)}>Split</button>}
           {single && <button onClick={p.onSculpt}>Sculpt</button>}
           {single && <button title="A body of its own for every color, for printing in parts" onClick={() => send({ type: "byColor", depth: 1.5 })}>Split colors</button>}
+          {single && <button title="A body of its own for every piece that is not joined to the others, such as copies in one STL" onClick={() => send({ type: "separate" })}>Split objects</button>}
           <button onClick={p.onSavePart}>Save as part</button>
           <button onClick={() => send({ type: "delete" })}>Delete</button>
         </div>

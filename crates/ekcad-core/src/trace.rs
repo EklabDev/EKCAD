@@ -27,6 +27,16 @@ pub fn dots(bytes: &[u8], most: u32) -> Result<(usize, usize, Vec<[u8; 4]>), Str
     Ok((dots.width() as usize, dots.height() as usize, dots.pixels().map(|p| p.0).collect()))
 }
 
+/// The same picture as a PNG with at most this many dots along its longer side.
+pub fn small_png(bytes: &[u8], most: u32) -> Result<Vec<u8>, String> {
+    let (w, h, dots) = dots(bytes, most)?;
+    let bad = |e: &dyn std::fmt::Display| format!("The picture could not be written: {e}");
+    let image = image::RgbaImage::from_raw(w as u32, h as u32, dots.concat()).ok_or("The picture could not be written.")?;
+    let mut out = std::io::Cursor::new(vec![]);
+    image.write_to(&mut out, image::ImageFormat::Png).map_err(|e| bad(&e))?;
+    Ok(out.into_inner())
+}
+
 /// Reads a PNG or JPG and finds its areas. `backdrop` drops the colour around the edge.
 pub fn picture(path: &Path, colors: usize, backdrop: bool) -> Result<Import, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();

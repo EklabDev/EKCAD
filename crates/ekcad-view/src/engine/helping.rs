@@ -382,7 +382,7 @@ impl Engine {
         true
     }
 
-    fn in_the_way(&self) -> Option<String> {
+    pub(super) fn in_the_way(&self) -> Option<String> {
         let what = match () {
             _ if self.sketching.is_some() => "drawing a sketch",
             _ if self.open.is_some() => "in the middle of a step",
@@ -390,6 +390,11 @@ impl Engine {
             _ => return None,
         };
         Some(format!("The person is {what} in EKCAD"))
+    }
+
+    /// The app of the running call.
+    pub(super) fn help_name(&self) -> String {
+        self.help.running.as_ref().map(|r| clean(&r.client)).filter(|n| !n.is_empty()).unwrap_or("The AI app".into())
     }
 
     /// The number of the running call.

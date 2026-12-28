@@ -56,6 +56,26 @@ impl TriMesh {
 
     /// Joins vertices at the same position. Also returns each triangle's colour,
     /// because joined vertices can no longer hold two colours.
+    /// What is at the side where x is positive, and what is at the other. Nothing may go across.
+    pub fn sides(&self) -> [TriMesh; 2] {
+        [true, false].map(|right| {
+            let mut new = self.clone();
+            new.tris.retain(|t| (t.iter().map(|i| self.positions[*i as usize].x).sum::<f32>() > 0.0) == right);
+            let mut at = vec![u32::MAX; self.positions.len()];
+            let mut used = vec![];
+            for i in new.tris.iter_mut().flatten() {
+                if at[*i as usize] == u32::MAX {
+                    at[*i as usize] = used.len() as u32;
+                    used.push(*i as usize);
+                }
+                *i = at[*i as usize];
+            }
+            let mut left = TriMesh::new(used.iter().map(|i| self.positions[*i]).collect(), new.tris, [0; 4]);
+            left.colors = used.iter().map(|i| self.colors[*i]).collect();
+            left
+        })
+    }
+
     pub fn weld(&self) -> (Vec<Vec3>, Vec<[u32; 3]>, Vec<Rgba>) {
         let mut ids = std::collections::HashMap::with_capacity(self.positions.len());
         let mut positions = Vec::new();
@@ -182,6 +202,8 @@ pub struct SculptMesh {
     pub rest: Vec<Vec3>,
     /// 0 where the brush works fully, 255 where the surface is protected.
     pub mask: Vec<u8>,
+    /// What no brush can move, whatever the mask says.
+    pub guard: Option<std::sync::Arc<crate::guard::Guard>>,
     pub tris: Vec<[u32; 3]>,
     pub patches: Vec<Patch>,
     patch_of: Vec<u32>,
@@ -203,6 +225,7 @@ impl Clone for SculptMesh {
             colors: self.colors.clone(),
             rest: self.rest.clone(),
             mask: self.mask.clone(),
+            guard: self.guard.clone(),
             tris: self.tris.clone(),
             patches: self.patches.clone(),
             patch_of: self.patch_of.clone(),
@@ -282,6 +305,7 @@ impl SculptMesh {
             colors,
             rest,
             mask,
+            guard: None,
             tris,
             patches,
             patch_of,
@@ -304,13 +328,30 @@ impl SculptMesh {
         }
     }
 
+    /// Differs when the shape, paint or protection does. The order of the points
+    /// does not count, because it changes when a file is opened.
+    pub fn fingerprint(&self) -> u64 {
+        // The mixing step of splitmix64.
+        let mix = |v: u64| {
+            let v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let points = (0..self.positions.len()).into_par_iter().map(|i| {
+            let [x, y, z] = self.positions[i].to_array().map(|v| v.to_bits() as u64);
+            let look = u32::from_le_bytes(self.colors[i]) as u64 | (self.mask[i] as u64) << 32;
+            mix(mix(mix(x | y << 32) ^ z) ^ look)
+        });
+        points.reduce(|| 0, u64::wrapping_add).wrapping_add(self.tris.len() as u64)
+    }
+
     pub fn has_mask(&self) -> bool {
         self.mask.iter().any(|m| *m > 0)
     }
 
     /// How freely a vertex moves, from 0 to 1.
     pub fn free(&self, v: usize) -> f32 {
-        1.0 - self.mask[v] as f32 / 255.0
+        (1.0 - self.mask[v] as f32 / 255.0) * self.guard.as_ref().map_or(1.0, |g| g.free[v])
     }
 
     pub fn bounds(&self) -> Aabb {
@@ -426,7 +467,13 @@ impl SculptMesh {
     ) {
         let edits: Vec<_> = patches
             .par_iter()
-            .map(|&p| (p, edit(self, self.patches[p].verts.clone())))
+            .map(|&p| {
+                let mut list = edit(self, self.patches[p].verts.clone());
+                if let Some(g) = &self.guard {
+                    list.iter_mut().for_each(|(v, p)| *p = g.hold(*v as usize, self.rest[*v as usize], *p));
+                }
+                (p, list)
+            })
             .filter(|(_, e)| !e.is_empty())
             .collect();
         let touched: Vec<usize> = edits.iter().map(|e| e.0).collect();
@@ -573,8 +620,9 @@ impl SculptMesh {
         verts
             .map(|v| {
                 let [r, g, b, _] = self.colors[v];
+                let fixed = self.guard.as_ref().map_or(0, |g| ((1.0 - g.free[v]) * 255.0) as u8);
                 // A sculpt is never see-through, so the last value is free for the mask.
-                GpuVertex { position: self.positions[v], normal: self.normals[v], color: [r, g, b, 255 - self.mask[v]] }
+                GpuVertex { position: self.positions[v], normal: self.normals[v], color: [r, g, b, 255 - fixed.max(self.mask[v])] }
             })
             .collect()
     }

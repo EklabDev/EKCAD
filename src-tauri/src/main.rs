@@ -55,6 +55,28 @@ fn code(engine: tauri::State<Engine>, file: String) -> Option<(String, String)> 
     code.read(&file)
 }
 
+/// A piece of the map, as a picture for the page.
+#[tauri::command(async)]
+fn map_tile(engine: tauri::State<Engine>, z: u32, x: u32, y: u32) -> Option<String> {
+    let atlas = engine.latest.lock().unwrap().atlas.clone();
+    atlas.tile(z, x, y)
+}
+
+/// Opens one of the pages about the maps in the browser. The page cannot ask for others.
+#[tauri::command]
+fn show_page(page: &str) -> Result<(), String> {
+    let url = match page {
+        "copyright" => "https://www.openstreetmap.org/copyright",
+        "fix" => "https://www.openstreetmap.org/fixthemap",
+        "tiles" => "https://operations.osmfoundation.org/policies/tiles/",
+        "search" => "https://operations.osmfoundation.org/policies/nominatim/",
+        "map" => "https://overpass.private.coffee/",
+        "heights" => "https://mapterhorn.com/attribution",
+        _ => return Err("There is no such page.".into()),
+    };
+    std::process::Command::new("open").arg(url).status().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Where the open mechanism is at this moment.
 #[tauri::command]
 fn pose(engine: tauri::State<Engine>) -> Now {
@@ -171,7 +193,7 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![send, state, outlines, pictures, code, pose, look, tracks, ratios, catalog, licenses, ai_setup, show_parts])
+        .invoke_handler(tauri::generate_handler![send, state, outlines, pictures, map_tile, show_page, code, pose, look, tracks, ratios, catalog, licenses, ai_setup, show_parts])
         .setup(|app| {
             let window = app.get_webview_window("main").expect("the main window is in tauri.conf.json");
             let engine = app.state::<Engine>().inner().clone();

@@ -29,6 +29,9 @@ export const askLayout = () => open({ filters: [{ name: "Boards and layouts", ex
 /** Asks for a circuit board: a KiCad file, or what a factory gets. */
 export const askBoard = () => open({ filters: [{ name: "Circuit boards", extensions: ["kicad_pcb", "zip", "gbr", "gm1", "gko", "gml", "gm", "ger", "drl", "xln", "txt"] }] });
 
+/** Asks for a file with a map. */
+export const askMap = () => open({ filters: [{ name: "OpenStreetMap", extensions: ["osm", "xml"] }] });
+
 export async function importShapes() {
   const path = await open({ filters: [{ name: "3D shapes", extensions: ["stl", "obj", "3mf", "step", "stp"] }] });
   if (path) send({ type: "bring", path });

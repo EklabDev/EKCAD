@@ -138,6 +138,8 @@ impl Engine {
             } else if !colors.is_empty() {
                 let names = match &d.step(step).unwrap().op {
                     Op::Object { object } => object.pieces(&d.parameters).unwrap_or_default(),
+                    Op::Head { .. } => (0..ekcad_core::heads::SLOTS).map(ekcad_core::heads::piece_kind).collect(),
+                    Op::Map { .. } => ekcad_core::maps::LAYERS.to_vec(),
                     Op::Case { .. } => (0..ekcad_core::case::SLOTS).map(ekcad_core::case::piece_kind).collect(),
                     _ => return,
                 };

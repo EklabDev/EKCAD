@@ -18,7 +18,8 @@ use ekcad_core::geom::{EdgeRef, apart};
 use ekcad_core::keycap::Row as KeyRow;
 use ekcad_core::keyset::{Key, KeySet, MOST_KEYS};
 use ekcad_core::layouts;
-use ekcad_core::object::{Kind as Sort, MAKERS, Maker, Setting, Value as Given};
+use ekcad_core::design::FileBytes;
+use ekcad_core::object::{Kind as Sort, Object, MAKERS, Maker, Setting, Value as Given};
 use ekcad_core::outline::Outline;
 use ekcad_core::planar;
 use ekcad_core::sketch::{Form as Curve, Id, Link as Rule, ORIGIN, Sketch, X_AXIS, Y_AXIS, is_built_in};
@@ -59,7 +60,7 @@ fn formula_or(a: &Option<Amount>, other: &str) -> String {
 }
 
 /// Letters and digits only, to compare names that people write differently.
-fn plain(s: &str) -> String {
+pub(super) fn plain(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
@@ -86,7 +87,7 @@ fn names_of(ids: &Ids) -> Vec<&str> {
 fn done(text: impl Into<String>) -> Next {
     Next::Done(Ok(Answer::say(text)))
 }
-fn rebuilt(then: impl FnOnce(&mut Engine) -> Made<Next> + 'static) -> Next {
+pub(super) fn rebuilt(then: impl FnOnce(&mut Engine) -> Made<Next> + 'static) -> Next {
     Next::Rebuilt(Box::new(move |e| then(e).into()))
 }
 
@@ -113,6 +114,8 @@ impl Engine {
             Wish::StartRequest(r) => Ok(done(format!("Started \"{}\". What you change from now on belongs to it.\n\n{}", r.what.trim(), self.overview()))),
             Wish::GetDesign(_) => Ok(done(self.overview())),
             Wish::GetDetails(w) => self.tell_details(w).map(done),
+            Wish::CompareHead(w) => self.compare_head(w).map(|a| Next::Done(Ok(a))),
+            Wish::SuggestHead(w) => self.suggest_head(w),
             Wish::TakePicture(w) => self.take_picture(w).map(|a| Next::Done(Ok(a))),
             Wish::ListObjects(w) => self.list_objects(w.kind.as_deref()).map(done),
             Wish::AddShapes(w) => self.make_shapes(w),
@@ -546,6 +549,17 @@ impl Engine {
                 match op {
                     Op::Keys { keys } => out += &keys_text(keys),
                     Op::Case { .. } => out += &self.case_text(step),
+                    Op::Map { map } => {
+                        let facts = self.shown.maps.get(&step).cloned().unwrap_or_default();
+                        let m = map.area.middle();
+                        let _ = writeln!(out, "Middle: {:.5}, {:.5}", m[0], m[1]);
+                        facts.rows.iter().for_each(|(name, value)| _ = writeln!(out, "{name}: {value}"));
+                        let _ = writeln!(out, "Only the person can choose another area, in the Maps mode.");
+                    }
+                    Op::Head { .. } => {
+                        let rows = self.shown.heads.get(&step).map(|f| f.rows.clone()).unwrap_or_default();
+                        rows.iter().for_each(|(name, value)| _ = writeln!(out, "{name}: {value}"));
+                    }
                     _ => {}
                 }
             }
@@ -553,7 +567,7 @@ impl Engine {
         out
     }
 
-    fn value_text(&self, v: &Given) -> String {
+    pub(super) fn value_text(&self, v: &Given) -> String {
         match v {
             Given::On(on) => on.to_string(),
             Given::Color(c) => self.color_name(*c),
@@ -606,7 +620,7 @@ impl Engine {
         };
         let Some(kind) = kind.map(plain) else {
             let mut out = String::from("Objects for add_object. Call this again with a key to see its settings.\n");
-            MAKERS.iter().filter(|m| !m.place.is_empty()).for_each(|m| _ = writeln!(out, "  {} \"{}\": {}", m.key, m.name, m.about));
+            MAKERS.iter().filter(|m| !m.place.is_empty() || m.key == ekcad_core::heads::MAKER).for_each(|m| _ = writeln!(out, "  {} \"{}\": {}", m.key, m.name, m.about));
             out += "\nWith tools of their own: keycaps (keycaps), keyboardCase (keyboard_case).\n\nShapes for add_shapes, with their sizes:\n";
             Kind::ALL.iter().for_each(|k| _ = writeln!(out, "  {}", shape_line(*k)));
             return Ok(out);
@@ -750,7 +764,7 @@ impl Engine {
 
     /// Turns the view so that new bodies can be seen, if they are outside it.
     fn show_new(&mut self, ids: &[BodyId]) {
-        let quiet = self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() && self.keying.is_none() && self.casing.is_none() && self.lighting.is_none() && self.scripting.is_none();
+        let quiet = self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() && self.keying.is_none() && self.casing.is_none() && self.heading.is_none() && self.mapping.is_none() && self.blocking.is_none() && self.lighting.is_none() && self.scripting.is_none();
         if !quiet || self.turning.is_some() {
             return;
         }
@@ -882,12 +896,19 @@ impl Engine {
     fn make_object(&mut self, w: t::AddObject) -> Made<Next> {
         let wanted = plain(&w.kind);
         let maker = MAKERS.iter().find(|m| plain(m.key) == wanted || plain(m.name) == wanted).ok_or("There is no such object. list_objects has them.")?;
-        if maker.place.is_empty() {
+        let is_head = maker.key == ekcad_core::heads::MAKER;
+        if maker.place.is_empty() && !is_head {
             return Err(format!("Use the tool {} for this.", if maker.key == "keycaps" { "keycaps" } else { "keyboard_case" }));
         }
         let color = self.paint;
-        let ids = self.with(&[], |e| e.add_object(maker.key, Placement::default(), color));
-        let step = ids.first().ok_or("This could not be added.")?.0;
+        let step = if is_head {
+            let mut made = 0;
+            self.with(&[], |e| made = e.new_head());
+            made
+        } else {
+            let ids = self.with(&[], |e| e.add_object(maker.key, Placement::default(), color));
+            ids.first().ok_or("This could not be added.")?.0
+        };
         self.set_all(step, w.preset.as_deref(), &w.settings)?;
         Ok(rebuilt(move |e| {
             let ids = e.all_of(step);
@@ -913,6 +934,20 @@ impl Engine {
             };
             new = self.changed_object(&new, ObjectEdit::Preset { name, own }).ok_or_else(|| self.refused())?.0;
         }
+        let (next, picture) = self.with_settings(&new, settings)?;
+        (new, file) = (next, picture.or(file));
+        if new == old && file.is_none() {
+            return Ok(());
+        }
+        let filaments = self.find_inks(Some(step), &old, &mut new);
+        self.put_object(step, new, file, filaments, 0);
+        Ok(())
+    }
+
+    /// The same settings with some of them changed, and the file of a new picture.
+    pub(super) fn with_settings(&mut self, old: &Object, settings: &Map<String, Value>) -> Made<(Object, Option<FileBytes>)> {
+        let maker = old.maker().ok_or("This version of EKCAD cannot change this object.")?;
+        let (mut new, mut file) = (old.clone(), None);
         for (key, value) in settings {
             let k = plain(key);
             let s = maker.settings.iter().find(|s| plain(&s.key) == k).or_else(|| maker.settings.iter().find(|s| plain(&s.name) == k));
@@ -924,12 +959,7 @@ impl Engine {
             let (next, picture) = self.changed_object(&new, edit).ok_or_else(|| self.refused())?;
             (new, file) = (next, picture.or(file));
         }
-        if new == old && file.is_none() {
-            return Ok(());
-        }
-        let filaments = self.find_inks(Some(step), &old, &mut new);
-        self.put_object(step, new, file, filaments, 0);
-        Ok(())
+        Ok((new, file))
     }
 
     fn refused(&mut self) -> String {
@@ -1338,7 +1368,18 @@ impl Engine {
         let id = self.one_body(&w.id)?;
         self.free(&[id])?;
         self.unused(&[id])?;
-        let k = axis(w.axis);
+        let Some(across) = w.axis else {
+            if w.at.is_some() || w.pegs {
+                return Err("To cut the body, also give the axis.".into());
+            }
+            let part = self.there(id)?.part.clone();
+            if ekcad_core::pieces::split(&part, 2)?.1 < 2 {
+                return Err(format!("{} is one piece. Give an axis to cut it.", self.label(id)));
+            }
+            let new = self.with(&[id], |e| e.edit(Command::Separate));
+            return Ok(rebuilt(move |e| Ok(done(format!("Split:\n{}", e.list_bodies(&new))))));
+        };
+        let k = axis(across);
         let b = self.box_of(&[id])?;
         let offset = self.number_or(&w.at, b[k][1])?;
         if !(offset > b[k][0] && offset < b[k][2]) {

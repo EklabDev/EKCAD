@@ -1,14 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { type Catalog, gestureFor, type ObjectEdit, type ObjectState, send, type Setting, type Value } from "./engine";
 import { Check, Swatches, TextField } from "./fields";
 import { askPicture } from "./files";
 import { Formula } from "./Sketch";
 
 /** All settings of an object, as its maker describes them. */
-export function ObjectPanel({ object, catalog, onEdit }: { object: ObjectState; catalog: Catalog; onEdit?: (action: ObjectEdit, gesture: number) => void }) {
+export function ObjectPanel({ object, catalog, without = [], onEdit }: { object: ObjectState; catalog: Catalog; without?: string[]; onEdit?: (action: ObjectEdit, gesture: number) => void }) {
   const { step, settings } = object;
   const edit = (action: ObjectEdit, gesture = 0) => onEdit ? onEdit(action, gesture) : send({ type: "object", step, action, gesture });
-  const groups = [...new Set(settings.map((s) => s.group))];
+  const groups = [...new Set(settings.map((s) => s.group))].filter((g) => !without.includes(g));
   return (
     <section className="object">
       <h2>{object.name}</h2>
@@ -28,6 +28,52 @@ export function ObjectPanel({ object, catalog, onEdit }: { object: ObjectState; 
         </div>
       ))}
     </section>
+  );
+}
+
+/** The settings of one group, with a slider for each number. */
+export function Dials({ object: { step, settings }, group, except, catalog, edit }: { object: ObjectState; group: string; except: string[]; catalog: Catalog; edit: (action: ObjectEdit, gesture: number) => void }) {
+  return (
+    <div className="object dials" role="group" aria-label={`Settings of ${group.toLowerCase()}`}>
+      {settings.filter((s) => s.group === group && !except.includes(s.key)).map((s) => {
+        const set = (value: Value, typing?: boolean) => edit({ do: "set", key: s.key, value }, typing ? gestureFor(`object ${step} ${s.key}`) : 0);
+        return s.kind.type === "number" ? <Dial key={s.key} setting={s} onChange={set} /> : <Field key={s.key} setting={s} catalog={catalog} onChange={set} onPicture={() => {}} />;
+      })}
+    </div>
+  );
+}
+
+/** A number to drag, or to type. */
+function Dial({ setting: s, onChange }: { setting: Setting; onChange: (v: Value, typing?: boolean) => void }) {
+  const [held, setHeld] = useState<string | null>(null);
+  // Not every way to move a slider ends with a pointer or a key.
+  useEffect(() => {
+    if (held !== null && held === String(s.value)) setHeld(null);
+  }, [held, s.value]);
+  if (s.kind.type !== "number") return null;
+  const { least, most, unit, whole } = s.kind;
+  // It follows the hand, not what comes back a moment later.
+  const now = Number(held ?? s.result ?? s.value);
+  const release = () => setHeld(null);
+  return (
+    <div className="dial">
+      <Formula label={s.name} unit={unit} value={held ?? String(s.value ?? "")} result={held === null ? s.result : null} problem={s.problem} onChange={(v) => onChange(v, true)} />
+      <input
+        type="range"
+        aria-label={s.name}
+        title="Drag to change it. Double-click to set it back."
+        min={least}
+        max={most}
+        step={whole || unit !== "mm" ? 1 : 0.1}
+        value={Number.isFinite(now) ? now : least}
+        onChange={(e) => (setHeld(e.target.value), onChange(e.target.value, true))}
+        onPointerUp={release}
+        onPointerCancel={release}
+        onBlur={release}
+        onKeyUp={release}
+        onDoubleClick={() => s.start !== null && (release(), onChange(s.start))}
+      />
+    </div>
   );
 }
 

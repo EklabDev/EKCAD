@@ -110,13 +110,14 @@ export function SculptTools({ state, catalog, brush, set, symmetry, setSymmetry 
 }
 
 export function SculptPanel({ state, detail, setDetail }: { state: State; detail: number; setDetail: (n: number) => void }) {
-  const { triangles, busy } = state;
+  const { triangles, busy, guarded } = state;
   return (
     <section>
+      {guarded && <p className="hint first">Only the outside can be sculpted. The darker places stay as they are so that everything still fits, and the wall never gets too thin.</p>}
       <h2>Even triangles</h2>
       <DetailChoice value={detail} onChange={setDetail} />
       <button className="wide" disabled={!!busy} onClick={() => send({ type: "remesh", triangles: detail })}>Remesh</button>
-      <p className="hint">Evens out the triangles and joins parts that overlap. Colors stay.</p>
+      <p className="hint">{guarded ? "Starts over with new triangles on the outside. Your sculpting stays." : "Evens out the triangles and joins parts that overlap. Colors stay."}</p>
       <h3>Fewer triangles</h3>
       <div className="triple below">
         {[0.5, 0.25, 0.1].map((k) => {

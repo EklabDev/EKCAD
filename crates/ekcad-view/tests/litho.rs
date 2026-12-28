@@ -94,7 +94,19 @@ fn color_brings_its_filaments() {
     let all: Vec<_> = open(&s).spools.iter().map(|(k, i, v)| (k.as_str(), s.filaments[*i as usize].name.as_str(), *v)).collect();
     assert_eq!(all, [("white", "White", 0.7), ("cyan", "Cyan", 0.053), ("magenta", "Magenta", 0.087), ("yellow", "Yellow", 0.087)]);
     assert!(s.steps[0].note.as_ref().unwrap().contains("0.1 mm layers"));
-    app.shot("litho-color");
+    // The layers of color show at once, and the white around them on demand.
+    assert_eq!(open(&s).inks, Some(Inks::All));
+    let views = [Inks::All, Inks::Cyan, Inks::Magenta, Inks::Print].map(|show| {
+        light(&mut app, LightEdit::Inks { show });
+        app.shot(&format!("litho-inks-{show:?}"))
+    });
+    assert!((0..4).all(|i| (0..i).all(|j| views[i] != views[j])));
+    // A color that is taken out is no longer the one that is shown.
+    set(&mut app, "withBlack", Value::On(true));
+    light(&mut app, LightEdit::Inks { show: Inks::Black });
+    assert_eq!(open(&app.last).inks, Some(Inks::Black));
+    let s = set(&mut app, "withBlack", Value::On(false));
+    assert_eq!(open(&s).inks, Some(Inks::All));
     light(&mut app, LightEdit::Glow { on: true });
     app.shot("litho-color-glow");
     set(&mut app, "shape", "round".into());
@@ -103,7 +115,7 @@ fn color_brings_its_filaments() {
     assert!(s.steps[0].problem.is_none() && s.steps[0].note.as_ref().unwrap().contains("nearly every layer"), "{:?}", s.steps);
     app.shot("litho-curved-glow");
     // One step takes back the choice and the filaments.
-    (0..4).for_each(|_| drop(app.act(Command::Undo)));
+    (0..6).for_each(|_| drop(app.act(Command::Undo)));
     assert!(app.last.filaments[3].name == "Blue" && app.last.bodies.len() == 1);
 }
 

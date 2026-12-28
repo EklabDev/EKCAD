@@ -249,6 +249,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         ...(made ? [{ label: `Edit ${made}`, run: () => send({ type: "editStep", step: ids[0][0] }) }] : []),
         ...(rows.length > 1 ? [{ label: "Group", keys: key("group"), run: () => send({ type: "combine", kind: "group" }) }] : []),
         ...(state.details?.combine ? [{ label: "Ungroup", keys: key("ungroup"), run: () => send({ type: "ungroup" }) }] : []),
+        ...(rows.length === 1 ? [{ label: "Split into separate objects", off: locked, run: () => send({ type: "separate" }) }] : []),
         { label: holes ? "Make solid" : "Make a hole", run: () => send({ type: "setFlag", ids, flag: "hole", on: !holes }) },
         { label: "Drop onto work plane", keys: key("drop"), off: locked, run: () => send({ type: "drop" }) },
         null,
@@ -342,6 +343,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     { id: "intersect", name: "Intersect", group: "Combine", words: "overlap", in: ["build"], off: state.selection.length < 2, run: () => send({ type: "combine", kind: "intersect" }) },
     { id: "drop", name: "Drop onto work plane", group: "Edit", in: ["build"], off: none, run: () => send({ type: "drop" }) },
     { id: "hide", name: "Hide", group: "Edit", in: ["build"], off: none, run: () => send({ type: "setFlag", ids: state.selection, flag: "hidden", on: true }) },
+    { id: "pieces", name: "Split into separate objects", group: "Combine", words: "apart pieces parts copies stl", in: ["build"], off: state.selection.length !== 1, run: () => send({ type: "separate" }) },
     { id: "byColor", name: "One body per color", group: "Color", words: "split", in: ["build"], off: state.selection.length !== 1, run: () => send({ type: "byColor", depth: 1.5 }) },
     { id: "part", name: "Save as part", group: "Edit", words: "library", in: ["build"], off: none, run: () => setAsk({ kind: "part" }) },
     { id: "plane", name: "Work on a face", group: "Work planes", in: ["build"], run: () => send({ type: "mode", mode: state.mode === "plane" ? "select" : "plane" }) },
@@ -407,7 +409,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     // From the Edit menu of the Mac. In a field it means the typed text.
     const stop = listen<"undo" | "redo">("edit", ({ payload }) => {
       const at = document.activeElement;
-      if (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement) document.execCommand(payload);
+      if ((at instanceof HTMLInputElement && at.type !== "range") || at instanceof HTMLTextAreaElement) document.execCommand(payload);
       else send({ type: payload });
     });
     return () => {
@@ -583,7 +585,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         )}
       </div>
 
-      <Columns list={columns} fixed={!!plugin?.beside} reserve={plugin ? (plugin.beside ? undefined : `${plugin.key} picked`) : sculpting || sketch ? undefined : "picked"} />
+      <Columns list={columns} fixed={!!plugin?.beside} reserve={plugin ? (plugin.beside || plugin.single ? undefined : `${plugin.key} picked`) : sculpting || sketch ? undefined : "picked"} />
 
       <Timeline state={state} busy={!!sketch || !!feature || !!plugin} onMenu={stepMenu} />
 
