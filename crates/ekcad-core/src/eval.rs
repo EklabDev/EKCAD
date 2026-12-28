@@ -361,7 +361,7 @@ impl Evaluator {
         let mut moved = sketch.clone();
         let find = |f: &Follow| out.bodies.iter().find(|b| b.id == f.body).and_then(|b| f.find(&b.part, &b.place, &plane));
         if !moved.catch_up(find) {
-            out.problems.insert(id, "An edge that this sketch follows is gone.".into());
+            out.problems.insert(id, "An edge that this sketch follows is gone or has another shape now.".into());
         }
         let sketch = &moved;
         let values = sketch.values(names);
@@ -372,13 +372,23 @@ impl Evaluator {
             v.sort();
             v.hash(&mut h);
         }
+        let sink = match on {
+            On::Face { body, face: FaceRef { mark: Some(m), normal, .. }, .. } => {
+                let body = out.bodies.iter().find(|b| b.id == *body);
+                body.and_then(|b| Some((b.part.patch(m, *normal)?.off * b.place.scale).min(1.0) + 0.002)).unwrap_or(0.0)
+            }
+            _ => 0.0,
+        };
+        if sink > 0.0 {
+            sink.to_bits().hash(&mut h);
+        }
         let key = h.finish();
         let old = self.drawings.get(&id);
         if let Some(d) = old.filter(|d| d.key == key && values.is_ok()) {
             if d.plane == plane {
                 return d.clone();
             }
-            let moved = Drawing { sketch: d.sketch.clone(), plane, outline: d.outline.clone(), freedom: d.freedom.clone(), key };
+            let moved = Drawing { sketch: d.sketch.clone(), plane, outline: d.outline.clone(), freedom: d.freedom.clone(), key, sink };
             let moved = Arc::new(moved);
             self.drawings.insert(id, moved.clone());
             return moved;
@@ -391,7 +401,7 @@ impl Evaluator {
         match result {
             Ok(freedom) => {
                 let outline = Arc::new(Outline::new(&solved));
-                let drawing = Arc::new(Drawing { sketch: solved, plane, outline, freedom, key });
+                let drawing = Arc::new(Drawing { sketch: solved, plane, outline, freedom, key, sink });
                 self.drawings.insert(id, drawing.clone());
                 drawing
             }
@@ -404,10 +414,11 @@ impl Evaluator {
                         outline: d.outline.clone(),
                         freedom: d.freedom.clone(),
                         key: d.key,
+                        sink,
                     }),
                     None => {
                         let outline = Arc::new(Outline::new(sketch));
-                        Arc::new(Drawing { sketch: sketch.clone(), plane, outline, freedom: Freedom::default(), key: !key })
+                        Arc::new(Drawing { sketch: sketch.clone(), plane, outline, freedom: Freedom::default(), key: !key, sink })
                     }
                 }
             }
@@ -418,7 +429,7 @@ impl Evaluator {
 /// Where a sketch on a face is. The body's own origin decides where on the
 /// face, so the sketch stays put when the face grows.
 pub fn plane_on(part: &Part, face: &FaceRef, right: DVec3, place: &Placement) -> Option<Placement> {
-    let (p, n) = part.flat_face(face.find(&part.faces)?)?;
+    let (p, n) = part.face_plane(face)?;
     let x = right - n * right.dot(n);
     let x = x.try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
     let rot = DQuat::from_mat3(&DMat3::from_cols(x, n.cross(x), n)).normalize();
@@ -429,7 +440,7 @@ pub fn plane_on(part: &Part, face: &FaceRef, right: DVec3, place: &Placement) ->
 /// The line through a straight edge, or the middle line of a round one, in the world.
 pub fn axis_of(side: &Side, bodies: &[Body]) -> Option<(DVec3, DVec3)> {
     let body = bodies.iter().find(|b| b.id == side.body)?;
-    let (p, d) = body.part.edges[side.edge.find(&body.part.edges)?].axis()?;
+    let (p, d) = body.part.rim(&side.edge)?.axis()?;
     Some((body.place.point(p), body.place.rot * d))
 }
 
@@ -901,7 +912,7 @@ fn make_new(step: &Step, inputs: &[Body], values: &[f64], sketches: &HashMap<Ste
             if reach == 0.0 && matches!(form, feature::Form::Extrude { through: true, .. }) {
                 return Err("There is no body to go through. Set a distance.".into());
             }
-            let tool = feature::build(form, values, sketches, reach)?;
+            let tool = feature::build(form, *join, values, sketches, reach)?;
             match inputs.first() {
                 Some(body) => {
                     let (part, note) = feature::join(*join, &body.placed(), tool, &plane)?;

@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
-const VERSION: u32 = 13;
+const VERSION: u32 = 14;
 
 #[derive(Serialize, Deserialize)]
 struct Header {

@@ -15,6 +15,8 @@ use ekcad_core::design::Copies;
 use ekcad_core::feature::{Finish, Form, Join, Profile};
 use ekcad_core::formula::evaluate;
 use ekcad_core::geom::{EdgeRef, apart};
+use ekcad_core::patch::{Mark, UNEVEN};
+use ekcad_core::project::Source;
 use ekcad_core::keycap::Row as KeyRow;
 use ekcad_core::keyset::{Key, KeySet, MOST_KEYS};
 use ekcad_core::layouts;
@@ -358,6 +360,9 @@ impl Engine {
         let Some(Op::Sketch { on: On::Face { body, face, .. }, .. }) = self.design.step(step).map(|s| &s.op) else { return DVec2::ZERO };
         // Where the body was when the sketch was put on it, not where it is now.
         let (Some(b), Some(d)) = (self.shown.body(*body), self.shown.sketches.get(&step)) else { return DVec2::ZERO };
+        if face.mark.is_some() {
+            return middle_of_rims(&b.part, face, &b.place, &d.plane);
+        }
         face.find(&b.part.faces).map_or(DVec2::ZERO, |n| middle_of_face(&b.part, &b.place, n, &d.plane))
     }
 
@@ -1401,14 +1406,8 @@ impl Engine {
             FaceName::Number(n) if (*n as usize) < i.part.faces.len() => Ok(*n),
             FaceName::Number(n) => Err(format!("{} has no face {n}. get_details lists its faces.", self.label(id))),
             FaceName::Side(s) => {
-                let way = match plain(s).as_str() {
-                    "top" => DVec3::Z,
-                    "bottom" => DVec3::NEG_Z,
-                    "front" => DVec3::NEG_Y,
-                    "back" => DVec3::Y,
-                    "left" => DVec3::NEG_X,
-                    "right" => DVec3::X,
-                    n => return n.parse().map(FaceName::Number).map_err(|_| format!("{s} is not a side.")).and_then(|n| self.face_of(id, &n)),
+                let Some(way) = side_way(s) else {
+                    return plain(s).parse().map(FaceName::Number).map_err(|_| format!("{s} is not a side.")).and_then(|n| self.face_of(id, &n));
                 };
                 let far = |f: &ekcad_core::geom::Face| i.place.point(f.center.as_dvec3()).dot(way);
                 let faces = i.part.faces.iter().enumerate().filter(|(_, f)| f.flat && (i.place.rot * f.normal.as_dvec3()).dot(way) > 0.999);
@@ -1418,23 +1417,70 @@ impl Engine {
         }
     }
 
+    /// The flat face of a mesh that is seen from one side.
+    fn face_on_mesh(&self, i: &Item, side: &FaceName, at: Option<[f64; 3]>, uneven: Option<f64>) -> Made<FaceRef> {
+        let name = self.label(i.id);
+        let way = match side {
+            FaceName::Side(s) => side_way(s),
+            FaceName::Number(_) => None,
+        }
+        .ok_or_else(|| format!("{name} is a mesh, so its faces have no numbers. Give top, bottom, front, back, left or right, and at for a place."))?;
+        let uneven = uneven.unwrap_or(UNEVEN);
+        if !(0.001..=1.0).contains(&uneven) {
+            return Err("uneven is from 0.001 to 1 mm.".into());
+        }
+        let back = i.place.inverse();
+        let (tri, spot) = match at {
+            // As for solids, the one that is farthest out on that side.
+            None => i.part.outermost(back.rot * way).ok_or_else(|| format!("{name} has no flat face on that side. Give at for a place on it."))?,
+            Some(at) => {
+                let at = DVec3::from(at);
+                if !at.is_finite() {
+                    return Err("at is [x, y, z] in mm.".into());
+                }
+                let (low, high) = (i.bounds.min.as_dvec3(), i.bounds.max.as_dvec3());
+                // From just above the place, or from outside if that is in the body or below.
+                let outside = at + way * ((if way.max_element() > 0.5 { high } else { low } - at).dot(way).max(0.0) + 1.0);
+                let look = |from: DVec3| i.part.hit(back.point(from).as_vec3(), (back.rot * -way).as_vec3()).map(|h| (h, from));
+                let facing = |h: &((f32, Vec3, u32), DVec3)| (i.place.rot * h.0.1.as_dvec3()).dot(way) > 0.0;
+                let ((far, _, tri), from) = look(at + way * 0.5).filter(facing).or_else(|| look(outside)).ok_or_else(|| format!("{name} has nothing at that place."))?;
+                (tri, back.point(from - way * far as f64 * i.place.scale).as_vec3())
+            }
+        };
+        let mark = Mark::new(&i.part, spot, uneven / i.place.scale, None);
+        let patch = i.part.patch_at(tri, &mark).ok_or("No flat face can be made there.")?;
+        Ok(FaceRef::made(mark, &patch))
+    }
+
     fn make_sketch(&mut self, w: t::DrawSketch) -> Made<Next> {
         let mut shift = DVec2::ZERO;
         let on = match &w.on_face {
             Some(f) => {
                 let id = self.one_body(&f.body)?;
                 self.unused(&[id])?;
-                let n = self.face_of(id, &f.face)?;
                 let i = self.there(id)?;
-                let face = &i.part.faces[n as usize];
-                if !face.flat {
-                    return Err("This face is not flat.".into());
-                }
-                let mark = FaceRef::new(&i.part.faces, n);
-                let right = i.place.rot.inverse() * level(i.place.rot * face.normal.as_dvec3());
+                let (mark, normal) = if i.part.is_solid() {
+                    if f.at.is_some() || f.uneven.is_some() {
+                        return Err("at and uneven are only for meshes. Give the number of the face from get_details.".into());
+                    }
+                    let n = self.face_of(id, &f.face)?;
+                    let face = &i.part.faces[n as usize];
+                    if !face.flat {
+                        return Err("This face is not flat.".into());
+                    }
+                    (FaceRef::new(&i.part.faces, n), face.normal.as_dvec3())
+                } else {
+                    let made = self.face_on_mesh(i, &f.face, f.at, f.uneven)?;
+                    let patch = made.mark.as_ref().and_then(|m| i.part.patch(m, made.normal)).ok_or("This face cannot be drawn on.")?;
+                    (made, patch.normal)
+                };
+                let right = i.place.rot.inverse() * level(i.place.rot * normal);
                 let last = plane_on(&i.part, &mark, right, &i.place).ok_or("This face cannot be drawn on.")?;
                 // 0, 0 is the middle of the face, which is easier to know.
-                shift = middle_of_face(&i.part, &i.place, n as usize, &last);
+                shift = match mark.find(&i.part.faces).filter(|_| mark.mark.is_none()) {
+                    Some(n) => middle_of_face(&i.part, &i.place, n, &last),
+                    None => middle_of_rims(&i.part, &mark, &i.place, &last),
+                };
                 On::Face { body: id, face: mark, right, last }
             }
             None => On::Plane(flat(w.on.unwrap_or(Flat::Bed), self.number_or(&w.offset, 0.0)?)),
@@ -1454,11 +1500,14 @@ impl Engine {
             return Err("An outline with rounded corners can have 120 points. Use fewer, or leave corner_radius out.".into());
         }
         let names = self.design.parameters.clone();
+        let plane = match &on {
+            On::Plane(p) | On::Face { last: p, .. } | On::Work { last: p, .. } => *p,
+        };
         let mut sketch = Sketch::default();
-        if let Err(all) = sketch.attempt(&names, |k| w.shapes.iter().try_for_each(|s| self.draw_one(k, s, shift))) {
+        if let Err(all) = sketch.attempt(&names, |k| w.shapes.iter().try_for_each(|s| self.draw_one(k, s, shift, &plane))) {
             // Each one alone, to know which one does not work.
             for (n, s) in w.shapes.iter().enumerate() {
-                Sketch::default().attempt(&names, |k| self.draw_one(k, s, shift)).map_err(|e| format!("Shape {} does not work. {e}", n + 1))?;
+                Sketch::default().attempt(&names, |k| self.draw_one(k, s, shift, &plane)).map_err(|e| format!("Shape {} does not work. {e}", n + 1))?;
             }
             return Err(all);
         }
@@ -1478,7 +1527,7 @@ impl Engine {
         }))
     }
 
-    fn draw_one(&self, s: &mut Sketch, shape: &Drawn, shift: DVec2) -> Made<()> {
+    fn draw_one(&self, s: &mut Sketch, shape: &Drawn, shift: DVec2, plane: &Placement) -> Made<()> {
         let some = |v: f64, what: &str| if v > 0.0 { Ok(v) } else { Err(format!("{what} has to be above 0.")) };
         // The middle of the sketch is a point that never moves.
         let spot = |s: &mut Sketch, x: &Option<Amount>, y: &Option<Amount>| -> Made<Id> {
@@ -1581,6 +1630,27 @@ impl Engine {
                 let at = spot(s, x, y)?;
                 let font = f.as_deref().map_or(Ok(ekcad_core::shape::FONTS[0].to_string()), font)?;
                 s.curve(Curve::Text { at, text: text.clone(), font, size });
+            }
+            Drawn::Projected { body, face, at, uneven, edges, helper } => {
+                let id = self.one_body(body)?;
+                self.unused(&[id])?;
+                let i = self.there(id)?;
+                if (at.is_some() || uneven.is_some()) && (i.part.is_solid() || face.is_none()) {
+                    return Err("at and uneven are only for a face of a mesh.".into());
+                }
+                let numbered = |n: u32| (EdgeRef::new(&i.part.edges, n), i.part.edges[n as usize].clone());
+                let rims = match (face, edges) {
+                    (Some(f), None) if i.part.is_solid() => i.part.rims(&FaceRef::new(&i.part.faces, self.face_of(id, f)?)),
+                    (Some(f), None) => i.part.rims(&self.face_on_mesh(i, f, *at, *uneven)?),
+                    (None, Some(_)) if !i.part.is_solid() => return Err(format!("{} is a mesh, which has no edges by number. Give a face, such as \"top\".", self.label(id))),
+                    (None, Some(_)) => pick_edges(i, edges.as_ref())?.into_iter().map(numbered).collect(),
+                    _ => return Err("Give either face or edges of the body to project.".into()),
+                };
+                if rims.len() > 500 {
+                    return Err("These are more than 500 edges. Name the ones you need.".into());
+                }
+                let to = plane.inverse().then(&i.place);
+                rims.into_iter().for_each(|(edge, rim)| _ = s.project(&i.part, &Source { body: id, edge, rim }, &to, *helper));
             }
         }
         Ok(())
@@ -2542,6 +2612,26 @@ fn middle_of_face(part: &ekcad_core::geom::Part, place: &Placement, face: usize,
     if low.x > high.x { DVec2::ZERO } else { ((low + high) * 500.0).round() / 1000.0 }
 }
 
+/// The same for a face made on a mesh.
+fn middle_of_rims(part: &ekcad_core::geom::Part, face: &FaceRef, place: &Placement, plane: &Placement) -> DVec2 {
+    let all = part.rims(face);
+    let points = all.iter().flat_map(|r| &r.1.points).map(|p| on_plane(plane, place.point(p.as_dvec3())));
+    let (low, high) = points.fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(p), h.max(p)));
+    if low.x > high.x { DVec2::ZERO } else { ((low + high) * 500.0).round() / 1000.0 }
+}
+
+fn side_way(name: &str) -> Option<DVec3> {
+    Some(match plain(name).as_str() {
+        "top" => DVec3::Z,
+        "bottom" => DVec3::NEG_Z,
+        "front" => DVec3::NEG_Y,
+        "back" => DVec3::Y,
+        "left" => DVec3::NEG_X,
+        "right" => DVec3::X,
+        _ => return None,
+    })
+}
+
 /// How many other areas each area is inside of.
 fn depths(o: &Outline) -> Vec<usize> {
     let outsides: Vec<planar::Loops> = (0..o.regions.len())
@@ -2577,7 +2667,7 @@ fn way_name(n: DVec3) -> String {
 /// The faces and edges of a body with their numbers.
 fn places(i: &Item) -> String {
     if i.part.faces.is_empty() {
-        return "It is a mesh, without faces or edges to use.\n".into();
+        return "It is a mesh, so its faces and edges have no numbers. draw_sketch can still draw on its flat sides, by name, and at any place with at.\n".into();
     }
     let mut out = String::from("Faces, by number, with their middles:\n");
     for (number, f) in i.part.faces.iter().enumerate().take(MOST_PLACES) {

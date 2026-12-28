@@ -368,6 +368,13 @@ pub fn segs(s: &Sketch, curve: Id) -> Vec<Seg> {
         Form::Control { points, closed } => {
             vec![Seg::Path(control(&points.iter().map(|p| s.at(*p)).collect::<Vec<_>>(), *closed))]
         }
+        Form::Cast { ends, path } => {
+            let mut path = path.clone();
+            if let ([a, b], Some(last)) = (&ends[..], path.len().checked_sub(1)) {
+                (path[0], path[last]) = (s.at(*a), s.at(*b));
+            }
+            vec![Seg::Path(path)]
+        }
         Form::Text { at, text, font, size } => text_loops(s.at(*at), text, font, *size)
             .iter()
             .flat_map(|l| (0..l.len()).map(|i| Seg::Line { a: l[i], b: l[(i + 1) % l.len()] }))

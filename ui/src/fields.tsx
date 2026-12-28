@@ -194,6 +194,7 @@ const ICONS: Record<string, string> = {
   "draw-offset": "M4 20V8h12M8 20v-8h8",
   "draw-mirror": "M12 3v18M9 7L4 17h5zM15 7l5 10h-5z",
   "draw-construction": "M4 20l3-3M10 14l3-3M16 8l3-3",
+  "draw-project": "M3 19l5-5h13l-5 5zM8 3h9M8 6v5M17 6v5",
   plane: "M3 16l6-9h12l-6 9z",
   stretch: "M4 8v8h8V8zM14 12h7M18 9l3 3-3 3",
   mirror: "M12 3v18M9 7L4 17h5zM15 7l5 10h-5z",

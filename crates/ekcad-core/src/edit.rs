@@ -56,7 +56,7 @@ impl Sketch {
             }
             _ => !extra.contains(id),
         });
-        self.follows.0.retain(|f| self.rules.0.iter().any(|r| r.0 == f.0));
+        self.follows.0.retain(|f| self.rules.0.iter().any(|r| r.0 == f.0) || self.curves.0.iter().any(|c| c.0 == f.0));
         Ok(())
     }
 
@@ -167,6 +167,70 @@ impl Sketch {
 
     /// Removes the part of a curve around a place, up to where others cross it.
     pub fn trim(&mut self, curve: Id, near: DVec2) -> Result<(), String> {
+        self.keeping(&[curve], |s| s.cut_part(curve, near))
+    }
+
+    /// The helper that holds what is left of a curve that followed a body.
+    fn helper_of(&self, curve: Id) -> Option<Id> {
+        let (a, b) = self.curves.get(curve).filter(|c| !c.construction && !is_built_in(curve) && (c.form.is_line() || c.form.is_round())).and_then(|_| self.ends(curve))?;
+        let line = self.form(curve).is_line();
+        let on = |p: Id, k: Id| self.rules.iter().any(|(_, r)| r.link == Link::On(p, k));
+        let fits = |k: Id| {
+            let own = self.form(k).points();
+            (on(a, k) || on(b, k)) && [a, b].iter().all(|p| own.contains(p) || on(*p, k))
+        };
+        self.curves.iter().filter(|(k, c)| *k != curve && c.construction && c.form.is_line() == line && self.is_linked(*k)).map(|c| c.0).find(|k| fits(*k))
+    }
+
+    /// Changes the ends of curves. If one follows a body, a helper with its old
+    /// ends goes on following, and holds what becomes of the curve.
+    fn keeping<T>(&mut self, curves: &[Id], change: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        let linked: Vec<Id> = curves.iter().copied().filter(|c| !is_built_in(*c) && self.is_linked(*c) && (self.form(*c).is_line() || self.form(*c).is_round())).collect();
+        let mut held = vec![];
+        for c in curves.iter().copied().filter(|c| !linked.contains(c)) {
+            // Changed before, so its helper is there already.
+            if let Some(keep) = self.helper_of(c) {
+                held.push((c, keep));
+            }
+        }
+        for c in linked {
+            let form = self.form(c).clone();
+            let keep = self.curve(form);
+            self.curves.get_mut(keep).unwrap().construction = true;
+            for (_, r) in &mut self.rules.0 {
+                if let Link::Held(of, _) = &mut r.link
+                    && *of == c
+                {
+                    *of = keep;
+                }
+            }
+            held.push((c, keep));
+        }
+        let first = self.next;
+        let old: Vec<Id> = held.iter().flat_map(|(_, k)| self.form(*k).points()).collect();
+        let value = change(self)?;
+        for (c, keep) in held {
+            // What is left of it, and the piece on the other side of a gap.
+            let pieces: Vec<Id> = self.curves.iter().map(|k| k.0).filter(|k| *k == c || *k >= first && curves == [c]).collect();
+            if pieces.is_empty() {
+                if !self.rules.iter().any(|(_, r)| matches!(r.link, Link::On(_, k) if k == keep)) {
+                    self.delete(&[keep]);
+                }
+                continue;
+            }
+            for p in pieces {
+                let ends = self.ends(p).map(|(a, b)| vec![a, b]).unwrap_or_default();
+                for e in ends {
+                    if !old.contains(&e) && !is_built_in(e) && !self.rules.iter().any(|(_, r)| r.link == Link::On(e, keep)) {
+                        self.rule(Link::On(e, keep));
+                    }
+                }
+            }
+        }
+        Ok(value)
+    }
+
+    fn cut_part(&mut self, curve: Id, near: DVec2) -> Result<(), String> {
         let form = self.form(curve).clone();
         if !form.is_line() && !form.is_round() {
             return Err("Only lines, circles and arcs can be trimmed.".into());
@@ -259,6 +323,10 @@ impl Sketch {
 
     /// Lengthens the nearer end of a line or arc up to the next curve.
     pub fn extend(&mut self, curve: Id, near: DVec2) -> Result<(), String> {
+        self.keeping(&[curve], |s| s.lengthen(curve, near))
+    }
+
+    fn lengthen(&mut self, curve: Id, near: DVec2) -> Result<(), String> {
         let form = self.form(curve).clone();
         let Some((a, b)) = self.ends(curve).filter(|_| form.is_line() || form.is_round()) else {
             return Err("Only lines and arcs can be extended.".into());
@@ -294,7 +362,14 @@ impl Sketch {
 
     /// Rounds the corner where two lines meet.
     pub fn round_corner(&mut self, corner: Id, radius: f64, formula: &str) -> Result<Id, String> {
-        let list: Vec<Id> = self.curves.iter().filter(|(_, c)| c.form.points().contains(&corner)).map(|c| c.0).collect();
+        let all: Vec<Id> = self.curves.iter().filter(|(_, c)| c.form.points().contains(&corner)).map(|c| c.0).collect();
+        // Helpers may end there as well.
+        let real: Vec<Id> = all.iter().copied().filter(|c| !self.curves.get(*c).unwrap().construction).collect();
+        let list = if real.len() == 2 { real } else { all };
+        self.keeping(&list, |s| s.bend(&list, corner, radius, formula))
+    }
+
+    fn bend(&mut self, list: &[Id], corner: Id, radius: f64, formula: &str) -> Result<Id, String> {
         let [l, m] = list[..] else { return Err("Pick a corner where exactly two lines meet.".into()) };
         let (Form::Line { .. }, Form::Line { .. }) = (self.form(l), self.form(m)) else {
             return Err("Only a corner between two straight lines can be rounded.".into());

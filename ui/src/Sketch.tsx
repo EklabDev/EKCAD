@@ -1,8 +1,8 @@
 import { type CSSProperties, type PointerEvent, useEffect, useRef, useState } from "react";
-import { type Catalog, type Draw, draw, type Label, make, send, type SketchState, type State, type Tool } from "./engine";
-import { Icon, NumberField, Slider, TextField } from "./fields";
+import { type Catalog, type Draw, draw, type Label, make, send, type Rough, type SketchState, type State, type Tool } from "./engine";
+import { Check, Icon, NumberField, Slider, TextField } from "./fields";
 import { choosePicture } from "./files";
-import { hintKey } from "./settings";
+import { hintKey, unit } from "./settings";
 
 const TOOLS: [tool: Tool, name: string][] = [
   ["select", "Select"],
@@ -19,6 +19,7 @@ const TOOLS: [tool: Tool, name: string][] = [
   ["text", "Text"],
   ["point", "Point"],
   ["dimension", "Dimension"],
+  ["project", "Project"],
 ];
 const EDITS: [tool: Tool, name: string][] = [
   ["trim", "Trim"],
@@ -33,6 +34,7 @@ const REPEATS: [tool: Tool, name: string][] = [
   ["rows", "Rectangular pattern"],
 ];
 const ABOUT: Partial<Record<Tool, string>> = {
+  project: "Bring edges of bodies straight onto this plane",
   spline: "A smooth curve through the points you click",
   freehand: "Press and draw a curve by hand",
   control: "A soft curve that your points pull toward them",
@@ -73,11 +75,37 @@ export function ChoosePlane({ state }: { state: State }) {
         </div>
         <p className="hint">Or click a flat face or a plane in the view. The sketch then moves along with it.</p>
       </section>
+      {state.hasMeshes && <MeshFace state={state} />}
     </aside>
   );
 }
 
-export function SketchTools({ sketch, catalog, onImport }: { sketch: SketchState; catalog: Catalog; onImport: () => void }) {
+/** What counts as one flat face on a body made of triangles. */
+export function MeshFace({ state: { rough, surface } }: { state: State }) {
+  const set = (change: Partial<Rough>) => send({ type: "rough", rough: { ...rough, ...change } });
+  return (
+    <section>
+      <h2>Faces on meshes</h2>
+      <p className="hint">Point at an imported or sculpted body. Triangles that lie flat together count as one face.</p>
+      <div className="numbers">
+        <NumberField label="May be uneven by" places={unit.use() === "in" ? 5 : 3} value={rough.uneven} onChange={(v) => v >= 0.001 && v <= 1 && set({ uneven: v })} />
+      </div>
+      <Check label="Only around the pointer" on={rough.reach !== null} onChange={(on) => set({ reach: on ? 5 : null })} />
+      {rough.reach !== null && (
+        <div className="numbers">
+          <NumberField label="As far as" value={rough.reach} onChange={(v) => v > 0 && v <= 1000 && set({ reach: v })} />
+        </div>
+      )}
+      <p className="hint" role="status">
+        {surface
+          ? `${surface.area < 10 ? surface.area.toFixed(2) : surface.area.toFixed(0)} mm² from ${surface.triangles} ${surface.triangles === 1 ? "triangle" : "triangles"}, uneven by ${surface.uneven.toFixed(3)} mm`
+          : "Allow more for scanned or rough surfaces."}
+      </p>
+    </section>
+  );
+}
+
+export function SketchTools({ state, sketch, catalog, onImport }: { state: State; sketch: SketchState; catalog: Catalog; onImport: () => void }) {
   const { tool, settings } = sketch;
   const set = (change: Partial<typeof settings>) => draw({ do: "settings", settings: { ...settings, ...change } });
   const repeating = tool === "mirror" || tool === "ring" || tool === "rows";
@@ -100,7 +128,9 @@ export function SketchTools({ sketch, catalog, onImport }: { sketch: SketchState
             <span>Import SVG or DXF</span>
           </button>
         </div>
+        {tool === "project" && <Check label="As helper lines" on={settings.helper} onChange={(helper) => set({ helper })} />}
       </section>
+      {tool === "project" && state.hasMeshes && <MeshFace state={state} />}
       <section>
         <h2>Change</h2>
         <div className="toolgrid">
@@ -116,6 +146,9 @@ export function SketchTools({ sketch, catalog, onImport }: { sketch: SketchState
             <span>Helper line</span>
           </button>
         </div>
+        {sketch.linked > 0 && (
+          <button className="wide" title="It keeps its shape, and no longer changes with the body" onClick={() => draw({ do: "unlink" })}>Unlink from body</button>
+        )}
         {tool === "round" && <Setting label="Radius" value={settings.radius} onChange={(radius) => set({ radius })} />}
         {tool === "offset" && <Setting label="Distance" value={settings.distance} onChange={(distance) => set({ distance })} />}
         {tool === "polygon" && <Setting label="Sides" unit="" value={String(settings.sides)} onChange={whole("sides", 3, 60)} />}

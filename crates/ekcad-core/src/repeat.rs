@@ -46,6 +46,9 @@ impl Sketch {
             if matches!(old.form, Form::Text { .. }) && !matches!(how, How::Shift(_)) {
                 return Err("Text can only be copied in rows. It cannot be mirrored or turned in a sketch.".into());
             }
+            if matches!(old.form, Form::Cast { .. }) {
+                return Err("This projected curve cannot be copied here. Unlink it from its body first.".into());
+            }
             for p in old.form.points() {
                 if twin.contains_key(&p) {
                     continue;
@@ -82,6 +85,7 @@ impl Sketch {
                 Form::Spline { through, closed } => Form::Spline { through: all(through), closed: *closed },
                 Form::Control { points, closed } => Form::Control { points: all(points), closed: *closed },
                 Form::Text { at, text, font, size } => Form::Text { at: twin[at], text: text.clone(), font: font.clone(), size: *size },
+                Form::Cast { .. } => unreachable!(),
             };
             if self.curves.iter().any(|(_, c)| same(&c.form, &form)) {
                 continue;
@@ -136,7 +140,7 @@ impl Sketch {
     /// Repeats curves the way the sketch's symmetry asks for. Returns the new ones.
     pub fn symmetrize(&mut self, curves: &[Id]) -> Result<Vec<Id>, String> {
         let Symmetry { lines, turns, center } = self.symmetry.clone();
-        let plain = |c: &Id| !lines.contains(c) && self.curves.get(*c).is_some_and(|c| !matches!(c.form, Form::Text { .. }));
+        let plain = |c: &Id| !lines.contains(c) && self.curves.get(*c).is_some_and(|c| !matches!(c.form, Form::Text { .. } | Form::Cast { .. }));
         let first: Vec<Id> = curves.iter().copied().filter(plain).collect();
         let mut all = first.clone();
         for i in 1..turns {
@@ -355,10 +359,12 @@ impl Sketch {
             }
         }
         out.follows = Table::default();
+        let paths: Vec<Id> = out.curves.iter().filter(|(_, c)| matches!(c.form, Form::Cast { .. })).map(|c| c.0).collect();
+        paths.into_iter().for_each(|c| out.loosen(c));
         out.symmetry = Symmetry::default();
         out.rules.0.retain(|(_, r)| {
             let own = !r.link.points().iter().chain(&r.link.curves()).any(|i| is_built_in(*i));
-            own && !matches!(r.link, Link::Fixed(..)) && r.size.as_ref().is_none_or(|s| !s.driven)
+            own && !matches!(r.link, Link::Fixed(..) | Link::Held(..)) && r.size.as_ref().is_none_or(|s| !s.driven)
         });
         out.tidy();
         // Sizes that came from elsewhere become plain numbers.

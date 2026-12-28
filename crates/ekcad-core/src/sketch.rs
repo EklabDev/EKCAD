@@ -47,6 +47,9 @@ pub enum Form {
     Control { points: Vec<Id>, closed: bool },
     /// Letters centred on a point. The size is the height of a capital.
     Text { at: Id, text: String, font: String, size: f64 },
+    /// An edge of a body that is neither straight nor round here. Its ends are
+    /// points, and without them it is closed.
+    Cast { ends: Vec<Id>, path: Vec<DVec2> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -84,6 +87,9 @@ pub enum Link {
     Midpoint(Id, Id),
     /// p stays where it is.
     Fixed(Id, DVec2),
+    /// The radius of a circle, or how high the centre of an arc is above the
+    /// line between its ends.
+    Held(Id, f64),
     /// The second p is the first turned around the third, by an angle.
     Turned(Id, Id, Id, f64),
     /// The second p is this far from the first.
@@ -125,7 +131,7 @@ impl Link {
             Parallel(c, d) | Perpendicular(c, d) | Tangent(c, d) | Equal(c, d) | Concentric(c, d) | Angle(c, d, _) | Gap(c, d) => {
                 vec![c, d]
             }
-            On(_, c) | Symmetric(_, _, c) | Midpoint(_, c) | ToLine(_, c) | Radius(c) | Diameter(c) => vec![c],
+            On(_, c) | Symmetric(_, _, c) | Midpoint(_, c) | ToLine(_, c) | Radius(c) | Diameter(c) | Held(c, _) => vec![c],
             _ => vec![],
         }
     }
@@ -145,6 +151,7 @@ impl Link {
             Symmetric(p, q, l) => Symmetric(m(p), m(q), m(l)),
             Midpoint(p, c) => Midpoint(m(p), m(c)),
             Fixed(p, at) => Fixed(m(p), at),
+            Held(c, v) => Held(m(c), v),
             Turned(p, q, o, by) => Turned(m(p), m(q), m(o), by),
             Shifted(p, q, by) => Shifted(m(p), m(q), by),
             Distance(p, q) => Distance(m(p), m(q)),
@@ -204,7 +211,8 @@ pub struct Sketch {
     pub points: Table<DVec2>,
     pub curves: Table<Curve>,
     pub rules: Table<Rule>,
-    /// What holds a point to a body, by the number of its `Fixed` rule.
+    /// What holds things to a body, by the number of a `Fixed` or `Held` rule,
+    /// or of a projected path.
     #[serde(default)]
     pub follows: Table<Follow>,
     /// Whatever is drawn is repeated like this.
@@ -285,6 +293,7 @@ impl Form {
             Form::Arc { center, a, b } => vec![*center, *a, *b],
             Form::Spline { through: list, .. } | Form::Control { points: list, .. } => list.clone(),
             Form::Text { at, .. } => vec![*at],
+            Form::Cast { ends, .. } => ends.clone(),
         }
     }
     fn swap(&mut self, old: Id, new: Id) {
@@ -294,6 +303,7 @@ impl Form {
             Form::Arc { center, a, b } => vec![center, a, b],
             Form::Spline { through: list, .. } | Form::Control { points: list, .. } => list.iter_mut().collect(),
             Form::Text { at, .. } => vec![at],
+            Form::Cast { ends, .. } => ends.iter_mut().collect(),
         };
         list.into_iter().filter(|p| **p == old).for_each(|p| *p = new);
     }
@@ -305,6 +315,7 @@ impl Form {
             Form::Arc { center, a, b } => (*center, *a, *b) = (new[0], new[1], new[2]),
             Form::Spline { through: list, .. } | Form::Control { points: list, .. } => *list = new.to_vec(),
             Form::Text { at, .. } => *at = new[0],
+            Form::Cast { ends, .. } => *ends = new.to_vec(),
         }
     }
     pub fn is_line(&self) -> bool {
@@ -365,6 +376,7 @@ impl Sketch {
             Form::Spline { through: list, closed: false } | Form::Control { points: list, closed: false } => {
                 Some((list[0], *list.last()?))
             }
+            Form::Cast { ends, .. } if ends.len() == 2 => Some((ends[0], ends[1])),
             _ => None,
         }
     }
@@ -399,6 +411,7 @@ impl Sketch {
     /// Deletes points, curves and rules, and whatever cannot exist without them.
     pub fn delete(&mut self, ids: &[Id]) {
         let gone = |id: Id| ids.contains(&id) && !is_built_in(id);
+        let edges = self.keys_of(ids);
         let mut loose: Vec<Id> = Vec::new();
         self.curves.0.retain_mut(|(id, c)| {
             let mut out = gone(*id);
@@ -419,6 +432,7 @@ impl Sketch {
         self.points.0.retain(|p| !loose.contains(&p.0));
         self.rules.0.retain(|(id, _)| !gone(*id));
         self.tidy();
+        self.forget(edges);
     }
 
     /// Drops rules about things that no longer exist, or that say nothing.
@@ -434,7 +448,7 @@ impl Sketch {
             let own = matches!(r.link, Link::On(p, c) if ends.contains(&(c, p)));
             !own && p.iter().all(|p| points.contains(p)) && c.iter().all(|c| curves.contains(c)) && !twice(&p) && !twice(&c)
         });
-        self.follows.0.retain(|f| self.rules.0.iter().any(|r| r.0 == f.0));
+        self.follows.0.retain(|f| self.rules.0.iter().any(|r| r.0 == f.0) || curves.contains(&f.0));
         self.symmetry.lines.retain(|l| curves.contains(l));
         if !points.contains(&self.symmetry.center) {
             self.symmetry.center = ORIGIN;

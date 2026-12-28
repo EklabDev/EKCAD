@@ -20,6 +20,9 @@ pub struct Drawing {
     pub outline: Arc<Outline>,
     pub freedom: Freedom,
     pub key: u64,
+    /// How far what grows from here has to start inside the body, because the
+    /// face it is on is made of triangles and not quite flat.
+    pub sink: f64,
 }
 
 /// Areas of one sketch.
@@ -150,7 +153,7 @@ fn loops(p: &Profile, d: &Drawings) -> Result<Vec<Loops>, String> {
 
 /// The solid of a feature, in the coordinates of its first sketch.
 /// `reach` is how far "all the way" is.
-pub fn build(form: &Form, values: &[f64], d: &Drawings, reach: f64) -> Result<Vec<Solid>, String> {
+pub fn build(form: &Form, join: Join, values: &[f64], d: &Drawings, reach: f64) -> Result<Vec<Solid>, String> {
     let profiles = form.profiles();
     if profiles.iter().all(|p| p.regions.is_empty()) {
         return Err("Pick a closed area of a sketch.".into());
@@ -171,8 +174,12 @@ pub fn build(form: &Form, values: &[f64], d: &Drawings, reach: f64) -> Result<Ve
                 return Err("The taper must be between -80° and 80°.".into());
             }
             let way = if *flip { -1.0 } else { 1.0 };
+            let outward = *flip == (front < 0.0);
+            let overlaps = join == Join::Add && outward || join == Join::Cut && !outward;
             for p in profiles {
                 let at = frame(p.sketch)?;
+                let sink = d.get(&p.sketch).map_or(0.0, |d| d.sink);
+                let back = if overlaps && sink > back { sink * if front < 0.0 { -1.0 } else { 1.0 } } else { back };
                 for l in loops(p, d)? {
                     let up = at.rot * DVec3::Z * way;
                     if taper == 0.0 {

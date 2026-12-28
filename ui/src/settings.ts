@@ -69,7 +69,7 @@ export const KEYS: Record<string, string> = {
   undo: "cmd+z", redo: "cmd+shift+z", copy: "cmd+c", cut: "cmd+x", paste: "cmd+v", selectAll: "cmd+a", duplicate: "cmd+d", group: "cmd+g", ungroup: "cmd+shift+g",
   fit: "f", drop: "d", plane: "w", sketch: "s", hide: "h", measure: "m", section: "x",
   "draw.select": "v", "draw.line": "l", "draw.rectangle": "r", "draw.circle": "c", "draw.arc": "a", "draw.freehand": "b", "draw.control": "k", "draw.dimension": "d",
-  "draw.trim": "t", "draw.offset": "o", "draw.mirror": "m", "draw.construction": "x",
+  "draw.trim": "t", "draw.offset": "o", "draw.mirror": "m", "draw.construction": "x", "draw.project": "p",
   "brush.draw": "1", "brush.smooth": "2", "brush.grab": "3", "brush.inflate": "4", "brush.flatten": "5", "brush.pinch": "6", "brush.crease": "7", "brush.paint": "8", "brush.clay": "9",
   "brush.mask": "m", "brush.pick": "i", smaller: "[", larger: "]",
 };

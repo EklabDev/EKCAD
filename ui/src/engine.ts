@@ -11,9 +11,11 @@ export type Join = "new" | "add" | "cut" | "intersect";
 export type Tool =
   | "select" | "line" | "rectangle" | "rectangleAround" | "circle" | "arc" | "polygon" | "slot" | "spline" | "text" | "point"
   | "dimension" | "trim" | "extend" | "round" | "offset"
-  | "freehand" | "control" | "addPoint" | "mirror" | "ring" | "rows" | "paste";
+  | "freehand" | "control" | "addPoint" | "mirror" | "ring" | "rows" | "paste" | "project";
 export type ToolSettings = { radius: string; distance: string; sides: number; text: string; font: string; size: number;
-  smooth: number; count: number; angle: string; count2: number; gap: string; gap2: string };
+  smooth: number; count: number; angle: string; count2: number; gap: string; gap2: string; helper: boolean };
+/** What counts as a flat face on a mesh, in millimeters. Without a reach it goes as far as it is flat. */
+export type Rough = { uneven: number; reach: number | null };
 /** What can be done while a sketch is open. */
 export type Draw =
   | { do: "tool"; tool: Tool }
@@ -24,7 +26,7 @@ export type Draw =
   | { do: "editSize"; id: number | null }
   | { do: "setSize"; id: number; formula: string }
   | { do: "moveLabel"; id: number; by: [number, number] }
-  | { do: "enter" | "escape" | "delete" | "construction" | "look" | "copy" | "cut" | "paste" }
+  | { do: "enter" | "escape" | "delete" | "construction" | "look" | "copy" | "cut" | "paste" | "unlink" }
   | { do: "symmetry"; x: boolean; y: boolean; turns: number }
   | { do: "symmetryLine" | "symmetryCenter" | "symmetrize" }
   | { do: "import" | "picture"; path: string }
@@ -707,6 +709,7 @@ export type Command =
   | { type: "open" | "save"; path: string }
   | { type: "export"; path: string; open: boolean; selected: boolean }
   | { type: "mode"; mode: Mode }
+  | { type: "rough"; rough: Rough }
   | { type: "grid"; step: number }
   | { type: "turn"; yaw: number; pitch: number }
   | { type: "cover"; width: number }
@@ -826,6 +829,8 @@ export type SketchState = {
   left: number;
   areas: number;
   picked: number;
+  /** How many picked things follow a body. */
+  linked: number;
   options: string[];
   chosen: boolean;
   canPaste: boolean;
@@ -903,6 +908,10 @@ export type State = {
   /** The last right-click in the 3D view. */
   menu: { at: [number, number]; count: number } | null;
   customPlane: boolean;
+  rough: Rough;
+  /** The face under the pointer on a mesh. */
+  surface: { area: number; triangles: number; uneven: number } | null;
+  hasMeshes: boolean;
   plane: number | null;
   planes: { id: number; name: string; hidden: boolean }[];
   canPaste: boolean;

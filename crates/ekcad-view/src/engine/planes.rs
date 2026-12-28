@@ -314,12 +314,13 @@ impl Engine {
         if edge.is_some() {
             return edge;
         }
-        let body = self.face_at(at).filter(|a| {
-            let Aim::Face(b, n) = a else { return false };
+        let step = self.open.as_ref().map_or(0, |o| o.step);
+        let spread = self.spread.as_ref().and_then(|s| self.item(s.body)).filter(|i| self.came_before(i, step, op.passes()));
+        let body = if spread.is_some() { Some(Aim::Spread) } else { self.face_at(at) }.filter(|a| {
+            let Aim::Face(b, n) = a else { return true };
             self.item(*b).is_some_and(|i| i.part.faces[*n as usize].flat)
         });
         let far = self.pick(at).map_or(f64::MAX, |p| p.1.distance(self.camera.eye().as_dvec3()));
-        let step = self.open.as_ref().map_or(0, |o| o.step);
         self.plane_at(at, step).filter(|p| body.is_none() || p.0 < far).map(|p| Aim::Plane(p.1)).or(body)
     }
 
@@ -348,6 +349,12 @@ impl Engine {
                 if let Some(last) = plane_on(&i.part, &mark, right, &i.place) {
                     self.set_on(On::Face { body, face: mark, right, last });
                 }
+            }
+            Aim::Spread => {
+                if let Some((_, on)) = self.spread_on() {
+                    self.set_on(on);
+                }
+                self.spread = None;
             }
             Aim::Edge(body, n) => {
                 let Some(i) = self.item(body) else { return };

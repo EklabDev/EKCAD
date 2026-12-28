@@ -15,7 +15,7 @@ import { openPlugin, pin, PLACES, PLUGINS, shift, switchPlugin, useModes, usePic
 import { type Action, Search, Shortcuts, type Where } from "./Search";
 import { BRUSHES, type BrushState, COLORING, MASKING, MASKS, SculptPanel, SculptTools, type Symmetry } from "./Sculpt";
 import { hintKey, keyOf, length, output, ownKeys, pressed, pretty, spools, unit } from "./settings";
-import { ChoosePlane, canEdit, DRAWING, FeaturePanel, FEATURES, Overlay, Parameters, SketchPanel, SketchTools } from "./Sketch";
+import { ChoosePlane, canEdit, DRAWING, FeaturePanel, FEATURES, MeshFace, Overlay, Parameters, SketchPanel, SketchTools } from "./Sketch";
 import { ViewCube } from "./ViewCube";
 import { Viewport } from "./Viewport";
 
@@ -199,6 +199,8 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
           { label: "Delete", keys: "⌫", off: none, run: () => draw({ do: "delete" }) },
           null,
           { label: "Construction line", keys: key("draw.construction"), off: none, run: () => draw({ do: "construction" }) },
+          { label: "Project edges", keys: key("draw.project"), run: () => draw({ do: "tool", tool: "project" }) },
+          ...(sketch.linked > 0 ? [{ label: "Unlink from body", run: () => draw({ do: "unlink" }) }] : []),
           { label: "Look straight at it", run: () => draw({ do: "look" }) },
           null,
           { label: "Finish sketch", run: () => make({ do: "finish" }) },
@@ -452,6 +454,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
                 whole(
                   "Design",
                   <>
+                    {state.mode === "plane" && state.hasMeshes && <MeshFace state={state} />}
                     {state.check && <PrintCheck check={state.check} />}
                     <Objects state={state} catalog={catalog} onMenu={onMenu} />
                     {state.selection.length === 0 && (
@@ -538,7 +541,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
       {sculpting ? (
         <SculptTools state={state} catalog={catalog} brush={brush} set={(change) => setBrush((b) => ({ ...b, ...change }))} symmetry={symmetry} setSymmetry={setSymmetry} />
       ) : sketch ? (
-        <SketchTools sketch={sketch} catalog={catalog} onImport={() => void importInto("sketch")} />
+        <SketchTools state={state} sketch={sketch} catalog={catalog} onImport={() => void importInto("sketch")} />
       ) : plugin ? (
         plugin.tools({ state, catalog, onMenu })
       ) : state.mode === "sketch" ? (

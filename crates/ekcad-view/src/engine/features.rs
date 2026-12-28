@@ -27,6 +27,8 @@ pub(super) enum Aim {
     Curve(StepId, Id),
     Edge(BodyId, u32),
     Face(BodyId, u32),
+    /// The face that was made under the pointer.
+    Spread,
     /// A plane from the timeline.
     Plane(StepId),
     /// The arrow that sets the distance.
@@ -561,9 +563,17 @@ impl Engine {
         best.map(|b| b.1)
     }
 
+    /// Planes and lines can come from any body that was there before.
+    pub(super) fn came_before(&self, i: &Item, step: StepId, input: Option<BodyId>) -> bool {
+        !i.hidden && (!i.used || Some(i.id) == input) && self.design.active().iter().take_while(|s| s.id != step).any(|s| s.id == i.id.0)
+    }
+
     /// Bodies whose edges and faces can be picked: the one that is being worked
     /// on, or any solid while nothing has been picked yet.
     fn workable(&self) -> Vec<&Item> {
+        if let Some(s) = &self.sketching {
+            return self.items.iter().filter(|i| i.part.is_solid() && self.came_before(i, s.step, None)).collect();
+        }
         let Some(op) = self.open_op() else {
             let any = self.state.mode == Mode::Measure;
             return self.items.iter().filter(|i| any && i.part.is_solid() && self.is_drawn(i)).collect();
@@ -571,10 +581,7 @@ impl Engine {
         let input = op.passes();
         let step = self.open.as_ref().map_or(0, |o| o.step);
         if matches!(op, Op::Plane { .. } | Op::Copies { .. }) {
-            // Planes and lines can come from any body that was there before.
-            let before: HashSet<StepId> = self.design.active().iter().take_while(|s| s.id != step).map(|s| s.id).collect();
-            let shown = |i: &&Item| i.part.is_solid() && !i.hidden && before.contains(&i.id.0) && (!i.used || Some(i.id) == input);
-            return self.items.iter().filter(shown).collect();
+            return self.items.iter().filter(|i| i.part.is_solid() && self.came_before(i, step, input)).collect();
         }
         let any = empty(op).then(|| self.targets_for(step)).unwrap_or_default();
         self.items.iter().filter(|i| i.part.is_solid() && (Some(i.id) == input || any.contains(&i.id))).collect()
@@ -585,6 +592,9 @@ impl Engine {
         let (eye, _) = self.ray(at);
         let mut best: Option<(f32, f64, Aim)> = None;
         let bodies = self.workable();
+        let cut = self.section_plane().filter(|(n, w)| n.dot(eye) > *w);
+        // Meshes have no edges to pick, but they hide what is behind them.
+        let meshes: Vec<&Item> = self.items.iter().filter(|i| !i.part.is_solid() && self.is_drawn(i)).collect();
         for i in &bodies {
             for (n, e) in i.part.edges.iter().enumerate().filter(|(_, e)| !e.seam) {
                 let world: Vec<DVec3> = e.points.iter().map(|p| i.place.point(p.as_dvec3())).collect();
@@ -597,15 +607,20 @@ impl Engine {
                         continue;
                     }
                     let p = world[k - 1].lerp(world[k], t as f64);
+                    if self.is_cut(p) {
+                        continue;
+                    }
                     let far = p.distance(eye);
                     if best.is_some_and(|b| gap > b.0 + 2.0 || gap > b.0 - 2.0 && far >= b.1) {
                         continue;
                     }
                     // An edge behind a body cannot be meant.
-                    let hidden = bodies.iter().any(|i| {
+                    let hidden = bodies.iter().chain(&meshes).any(|i| {
                         let back = i.place.inverse();
-                        let hit = i.part.raycast(back.point(eye).as_vec3(), (back.rot * ((p - eye) / far)).as_vec3());
-                        hit.is_some_and(|h| (h.0 as f64) * i.place.scale < far - 0.02 - far * 1e-4)
+                        // What was cut away in front hides nothing.
+                        let from = cut.map_or(eye, |(n, w)| eye + (p - eye) * ((w - n.dot(eye)) / n.dot(p - eye)).clamp(0.0, 1.0));
+                        let hit = i.part.raycast(back.point(from).as_vec3(), (back.rot * ((p - eye) / far)).as_vec3());
+                        hit.is_some_and(|h| (h.0 as f64) * i.place.scale < from.distance(p) - 0.02 - far * 1e-4)
                     });
                     if !hidden {
                         best = Some((gap, far, Aim::Edge(i.id, n as u32)));
@@ -658,6 +673,16 @@ impl Engine {
                 self.camera.project(p.as_vec3(), size).is_some_and(|q| q.distance(at) < 9.0)
             })
         });
+        let flat = match self.open_op() {
+            Some(Op::Copies { how, .. }) => !matches!(how, Copies::Path { .. }),
+            Some(Op::Plane { .. }) => true,
+            _ => false,
+        };
+        if flat && arrow.is_none() {
+            self.find_spread(at);
+        } else {
+            self.spread = None;
+        }
         self.aim = if arrow.is_some() {
             Some(Aim::Arrow)
         } else {
@@ -677,6 +702,9 @@ impl Engine {
                 _ => None,
             }
         };
+        if self.aim != Some(Aim::Spread) {
+            self.spread = None;
+        }
     }
 
     pub(super) fn press_feature(&mut self, at: Vec2) -> Option<Drag> {
@@ -689,12 +717,12 @@ impl Engine {
             }
             Some(Aim::Area(s, r)) => self.toggle_area(s, r),
             Some(Aim::Curve(s, c)) => self.toggle_curve(s, c),
-            Some(aim @ (Aim::Plane(_) | Aim::Edge(..) | Aim::Face(..)))
+            Some(aim @ (Aim::Plane(_) | Aim::Edge(..) | Aim::Face(..) | Aim::Spread))
                 if matches!(self.open_op(), Some(Op::Plane { .. } | Op::Copies { .. })) =>
             {
                 self.press_layout(aim)
             }
-            Some(Aim::Plane(_)) => {}
+            Some(Aim::Plane(_) | Aim::Spread) => {}
             Some(Aim::Edge(body, n)) => {
                 let Some(part) = self.item(body).map(|i| i.part.clone()) else { return None };
                 let hole = self.design.out(body).is_some_and(|o| o.hole);

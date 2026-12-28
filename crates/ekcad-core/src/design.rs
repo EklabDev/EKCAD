@@ -565,8 +565,8 @@ impl Design {
                     }
                 }
                 Op::Sketch { sketch, .. } => {
-                    // The drawing stays where it was.
-                    sketch.follows.0.retain(|f| f.1.body.0 != id);
+                    // The drawing stays where it was, and can be changed from now on.
+                    sketch.leave(|b| b.0 == id);
                 }
                 Op::Plane { plane, .. } => {
                     if matches!(&plane.hinge, Hinge::Edge(s) if s.body.0 == id) {

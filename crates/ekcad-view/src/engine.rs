@@ -38,8 +38,10 @@ mod moving;
 mod objects;
 mod scripting;
 mod planes;
+mod projecting;
 mod signing;
 mod sketching;
+mod surfaces;
 mod tracking;
 pub use casing::{CaseEdit, CaseState, Thing};
 use casing::Casing;
@@ -62,6 +64,8 @@ use scripting::{Scripting, Scripts};
 use lighting::Lighting;
 pub use moving::{Bench, Hold, MechEdit, MechState, Now, Track};
 pub use crate::worker::Output;
+pub use surfaces::{Rough, Surface};
+use surfaces::Spread;
 pub use objects::{ObjectEdit, ObjectState, SettingState};
 pub use finishing::{Measured, Section, SectionState};
 use finishing::{Backdrop, Spot, Touch};
@@ -256,6 +260,8 @@ pub enum Command {
     /// Cuts the view open. Null closes it.
     Section { section: Option<Section> },
     ClearMeasure,
+    /// What counts as a flat face on a mesh.
+    Rough { rough: Rough },
     /// Shapes from an STL, OBJ, 3MF or STEP file.
     Bring { path: PathBuf },
     SetImport { step: StepId, scale: f64 },
@@ -436,6 +442,10 @@ pub struct State {
     pub masked: bool,
     pub section: Option<SectionState>,
     pub measured: Option<Measured>,
+    pub rough: Rough,
+    /// The face under the pointer, on a body that has none of its own.
+    pub surface: Option<Surface>,
+    pub has_meshes: bool,
     pub check: Option<Vec<Checked>>,
     pub mode: Mode,
     pub grid: f64,
@@ -643,6 +653,8 @@ pub struct Engine {
     cut: Option<Cut>,
     hot: Option<Handle>,
     hot_face: Option<(BodyId, u32)>,
+    /// The same on a body that has no faces of its own.
+    spread: Option<Spread>,
     guides: Vec<GpuVertex>,
     pending: Option<Pending>,
     /// Boxes to snap to, measured in the work plane, taken when a drag starts.
@@ -789,6 +801,7 @@ impl Engine {
             cut: None,
             hot: None,
             hot_face: None,
+            spread: None,
             guides: vec![],
             pending: None,
             targets: vec![],
@@ -1033,6 +1046,7 @@ impl Engine {
             }
             // The split form sends this as it closes, also when Sculpt opens.
             C::PreviewCut { cut } => self.cut = cut,
+            C::Rough { rough } => self.set_rough(rough),
             C::Grid { step } => self.state.grid = if step.is_finite() { step.clamp(0.0, 100.0) } else { 1.0 },
             C::Draw { action } => self.draw_with(action),
             // A panel that closes may still send something for a mode that was left.
@@ -1112,7 +1126,7 @@ impl Engine {
             C::Mode { mode } => {
                 self.state.mode = mode;
                 self.spots.clear();
-                self.hot_face = None;
+                (self.hot_face, self.spread) = (None, None);
                 self.hot_plane = None;
             }
             C::ResetPlane => (self.plane, self.plane_step) = (Placement::default(), None),
@@ -1467,7 +1481,7 @@ impl Engine {
         self.design.fit_copies();
         let design = &self.design;
         self.selection.retain(|id| design.active().iter().any(|s| s.id == id.0) && design.out(*id).is_some_and(|o| !o.removed));
-        self.hot_face = None;
+        (self.hot_face, self.spread) = (None, None);
         self.state.check = None;
         self.spots.clear();
         self.check_sign();
@@ -2349,15 +2363,25 @@ impl Engine {
 
     /// The nearest visible body under the pointer: id, place in the scene, normal, face.
     fn pick(&self, at: Vec2) -> Option<(BodyId, DVec3, DVec3, Option<u32>)> {
+        let (id, point, normal, tri) = self.pick_all(at)?;
+        Some((id, point, normal, self.item(id)?.part.tri_face.get(tri as usize).copied()))
+    }
+
+    /// The same with the triangle: id, triangle, place in the scene.
+    fn pick_tri(&self, at: Vec2) -> Option<(BodyId, u32, DVec3)> {
+        self.pick_all(at).map(|h| (h.0, h.3, h.1))
+    }
+
+    fn pick_all(&self, at: Vec2) -> Option<(BodyId, DVec3, DVec3, u32)> {
         let (eye, ray) = self.cut_ray(at)?;
         self.items
             .iter()
             .filter(|i| self.is_drawn(i))
             .filter_map(|i| {
                 let back = i.place.inverse();
-                let (d, n, face) = i.part.raycast(back.point(eye).as_vec3(), (back.rot * ray).as_vec3())?;
+                let (d, n, tri) = i.part.hit(back.point(eye).as_vec3(), (back.rot * ray).as_vec3())?;
                 let far = d as f64 * i.place.scale;
-                Some((far, (i.id, eye + ray * far, i.place.rot * n.as_dvec3(), face)))
+                Some((far, (i.id, eye + ray * far, i.place.rot * n.as_dvec3(), tri)))
             })
             .filter(|h| !self.is_cut(h.1.1))
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -2405,6 +2429,7 @@ impl Engine {
         match phase {
             Phase::Leave => {
                 (self.cursor, self.hot, self.hot_face, self.aim) = (None, None, None, None);
+                self.spread = None;
                 self.leave_blocks();
             }
             Phase::Hover => self.hover(at),
@@ -2646,17 +2671,23 @@ impl Engine {
                 }
                 None
             }
+            (Mode::Plane | Mode::Sketch, None) if self.item(id).is_some_and(|i| !i.part.is_solid() && !(i.used && self.state.mode == Mode::Sketch)) => {
+                self.find_spread(at);
+                let Some((normal, on)) = self.spread_on() else {
+                    self.state.warning = Some("No face could be made here. Try a place beside it.".into());
+                    return None;
+                };
+                let On::Face { last, .. } = &on else { return None };
+                if self.state.mode == Mode::Plane {
+                    self.plane_at_face(point, normal);
+                } else {
+                    let last = *last;
+                    self.start_sketch(on, last);
+                }
+                None
+            }
             (Mode::Plane, Some(face)) if self.item(id).is_some_and(|i| i.part.faces[face as usize].flat) => {
-                // Keep the plane's sides parallel to the bed where possible.
-                let x = level(normal);
-                let rot = DQuat::from_mat3(&glam::DMat3::from_cols(x, normal.cross(x), normal)).normalize();
-                // Line the grid up with the bed's, near the clicked point.
-                let on = normal * point.dot(normal);
-                let near = rot.inverse() * (point - on);
-                let near = DVec3::new((near.x / 5.0).round() * 5.0, (near.y / 5.0).round() * 5.0, 0.0);
-                (self.plane, self.plane_step) = (Placement { pos: on + rot * near, rot, scale: 1.0 }, None);
-                self.state.mode = Mode::Select;
-                self.hot_face = None;
+                self.plane_at_face(point, normal);
                 None
             }
             (Mode::Sketch, Some(face)) if self.item(id).is_some_and(|i| i.part.faces[face as usize].flat && !i.used) => {
@@ -2668,7 +2699,7 @@ impl Engine {
                 None
             }
             (Mode::Sketch, _) => {
-                self.state.warning = Some("Pick a flat face of a solid body, or one of the planes on the left.".into());
+                self.state.warning = Some("Pick a flat face, or one of the planes on the left.".into());
                 None
             }
             (Mode::Face, None) => {
@@ -2683,7 +2714,26 @@ impl Engine {
         }
     }
 
+    /// Works on a face from now on.
+    fn plane_at_face(&mut self, point: DVec3, normal: DVec3) {
+        // Keep the plane's sides parallel to the bed where possible.
+        let x = level(normal);
+        let rot = DQuat::from_mat3(&glam::DMat3::from_cols(x, normal.cross(x), normal)).normalize();
+        // Line the grid up with the bed's, near the clicked point.
+        let on = normal * point.dot(normal);
+        let near = rot.inverse() * (point - on);
+        let near = DVec3::new((near.x / 5.0).round() * 5.0, (near.y / 5.0).round() * 5.0, 0.0);
+        (self.plane, self.plane_step) = (Placement { pos: on + rot * near, rot, scale: 1.0 }, None);
+        self.state.mode = Mode::Select;
+        (self.hot_face, self.spread) = (None, None);
+    }
+
     fn hover(&mut self, at: Vec2) {
+        let layout = matches!(self.open_op(), Some(Op::Plane { .. } | Op::Copies { .. }));
+        let projecting = self.sketching.as_ref().is_some_and(|s| s.projects());
+        if self.live.is_some() || !projecting && (self.sketching.is_some() || !layout && !matches!(self.state.mode, Mode::Plane | Mode::Sketch)) {
+            self.spread = None;
+        }
         self.cursor = self.hit(at);
         self.hot = None;
         self.hot_face = None;
@@ -2725,6 +2775,15 @@ impl Engine {
                 self.hot_plane = self.plane_at(at, 0).filter(|p| mode != Mode::Face && p.0 < far).map(|p| p.1);
                 if self.hot_plane.is_none() {
                     self.hot_face = body.and_then(|(id, .., f)| Some((id, f?)));
+                }
+                if matches!(mode, Mode::Plane | Mode::Sketch) {
+                    // What a later step has used cannot be drawn on.
+                    let used = mode == Mode::Sketch && body.is_some_and(|b| self.item(b.0).is_none_or(|i| i.used));
+                    if self.hot_plane.is_some() || self.hot_face.is_some() || used {
+                        self.spread = None;
+                    } else {
+                        self.find_spread(at);
+                    }
                 }
             }
         }
@@ -2960,6 +3019,8 @@ impl Engine {
             masked: self.live.as_ref().is_some_and(|l| l.mesh.has_mask()),
             section: self.section_state(),
             measured: self.measured(),
+            surface: self.surface(),
+            has_meshes: self.has_meshes(),
             triangles: self.live.as_ref().map_or(0, |l| l.mesh.tris.len()),
             busy: self.state.busy.clone().or_else(|| (!settled).then(|| "Rebuilding".into())).or_else(|| self.scripts.busy()),
             can_undo: self.sketching.as_ref().map_or(self.open.is_some() || !self.undo.is_empty(), |s| s.can_undo().0),
@@ -3324,6 +3385,8 @@ impl Engine {
         if let Some((id, face)) = self.hot_face {
             self.shade_face(id, face, &mut f);
         }
+        self.draw_spread(&mut f);
+        self.draw_aim(&mut f);
         self.draw_planes(&mut f);
         self.draw_features(&mut f);
         self.draw_backdrop(backdrop.as_deref(), &mut f);

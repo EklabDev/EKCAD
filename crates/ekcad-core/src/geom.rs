@@ -2,13 +2,15 @@
 //! mix the two. Exact solids stay exact until a mesh is involved.
 
 use crate::color;
+use crate::patch::{Made, Mark, Patch};
 use crate::mesh::{Aabb, GpuVertex, Rgba, SculptMesh, TriMesh, ray_triangle};
 use cadrum::{Boolean, Color, Solid, Tessellation};
 use glam::{DAffine3, DQuat, DVec3, Vec3};
 use manifold3d::{Manifold, MeshGL};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Position, rotation and one overall scale.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,11 +102,17 @@ pub struct Part {
     pub tri_face: Vec<u32>,
     pub faces: Vec<Face>,
     pub edges: Vec<Rim>,
+    /// The edges around each face.
+    pub sides: Vec<Vec<u32>>,
     pub bounds: Aabb,
     /// Places that need a look, such as where sculpting got lost.
     pub marks: Vec<Vec3>,
     /// What of it has to stay when it is sculpted, for parts that have to fit.
     pub keep: Option<Arc<crate::guard::Keep>>,
+    /// The boxes around every so many triangles, for finding what a ray hits.
+    pub(crate) blocks: OnceLock<Vec<Aabb>>,
+    /// Faces made at places of a mesh, as they are asked for again and again.
+    pub(crate) patches: Mutex<Vec<(Mark, Vec3, Option<Arc<Patch>>)>>,
 }
 
 /// A part placed in the world, as an input to an operation.
@@ -296,7 +304,15 @@ impl Part {
         let gap = (exact.min - drawn.min).abs().max((exact.max - drawn.max).abs()).max_element();
         let bounds = if gap < 0.05 { exact } else { drawn };
         let mut edges = Vec::new();
+        let mut around: Vec<Vec<u32>> = Vec::new();
         for s in &solids {
+            let number: HashMap<u64, u32> = s.iter_edge().enumerate().map(|(i, e)| (e.id(), (edges.len() + i) as u32)).collect();
+            around.extend(s.iter_face().map(|f| {
+                let mut own: Vec<u32> = f.iter_edge().filter_map(|e| number.get(&e.id()).copied()).collect();
+                own.sort_unstable();
+                own.dedup();
+                own
+            }));
             let mut sides: HashMap<u64, usize> = HashMap::new();
             s.iter_face().flat_map(|f| f.iter_edge()).for_each(|e| *sides.entry(e.id()).or_default() += 1);
             edges.extend(s.iter_edge().map(|e| Rim {
@@ -304,7 +320,8 @@ impl Part {
                 seam: sides.get(&e.id()).is_none_or(|n| *n < 2),
             }));
         }
-        Ok(Self { geom: Geom::Solid(Mutex::new(solids)), vertices, tris, tri_face, faces, edges, bounds, marks: vec![], keep: None })
+        let sides = around;
+        Ok(Self { geom: Geom::Solid(Mutex::new(solids)), vertices, tris, tri_face, faces, edges, sides, bounds, marks: vec![], keep: None, patches: Default::default(), blocks: Default::default() })
     }
 
     pub fn mesh(mut mesh: TriMesh, color: Option<u8>) -> Result<Self, String> {
@@ -323,7 +340,7 @@ impl Part {
         }
         let tris = (0..mesh.tris.len() as u32).map(|t| [t * 3, t * 3 + 1, t * 3 + 2]).collect();
         let bounds = mesh.bounds();
-        Ok(Self { geom: Geom::Mesh(mesh), vertices, tris, tri_face: vec![], faces: vec![], edges: vec![], bounds, marks: vec![], keep: None })
+        Ok(Self { geom: Geom::Mesh(mesh), vertices, tris, tri_face: vec![], faces: vec![], edges: vec![], sides: vec![], bounds, marks: vec![], keep: None, patches: Default::default(), blocks: Default::default() })
     }
 
     /// A mesh whose rounded surfaces look smooth. Only corners sharper than this look crisp.
@@ -366,7 +383,7 @@ impl Part {
 
     pub fn sculpt(mesh: Arc<SculptMesh>) -> Self {
         let bounds = mesh.bounds();
-        Self { geom: Geom::Sculpt(mesh), vertices: vec![], tris: vec![], tri_face: vec![], faces: vec![], edges: vec![], bounds, marks: vec![], keep: None }
+        Self { geom: Geom::Sculpt(mesh), vertices: vec![], tris: vec![], tri_face: vec![], faces: vec![], edges: vec![], sides: vec![], bounds, marks: vec![], keep: None, patches: Default::default(), blocks: Default::default() }
     }
 
     /// The same shape once more, so that it can be painted on its own.
@@ -383,9 +400,12 @@ impl Part {
             tri_face: self.tri_face.clone(),
             faces: self.faces.clone(),
             edges: self.edges.clone(),
+            sides: self.sides.clone(),
             bounds: self.bounds,
             marks: self.marks.clone(),
             keep: self.keep.clone(),
+            patches: Default::default(),
+            blocks: Default::default(),
         }
     }
 
@@ -487,24 +507,74 @@ impl Part {
         Ok(out)
     }
 
+    /// A point and the normal of a flat face, also of one made on a mesh.
+    pub fn face_plane(&self, face: &FaceRef) -> Option<(DVec3, DVec3)> {
+        match &face.mark {
+            Some(m) if !self.is_solid() => self.patch(m, face.normal).map(|p| (p.point, p.normal)),
+            _ => self.flat_face(face.find(&self.faces)?),
+        }
+    }
+
+    /// An edge, also one around a face made on a mesh.
+    pub fn rim(&self, e: &EdgeRef) -> Option<Rim> {
+        match &e.on {
+            None => self.edges.get(e.find(&self.edges)?).cloned(),
+            Some(made) => self.rim_of(e, made),
+        }
+    }
+
+    /// All edges around a face.
+    pub fn rims(&self, face: &FaceRef) -> Vec<(EdgeRef, Rim)> {
+        if let Some(m) = face.mark.as_ref().filter(|_| !self.is_solid()) {
+            return self.patch(m, face.normal).map(|p| self.rims_of(face, &p)).unwrap_or_default();
+        }
+        let own = face.find(&self.faces).and_then(|n| self.sides.get(n));
+        let own = own.into_iter().flatten().filter(|e| !self.edges[**e as usize].seam);
+        own.map(|e| (EdgeRef::new(&self.edges, *e), self.edges[*e as usize].clone())).collect()
+    }
+
     /// Nearest hit of a ray in the part's own coordinates: distance, normal, face.
     pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3, Option<u32>)> {
+        self.hit(origin, dir).map(|h| (h.0, h.1, self.tri_face.get(h.2 as usize).copied()))
+    }
+
+    /// The same with the triangle that was hit.
+    pub fn hit(&self, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3, u32)> {
         self.bounds.ray(origin, dir.recip())?;
         if let Geom::Sculpt(m) = &self.geom {
-            return m.raycast(origin, dir).map(|h| (h.distance, h.normal, None));
+            return m.raycast(origin, dir).map(|h| (h.distance, h.normal, h.tri));
         }
+        const BLOCK: usize = 1024;
+        let corner = |i: &u32| self.vertices[*i as usize].position;
+        let blocks = self.blocks.get_or_init(|| {
+            let around = |l: &[[u32; 3]]| {
+                let b = Aabb::of(l.iter().flatten().map(corner));
+                let more = b.min.abs().max(b.max.abs()) * 1e-6 + 1e-6;
+                Aabb { min: b.min - more, max: b.max + more }
+            };
+            self.tris.par_chunks(BLOCK).map(around).collect()
+        });
+        let inv = dir.recip();
+        let mut near: Vec<(f32, usize)> = blocks.iter().enumerate().filter_map(|(i, b)| Some((b.ray(origin, inv)?, i * BLOCK))).collect();
+        near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut best: Option<(f32, usize)> = None;
-        for (i, t) in self.tris.iter().enumerate() {
-            let [a, b, c] = t.map(|i| self.vertices[i as usize].position);
-            if let Some((d, ..)) = ray_triangle(origin, dir, a, b, c)
-                && best.is_none_or(|b| d < b.0)
-            {
-                best = Some((d, i));
+        for (from, first) in near {
+            if best.is_some_and(|b| b.0 < from) {
+                break;
+            }
+            for (i, t) in self.tris[first..].iter().take(BLOCK).enumerate() {
+                let [a, b, c] = t.map(|i| corner(&i));
+                // Of two at the same distance, the first in the list.
+                if let Some((d, ..)) = ray_triangle(origin, dir, a, b, c)
+                    && best.is_none_or(|b| (d, first + i) < b)
+                {
+                    best = Some((d, first + i));
+                }
             }
         }
         best.map(|(d, i)| {
             let [a, b, c] = self.tris[i].map(|i| self.vertices[i as usize].position);
-            (d, (b - a).cross(c - a).normalize_or(Vec3::Z), self.tri_face.get(i).copied())
+            (d, (b - a).cross(c - a).normalize_or(Vec3::Z), i as u32)
         })
     }
 }
@@ -516,12 +586,20 @@ pub struct FaceRef {
     pub count: u32,
     pub center: Vec3,
     pub normal: Vec3,
+    /// On a body that has no faces of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Mark>,
 }
 
 impl FaceRef {
+    /// A face of a mesh.
+    pub fn made(mark: Mark, patch: &Patch) -> Self {
+        Self { index: 0, count: 0, center: patch.point.as_vec3(), normal: patch.normal.as_vec3(), mark: Some(mark) }
+    }
+
     pub fn new(faces: &[Face], index: u32) -> Self {
         let f = &faces[index as usize];
-        Self { index, count: faces.len() as u32, center: f.center, normal: f.normal }
+        Self { index, count: faces.len() as u32, center: f.center, normal: f.normal, mark: None }
     }
 
     /// While the number of faces is unchanged a face keeps its place in the
@@ -545,10 +623,13 @@ pub struct EdgeRef {
     pub middle: Vec3,
     /// From one end to the other, or zero for closed edges.
     pub along: Vec3,
+    /// The face it goes around, on a body that has no edges of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Box<Made>>,
 }
 
 impl EdgeRef {
-    fn shape(e: &Rim) -> (Vec3, Vec3) {
+    pub(crate) fn shape(e: &Rim) -> (Vec3, Vec3) {
         let n = e.points.len();
         let middle = e.points.iter().sum::<Vec3>() / n.max(1) as f32;
         (middle, if n > 1 { (e.points[n - 1] - e.points[0]).normalize_or_zero() } else { Vec3::ZERO })
@@ -556,7 +637,7 @@ impl EdgeRef {
 
     pub fn new(edges: &[Rim], index: u32) -> Self {
         let (middle, along) = Self::shape(&edges[index as usize]);
-        Self { index, count: edges.len() as u32, middle, along }
+        Self { index, count: edges.len() as u32, middle, along, on: None }
     }
 
     /// Works like `FaceRef::find`, with the direction in place of the normal.
@@ -569,8 +650,12 @@ impl EdgeRef {
         if edges.len() == self.count as usize && edges.get(i).is_some_and(alike) {
             return Some(i);
         }
-        let far = |e: &Rim| Self::shape(e).0.distance_squared(self.middle);
-        (0..edges.len()).filter(|&i| alike(&edges[i])).min_by(|&a, &b| far(&edges[a]).total_cmp(&far(&edges[b])))
+        let far = |i: usize| Self::shape(&edges[i]).0.distance_squared(self.middle);
+        let best = (0..edges.len()).filter(|&i| alike(&edges[i])).min_by(|&a, &b| far(a).total_cmp(&far(b)));
+        // A side that only leans more than before is still the same one.
+        let leans = |e: &Rim| !e.seam && Self::shape(e).1.dot(self.along).abs() > 0.3;
+        let same = edges.len() == self.count as usize && edges.get(i).is_some_and(leans);
+        if same && best.is_none_or(|b| far(i) <= far(b)) { Some(i) } else { best }
     }
 }
 
