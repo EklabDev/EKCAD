@@ -129,6 +129,13 @@ impl Evaluator {
                 out.sketches.insert(step.id, drawing);
                 continue;
             }
+            if let Op::Voronoi { source, cells, .. } = &step.op {
+                if let Some(drawing) = self.pattern(step.id, source.as_ref(), cells, &design.parameters, &mut out) {
+                    keys.insert(step.id, drawing.key);
+                    out.sketches.insert(step.id, drawing);
+                }
+                continue;
+            }
             if let Op::Plane { plane, .. } = &step.op {
                 let base = self.spot(step.id, &plane.on, &mut out);
                 let values = step.op.formulas().into_iter().map(|f| evaluate(f, &design.parameters)).collect::<Result<Vec<_>, _>>();
@@ -355,6 +362,69 @@ impl Evaluator {
         }
     }
 
+    /// Fills a face or areas with cells. If that fails, the last good state stays.
+    fn pattern(&mut self, id: StepId, source: Option<&crate::voronoi::Source>, cells: &crate::voronoi::Cells, names: &Names, out: &mut Evaluated) -> Option<Arc<Drawing>> {
+        use crate::voronoi::{self, Settings, Source};
+        let old = self.drawings.get(&id).cloned();
+        let mut find = || -> Result<(Vec<crate::outline::Loops>, Placement, f64), String> {
+            match source {
+                None => Err("Pick a flat face or a closed area of a sketch.".into()),
+                Some(Source::Face { body, face, right, last, .. }) => {
+                    let b = out.bodies.iter().find(|b| b.id == *body).ok_or("The body this is on is missing or turned off.")?;
+                    let plane = plane_on(&b.part, face, *right, &b.place);
+                    self.planes.insert(id, plane.or(self.planes.get(&id).copied()).unwrap_or(*last));
+                    let plane = plane.ok_or("The face this is on is gone.")?;
+                    Ok((voronoi::face_areas(&b.part, face, &b.place, &plane)?, plane, sink_of(b, face)))
+                }
+                Some(Source::Kept { areas, .. }) if areas.is_empty() => Err("The face this was on is gone. Edit it and pick another one.".into()),
+                Some(Source::Kept { areas, plane }) => {
+                    self.planes.insert(id, *plane);
+                    Ok((areas.clone(), *plane, 0.0))
+                }
+                Some(Source::Areas { of }) => {
+                    // It may have been on a face before.
+                    self.planes.remove(&id);
+                    let d = out.sketches.get(&of.sketch).ok_or("The sketch this uses is missing or turned off.")?;
+                    Ok((feature::loops(of, d)?, d.plane, d.sink))
+                }
+            }
+        };
+        let found = find();
+        // Where it is does not depend on whether the cells can be made.
+        let plane = found.as_ref().ok().map(|f| f.1).or(self.planes.get(&id).copied()).or(old.as_ref().map(|d| d.plane));
+        let made = found.and_then(|(areas, plane, sink)| {
+            let values = cells.formulas().into_iter().map(|f| evaluate(f, names)).collect::<Result<Vec<_>, _>>()?;
+            let settings = Settings::new(&values)?;
+            let mut h = DefaultHasher::new();
+            (RECIPE, "voronoi", sink.to_bits(), settings.even, settings.variation).hash(&mut h);
+            [settings.size, settings.bars, settings.edge, settings.round].map(f64::to_bits).hash(&mut h);
+            for l in areas.iter().flat_map(|a| std::iter::once(&a.outer).chain(&a.holes)) {
+                l.len().hash(&mut h);
+                l.iter().flat_map(|g| g.flat()).for_each(|p| p.to_array().map(f64::to_bits).hash(&mut h));
+            }
+            let key = h.finish();
+            let outline = match old.as_ref().filter(|d| d.key == key) {
+                Some(d) if d.plane == plane => return Ok(d.clone()),
+                Some(d) => d.outline.clone(),
+                None => std::panic::catch_unwind(|| voronoi::build(&areas, &settings).map(|p| Arc::new(Outline::given(p.bars, p.cells, areas.clone()))))
+                    .unwrap_or_else(|_| Err("This pattern failed inside the geometry code.".into()))?,
+            };
+            Ok(Arc::new(Drawing { sketch: Sketch::default(), plane, outline, freedom: Freedom::default(), key, sink }))
+        });
+        match made {
+            Ok(d) => {
+                self.drawings.insert(id, d.clone());
+                Some(d)
+            }
+            Err(e) => {
+                out.problems.insert(id, e);
+                let d = old?;
+                let plane = plane.unwrap_or(d.plane);
+                Some(Arc::new(Drawing { sketch: Sketch::default(), plane, outline: d.outline.clone(), freedom: Freedom::default(), key: d.key, sink: d.sink }))
+            }
+        }
+    }
+
     /// Solves a sketch and finds its areas. If that fails, the last good state stays.
     fn draw(&mut self, id: StepId, on: &On, sketch: &Sketch, names: &Names, out: &mut Evaluated) -> Arc<Drawing> {
         let plane = self.spot(id, on, out);
@@ -373,10 +443,7 @@ impl Evaluator {
             v.hash(&mut h);
         }
         let sink = match on {
-            On::Face { body, face: FaceRef { mark: Some(m), normal, .. }, .. } => {
-                let body = out.bodies.iter().find(|b| b.id == *body);
-                body.and_then(|b| Some((b.part.patch(m, *normal)?.off * b.place.scale).min(1.0) + 0.002)).unwrap_or(0.0)
-            }
+            On::Face { body, face, .. } => out.bodies.iter().find(|b| b.id == *body).map_or(0.0, |b| sink_of(b, face)),
             _ => 0.0,
         };
         if sink > 0.0 {
@@ -424,6 +491,12 @@ impl Evaluator {
             }
         }
     }
+}
+
+/// How far something has to start inside a face that is made of triangles.
+fn sink_of(b: &Body, face: &FaceRef) -> f64 {
+    let patch = face.mark.as_ref().and_then(|m| b.part.patch(m, face.normal));
+    patch.map_or(0.0, |p| (p.off * b.place.scale).min(1.0) + 0.002)
 }
 
 /// Where a sketch on a face is. The body's own origin decides where on the
@@ -691,7 +764,7 @@ fn make_mechanism(step: &Step, m: &crate::mechanism::Mechanism) -> Result<Made, 
 /// All areas of a sketch together, as plain outlines.
 fn drawn(sketches: &HashMap<StepId, Arc<Drawing>>, id: Option<StepId>) -> Option<crate::planar::Loops> {
     let o = &sketches.get(&id?)?.outline;
-    let all: Vec<usize> = (0..o.regions.len()).collect();
+    let all = o.drawn();
     let flat = |l: &[crate::outline::Seg]| {
         let mut p: Vec<glam::DVec2> = l.iter().flat_map(|s| s.flat()).collect();
         p.dedup_by(|a, b| a.distance(*b) < 1e-6);
@@ -900,7 +973,7 @@ fn make_new(step: &Step, inputs: &[Body], values: &[f64], sketches: &HashMap<Ste
             let (part, note) = crate::blocks::build(blocks)?;
             Ok((vec![step.outs[0].color.map_or_else(|| part.copy(), |c| part.recolored(c))], note))
         }
-        Op::Sketch { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Head { .. } | Op::Map { .. } => Err("This makes no body of its own.".into()),
+        Op::Sketch { .. } | Op::Voronoi { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Head { .. } | Op::Map { .. } => Err("This makes no body of its own.".into()),
         Op::Stretch { by, shift, .. } => Ok((vec![finish(inputs[0].part.stretched(*by, *shift)?, 0)?], None)),
         Op::Feature { form, join, .. } => {
             let plane = form.profiles().first().and_then(|p| sketches.get(&p.sketch)).map(|d| d.plane).unwrap_or_default();
@@ -912,14 +985,16 @@ fn make_new(step: &Step, inputs: &[Body], values: &[f64], sketches: &HashMap<Ste
             if reach == 0.0 && matches!(form, feature::Form::Extrude { through: true, .. }) {
                 return Err("There is no body to go through. Set a distance.".into());
             }
-            let tool = feature::build(form, *join, values, sketches, reach)?;
+            let exact = inputs.first().is_none_or(|b| b.part.is_solid());
+            let tool = feature::build(form, *join, values, sketches, reach, exact)?;
+            let mesh = (exact && matches!(tool, feature::Tool::Fine(_))).then(|| feature::MANY.to_string());
             match inputs.first() {
                 Some(body) => {
                     let (part, note) = feature::join(*join, &body.placed(), tool, &plane)?;
-                    Ok((vec![finish(part, 0)?], note))
+                    Ok((vec![finish(part, 0)?], note.or(mesh)))
                 }
                 None if *join != Join::New => Err("Pick the body this changes.".into()),
-                None => Ok((vec![Part::solid(tool, Some(out.color.unwrap_or(0)), &out.faces)?], None)),
+                None => Ok((vec![tool.part(out.color.unwrap_or(0), &out.faces)?], mesh)),
             }
         }
         Op::Edges { kind, edges, .. } => Ok((vec![finish(feature::finish(*kind, &inputs[0].placed(), edges, values[0])?, 0)?], None)),

@@ -516,6 +516,29 @@ pub struct DrawSketch {
     pub shapes: Vec<Drawn>,
 }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawPattern {
+    pub name: Option<String>,
+    /// The flat face to fill. Its holes are left out.
+    pub on_face: Option<OnFace>,
+    /// Instead of a face: a sketch whose areas are filled.
+    pub sketch: Option<String>,
+    pub areas: Option<Areas>,
+    /// From one cell to the next. 8 if left out.
+    pub cell_size: Option<Amount>,
+    /// 1.2 if left out.
+    pub bar_width: Option<Amount>,
+    /// The solid border. 2 if left out.
+    pub border: Option<Amount>,
+    /// 0 to 100 percent. 30 if left out.
+    pub rounding: Option<Amount>,
+    /// 0 to 20, how alike the cells are. 2 if left out.
+    pub evenness: Option<Amount>,
+    /// Another number places the cells differently.
+    pub variation: Option<Amount>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum SolidHow {
@@ -552,7 +575,7 @@ pub struct MakeSolid {
     pub how: SolidHow,
     /// The sketch, such as "s5". For loft two or more, in order.
     pub sketch: Ids,
-    /// "filled" takes the outlines and leaves the shapes inside them open, as holes. "all" takes every area. filled if left out.
+    /// "filled" takes the outlines and leaves the shapes inside them open, as holes. "all" takes every area. filled if left out. Of a pattern, "bars" or "cells", and bars if left out.
     pub areas: Option<Areas>,
     /// For extrude: how far. 10 if left out. A negative number goes the other way.
     pub distance: Option<Amount>,
@@ -1034,6 +1057,7 @@ tools! {
     CombineBodies(CombineBodies), "combine_bodies", "Combine bodies", Changes, "Joins bodies, cuts holes, keeps what overlaps, or takes a group apart. The bodies stay adjustable inside the result.";
     SplitBody(SplitBody), "split_body", "Split a body", Changes, "Cuts a body in two, for example to print it in halves, or takes apart one that holds several separate objects.";
     DrawSketch(DrawSketch), "draw_sketch", "Draw a sketch", Changes, "Draws closed shapes on a plane or on a face of a solid, for make_solid. The answer lists the areas they make. Shapes inside others make holes.";
+    DrawPattern(DrawPattern), "draw_pattern", "Draw a Voronoi pattern", Changes, "Fills a flat face or areas of a sketch with irregular cells and bars between them. make_solid then raises the bars, or cuts the cells out to make a grille.";
     MakeSolid(MakeSolid), "make_solid", "Make a solid from a sketch", Changes, "Extrudes, revolves, sweeps or lofts areas of sketches, as a new body or as a change to one.";
     FinishBody(FinishBody), "finish_body", "Round, bevel or hollow", Changes, "Rounds or bevels edges of a solid, or hollows it out.";
     Measure(Measure), "measure", "Measure", Looks, "Sizes of a body, a face or an edge, or the distance between two of them. Use it to check that parts fit.";

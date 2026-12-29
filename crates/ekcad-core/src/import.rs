@@ -583,7 +583,7 @@ fn round(p: &[DVec2]) -> Option<Seg> {
 /// The areas of a sketch that count as painted. Something inside a closed line
 /// is painted, a hole in it is not, an island in the hole is again.
 pub fn areas(o: &Outline) -> Vec<Loops> {
-    let all: Vec<Loops> = (0..o.regions.len())
+    let all: Vec<Loops> = o.drawn().into_iter()
         .map(|r| {
             let l = o.loops(&[r]);
             l.iter()

@@ -583,9 +583,19 @@ impl Part {
         if let Some(m) = face.mark.as_ref().filter(|_| !self.is_solid()) {
             return self.patch(m, face.normal).map(|p| self.rims_of(face, &p)).unwrap_or_default();
         }
+        self.rim_numbers(face).into_iter().map(|e| (EdgeRef::new(&self.edges, e), self.edges[e as usize].clone())).collect()
+    }
+
+    /// The edges around a face of a solid, by number.
+    pub fn rim_numbers(&self, face: &FaceRef) -> Vec<u32> {
         let own = face.find(&self.faces).and_then(|n| self.sides.get(n));
-        let own = own.into_iter().flatten().filter(|e| !self.edges[**e as usize].seam);
-        own.map(|e| (EdgeRef::new(&self.edges, *e), self.edges[*e as usize].clone())).collect()
+        own.into_iter().flatten().copied().filter(|e| !self.edges[*e as usize].seam).collect()
+    }
+
+    /// Points on an edge as the kernel has them. Those for drawing are rounded.
+    pub fn exact_rim(&self, index: u32) -> Vec<DVec3> {
+        let drawn = || self.edges[index as usize].points.iter().map(|p| p.as_dvec3()).collect();
+        self.kernel_edge(index as usize, |e| e.approximation_segments(CLOSE)).filter(|p| p.len() > 1).unwrap_or_else(drawn)
     }
 
     /// Nearest hit of a ray in the part's own coordinates: distance, normal, face.

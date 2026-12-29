@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ADDONS } from "./addons";
 import { listen } from "@tauri-apps/api/event";
 import { draw, licenses, make, type Row, send, type State, type Tool, useCatalog, useEngine } from "./engine";
 import { dropDrafts, hasDrafts, moveDrafts, openDrafts, saveDrafts, settleDrafts, useDrafts } from "./drafts";
@@ -94,6 +95,10 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   useEffect(() => {
     if (plugin && pluginsOff.includes(plugin.key)) switchPlugin(plugin.key, true);
   }, [plugin?.key]);
+  const addon = ADDONS.find((a) => feature && a.steps.includes(feature.kind));
+  useEffect(() => {
+    if (addon && pluginsOff.includes(addon.key)) switchPlugin(addon.key, true);
+  }, [addon?.key]);
   useEffect(() => void getCurrentWindow().setTitle(`${name}${state.unsaved ? " (edited)" : ""}`), [name, state.unsaved]);
   useEffect(() => {
     if (state.warning) afterSave.current = null;
@@ -445,7 +450,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
       : plugin
         ? pluginColumns()
             : feature
-              ? [whole("Feature", <FeaturePanel state={state} />)]
+              ? [whole("Feature", <FeaturePanel state={state} color={color} />)]
               : [
                 ...(state.selection.length > 0
                     ? [
@@ -688,6 +693,10 @@ function PluginDialog({ state, onClose }: { state: State; onClose: () => void })
   const off = usePluginsOff();
   const { all } = useModes();
   const { pinned, free } = usePins();
+  const stepsOf = (kinds: string[]) => {
+    const own = state.steps.filter((s) => kinds.includes(s.kind)).length;
+    return own > 0 && `. ${own === 1 ? "1 step" : `${own} steps`} in this design`;
+  };
   return (
     <Dialog title="Plugins" onClose={onClose}>
       <ul className="plugins">
@@ -698,7 +707,6 @@ function PluginDialog({ state, onClose }: { state: State; onClose: () => void })
           </li>
         ))}
         {all.map((p, i) => {
-          const own = state.steps.filter((s) => p.steps.includes(s.kind)).length;
           const on = !off.includes(p.key);
           return (
             <li key={p.key}>
@@ -711,7 +719,7 @@ function PluginDialog({ state, onClose }: { state: State; onClose: () => void })
                     switchPlugin(p.key, e.target.checked);
                   }}
                 />
-                <span>{p.name}<small>{p.about}{own > 0 && `. ${own === 1 ? "1 step" : `${own} steps`} in this design`}</small></span>
+                <span>{p.name}<small>{p.about}{stepsOf(p.steps)}</small></span>
               </label>
               <button
                 aria-pressed={pinned(p)}
@@ -728,6 +736,15 @@ function PluginDialog({ state, onClose }: { state: State; onClose: () => void })
             </li>
           );
         })}
+        {ADDONS.map((a) => (
+          <li key={a.key}>
+            <label>
+              <input type="checkbox" checked={!off.includes(a.key)} onChange={(e) => switchPlugin(a.key, e.target.checked)} />
+              <span>{a.name}<small>{a.about}{stepsOf(a.steps)}</small></span>
+            </label>
+            <em>In Build and Sketch</em>
+          </li>
+        ))}
       </ul>
       <p>The bar has {PLACES} places for pinned plugins, in this order. The others are behind More.</p>
       <p>A design keeps everything in it when a plugin is off. Editing a step of a plugin switches that plugin on again.</p>

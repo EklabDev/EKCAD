@@ -62,4 +62,5 @@ pub mod transfer;
 pub mod trace;
 pub mod grips;
 pub mod track;
+pub mod voronoi;
 pub mod ways;

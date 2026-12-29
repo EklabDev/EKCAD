@@ -170,6 +170,7 @@ const ICONS: Record<string, string> = {
   sculpt: "M4 18c4 0 3-6 7-6s2 6 9 6M14 9l6-6 1 1-6 6z",
   sketch: "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",
   extrude: "M4 17l8-3 8 3-8 4zM12 14V3M8.500 6.500L12 3l3.500 3.500",
+  voronoi: "M4 4h16v16H4zM4 10l6 2 3-8M10 12l-2 8M10 12l6 3 4-4M16 15l1 5",
   revolve: "M12 3v18M14 7h5v8h-5zM9 6c-7 2-7 10 0 12M9 18l-3-1M9 18l-2 2",
   sweep: "M4 14a3 3 0 106 0 3 3 0 00-6 0M7 11c0-6 4-7 13-7M10 14c0-4 3-5 10-5",
   loft: "M4 20h16L15 5H9zM9 5h6",

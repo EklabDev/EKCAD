@@ -45,6 +45,8 @@ pub struct Patch {
     /// The loop that each of them belongs to.
     pub ring_of: Vec<u32>,
     pub rings: Vec<Ring>,
+    /// The corners of every loop, with the face on their left.
+    pub loops: Vec<Vec<Vec3>>,
     /// Triangles that cover it, for showing it.
     pub cover: Vec<[Vec3; 3]>,
 }
@@ -328,6 +330,7 @@ fn grow(part: &Part, seed: u32, mark: &Mark) -> Option<Patch> {
         rims,
         ring_of,
         rings,
+        loops: plain.iter().map(|l| l.iter().map(|p| lift(*p)).collect()).collect(),
         cover,
     })
 }

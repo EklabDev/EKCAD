@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { known, off } from "./addons";
 import { BenchView, type MechTool } from "./BenchView";
 import { BoardView, CasePanel, casePicked, CaseTools, current, nudgeThing, picked, thing, tool } from "./Case";
 import type { Column } from "./Columns";
@@ -508,8 +509,6 @@ export const openPlugin = (state: State) => PLUGINS.find((p) => p.isOpen(state))
 
 // ---- Which of them there are, and where ----
 
-const known = (v: unknown) => Array.isArray(v) && v.every((k) => typeof k === "string");
-const off = kept<string[]>("ekcad.plugins.off", [], known);
 export const usePluginsOff = off.use;
 
 /** Build, Sketch and Sculpt always have their place in the bar. These are left. */

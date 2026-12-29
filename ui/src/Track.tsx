@@ -450,16 +450,17 @@ function Colors({ f, put, catalog, side }: { f: TrackFields; put: Put; catalog: 
 }
 
 function SketchChoice({ label, value, sketches, onChange }: { label: string; value: number | null; sketches: State["sketches"]; onChange: (id: number | null) => void }) {
+  const own = sketches.filter((s) => s.kind === "sketch");
   return (
     <>
       <label className="choice">
         {label}
         <select value={value ?? ""} onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}>
           <option value="">Choose a sketch…</option>
-          {sketches.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          {own.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
       </label>
-      {sketches.length === 0 && <p className="hint">Draw it in Sketch first. The origin is the middle of the underside.</p>}
+      {own.length === 0 && <p className="hint">Draw it in Sketch first. The origin is the middle of the underside.</p>}
     </>
   );
 }

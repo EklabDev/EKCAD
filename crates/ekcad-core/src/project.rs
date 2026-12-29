@@ -29,10 +29,6 @@ const ROUND: f64 = 96.0;
 /// Closer than this counts as the same place.
 const SAME: f64 = 1e-3;
 
-fn near(v: f64) -> f64 {
-    (v * 1e4).round() / 1e4
-}
-
 /// How high the centre of an arc is above the line between its ends.
 fn height(a: DVec2, b: DVec2, center: DVec2) -> f64 {
     (b - a).perp_dot(center - a) / a.distance(b)
@@ -77,7 +73,18 @@ fn ring(p: &[DVec3], closed: bool) -> Option<(DVec3, DVec3, f64)> {
 
 /// Brings an edge onto the plane that `to` leads to.
 pub fn cast(points: &[Vec3], to: &Placement) -> Option<Cast> {
-    let p: Vec<DVec3> = points.iter().map(|p| to.point(p.as_dvec3())).collect();
+    onto(points.iter().map(|p| to.point(p.as_dvec3())).collect(), to, 1e4)
+}
+
+/// The same for exact points, which are not rounded.
+pub fn cast_exact(points: &[DVec3], to: &Placement) -> Option<Cast> {
+    onto(points.iter().map(|p| to.point(*p)).collect(), to, 1e10)
+}
+
+/// `steps` is how many places a millimetre has.
+fn onto(p: Vec<DVec3>, to: &Placement, steps: f64) -> Option<Cast> {
+    let near = |v: f64| (v * steps).round() / steps;
+    let tidy = |p: DVec3| DVec2::new(near(p.x), near(p.y));
     let (first, last) = (*p.first()?, *p.last()?);
     if p.len() < 2 {
         return None;

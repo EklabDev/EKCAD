@@ -1179,13 +1179,14 @@ impl Engine {
             C::Delete => {
                 let ids = self.movable();
                 if !ids.is_empty() {
-                    let spots = self.plane_spots();
+                    let (spots, filled) = (self.plane_spots(), self.all_filled());
                     // A case goes when all the pieces it really has are gone.
                     let left = |id: StepId| self.shown.bodies.iter().any(|b| b.id.0 == id && !ids.contains(&b.id));
                     let empty: Vec<StepId> = self.design.steps.iter().filter(|s| has_places(&s.op) && ids.iter().any(|i| i.0 == s.id) && !left(s.id)).map(|s| s.id).collect();
                     self.change(|d, s| {
-                        empty.iter().for_each(|id| d.remove_step(*id));
                         d.note_planes(|id| spots.get(&id).copied());
+                        d.note_patterns(|id| filled.get(&id).cloned());
+                        empty.iter().for_each(|id| d.remove_step(*id));
                         ids.iter().for_each(|&id| d.remove_body(id));
                         s.clear();
                     });
@@ -1337,9 +1338,10 @@ impl Engine {
             }),
 
             C::RemoveStep { step } => {
-                let spots = self.plane_spots();
+                let (spots, filled) = (self.plane_spots(), self.all_filled());
                 self.change(|d, _| {
                     d.note_planes(|id| spots.get(&id).copied());
+                    d.note_patterns(|id| filled.get(&id).cloned());
                     d.remove_step(step);
                 })
             }
@@ -1386,7 +1388,7 @@ impl Engine {
                 Some(Op::Map { .. }) => self.open_map(Some(step)),
                 Some(Op::Blocks { .. }) => self.open_blocks(Some(step)),
                 Some(Op::Scad { .. }) => self.open_scad(Some(step)),
-                Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. }) => {
+                Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Voronoi { .. }) => {
                     self.open_step(step)
                 }
                 Some(op) if lighting::is_ours(op) => self.open_light(Some(step)),
@@ -1397,7 +1399,7 @@ impl Engine {
                 _ => {}
             },
             C::SetSketch { step, name, hidden } => self.change(|d, _| {
-                if let Some(Op::Sketch { name: n, hidden: h, .. } | Op::Plane { name: n, hidden: h, .. }) = d.step_mut(step).map(|s| &mut s.op) {
+                if let Some(Op::Sketch { name: n, hidden: h, .. } | Op::Voronoi { name: n, hidden: h, .. } | Op::Plane { name: n, hidden: h, .. }) = d.step_mut(step).map(|s| &mut s.op) {
                     if let Some(new) = name.map(|n| n.trim().chars().take(80).collect::<String>()).filter(|n| !n.is_empty()) {
                         *n = new;
                     }
@@ -2731,7 +2733,7 @@ impl Engine {
     }
 
     fn hover(&mut self, at: Vec2) {
-        let layout = matches!(self.open_op(), Some(Op::Plane { .. } | Op::Copies { .. }));
+        let layout = matches!(self.open_op(), Some(Op::Plane { .. } | Op::Copies { .. } | Op::Voronoi { .. }));
         let projecting = self.sketching.as_ref().is_some_and(|s| s.projects());
         if self.live.is_some() || !projecting && (self.sketching.is_some() || !layout && !matches!(self.state.mode, Mode::Plane | Mode::Sketch | Mode::Measure)) {
             self.spread = None;
@@ -3125,7 +3127,7 @@ impl Engine {
             },
             name: match &s.op {
                 Op::Split { input, .. } | Op::Pieces { input } => format!("Split {}", body_name(&self.design, *input)),
-                Op::Sketch { .. } => sketch_name(&self.design, s.id),
+                Op::Sketch { .. } | Op::Voronoi { .. } => sketch_name(&self.design, s.id),
                 Op::Plane { name, .. } => name.clone(),
                 Op::Copies { input, .. } => format!("{} of {}", planes::copies_name(&s.op), body_name(&self.design, *input)),
                 op @ (Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Stretch { .. }) => {

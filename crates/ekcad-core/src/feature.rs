@@ -4,6 +4,7 @@
 use crate::design::StepId;
 use crate::geom::{Combine, EdgeRef, FaceRef, Geom, Part, Placed, Placement, combine};
 use crate::outline::{Loops, Outline, RegionRef, Seg, chain, offset, segs};
+use crate::kit::{Body as _, Fine};
 use crate::sketch::{Id, Sketch};
 use crate::solve::Freedom;
 use cadrum::{Boundary, Edge, Frame, Solid};
@@ -105,6 +106,31 @@ impl Form {
 
 type Drawings = HashMap<StepId, Arc<Drawing>>;
 
+/// More cells than this are made of triangles. The kernel would take too long.
+pub const EXACT: usize = 150;
+pub const MANY: &str = "With this many cells the result is a mesh, so its edges cannot be rounded later.";
+
+/// What a feature adds or cuts away.
+pub enum Tool {
+    Exact(Vec<Solid>),
+    /// Each area as flat outlines, its place, and from where to where it goes.
+    Fine(Vec<(crate::planar::Loops, Placement, [f64; 2])>),
+}
+
+impl Tool {
+    pub fn part(self, color: u8, faces: &[(FaceRef, u8)]) -> Result<Part, String> {
+        match self {
+            Self::Exact(s) => Part::solid(s, Some(color), faces),
+            Self::Fine(all) => {
+                let one = |(l, at, z): &(crate::planar::Loops, Placement, [f64; 2])| Fine::prism(l, &at.matrix(), *z, color);
+                let mut made = all.iter().map(one).collect::<Result<Vec<_>, _>>()?.into_iter();
+                let first = made.next().ok_or("The result has no volume.")?;
+                made.try_fold(first, |a, b| a.add(&b))?.part()
+            }
+        }
+    }
+}
+
 fn trouble(what: &str) -> impl Fn(cadrum::Error) -> String {
     let what = what.to_string();
     move |e| format!("{what} {e}")
@@ -136,8 +162,7 @@ fn minus(a: Solid, holes: Vec<Solid>) -> Result<Solid, String> {
 }
 
 /// Areas of a profile as outlines, in the coordinates of their sketch.
-fn loops(p: &Profile, d: &Drawings) -> Result<Vec<Loops>, String> {
-    let drawing = d.get(&p.sketch).ok_or("The sketch this step needs is missing or turned off.")?;
+pub(crate) fn loops(p: &Profile, drawing: &Drawing) -> Result<Vec<Loops>, String> {
     let mut found = Vec::new();
     for r in &p.regions {
         let now = drawing.outline.find(r);
@@ -153,13 +178,21 @@ fn loops(p: &Profile, d: &Drawings) -> Result<Vec<Loops>, String> {
 
 /// The solid of a feature, in the coordinates of its first sketch.
 /// `reach` is how far "all the way" is.
-pub fn build(form: &Form, join: Join, values: &[f64], d: &Drawings, reach: f64) -> Result<Vec<Solid>, String> {
+pub fn build(form: &Form, join: Join, values: &[f64], d: &Drawings, reach: f64, exact: bool) -> Result<Tool, String> {
     let profiles = form.profiles();
     if profiles.iter().all(|p| p.regions.is_empty()) {
         return Err("Pick a closed area of a sketch.".into());
     }
     let home = d.get(&profiles[0].sketch).ok_or("The sketch this step needs is missing or turned off.")?.plane.inverse();
     let frame = |s: StepId| d.get(&s).map(|d| home.then(&d.plane)).ok_or("The sketch this step needs is missing or turned off.".to_string());
+    let loops = |p: &Profile, d: &Drawings| loops(p, d.get(&p.sketch).ok_or("The sketch this step needs is missing or turned off.")?);
+    // Patterns become triangles if they have many cells or change a mesh.
+    let most = profiles.iter().filter_map(|p| d.get(&p.sketch)?.outline.cells()).max();
+    let fine = most.is_some_and(|n| n > EXACT || !exact);
+    if most.is_some_and(|n| n > EXACT) && !matches!(form, Form::Extrude { .. }) {
+        return Err(format!("A pattern with more than {EXACT} cells can only be extruded."));
+    }
+    let mut flat = Vec::new();
     let mut out = Vec::new();
     match form {
         Form::Extrude { flip, through, both, .. } => {
@@ -176,10 +209,19 @@ pub fn build(form: &Form, join: Join, values: &[f64], d: &Drawings, reach: f64) 
             let way = if *flip { -1.0 } else { 1.0 };
             let outward = *flip == (front < 0.0);
             let overlaps = join == Join::Add && outward || join == Join::Cut && !outward;
+            if fine && taper != 0.0 {
+                return Err("A taper is not possible with a pattern on a mesh or with this many cells.".into());
+            }
             for p in profiles {
                 let at = frame(p.sketch)?;
-                let sink = d.get(&p.sketch).map_or(0.0, |d| d.sink);
+                let sink = d.get(&p.sketch).map_or(0.0, |d| d.sink).max(if fine { 0.002 } else { 0.0 });
                 let back = if overlaps && sink > back { sink * if front < 0.0 { -1.0 } else { 1.0 } } else { back };
+                if fine {
+                    let lines = loops(p, d)?.iter().flat_map(|l| std::iter::once(&l.outer).chain(&l.holes).map(|l| crate::voronoi::fine(l)).collect::<Vec<_>>()).collect();
+                    let z = [-back * way, front * way];
+                    flat.push((lines, at, [z[0].min(z[1]), z[0].max(z[1])]));
+                    continue;
+                }
                 for l in loops(p, d)? {
                     let up = at.rot * DVec3::Z * way;
                     if taper == 0.0 {
@@ -292,10 +334,13 @@ pub fn build(form: &Form, join: Join, values: &[f64], d: &Drawings, reach: f64) 
             out.push(minus(skin(&|l| l.outer.clone())?, holes)?);
         }
     }
+    if !flat.is_empty() {
+        return Ok(Tool::Fine(flat));
+    }
     if out.is_empty() || out.iter().any(|s| !s.volume().is_finite() || s.volume().abs() < 1e-9) {
         return Err("The result has no volume.".into());
     }
-    Ok(out)
+    Ok(Tool::Exact(out))
 }
 
 /// Walls that lean outward by `grow` over the given height.
@@ -309,8 +354,8 @@ fn tapered(l: &Loops, at: &Placement, up: DVec3, grow: f64) -> Result<Solid, Str
 }
 
 /// Joins a new solid with a body. The result is in the body's own coordinates.
-pub fn join(kind: Join, body: &Placed, tool: Vec<Solid>, plane: &Placement) -> Result<(Part, Option<String>), String> {
-    let part = Part::solid(tool, Some(body.part.main_color()), &[])?;
+pub fn join(kind: Join, body: &Placed, tool: Tool, plane: &Placement) -> Result<(Part, Option<String>), String> {
+    let part = tool.part(body.part.main_color(), &[])?;
     let tool = Placed { part: Arc::new(part), place: body.place.inverse().then(plane) };
     let body = Placed { part: body.part.clone(), place: Placement::default() };
     let before = body.part.volume();

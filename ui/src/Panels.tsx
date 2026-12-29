@@ -6,7 +6,7 @@ import { ObjectPanel } from "./Object";
 import { PairPanel } from "./Pair";
 import { ColorDepth, SculptInfo } from "./Sculpt";
 import { hintKey, sizes } from "./settings";
-import { canEdit, FeatureButtons } from "./Sketch";
+import { AddonButtons, canEdit, FeatureButtons } from "./Sketch";
 
 type Props = { state: State; catalog: Catalog };
 
@@ -50,6 +50,7 @@ export function Library({ state, catalog, color }: Props & { color: number }) {
         <h2>From sketches</h2>
         <FeatureButtons kinds={["extrude", "revolve", "sweep", "loft"]} color={color} />
       </section>
+      <AddonButtons color={color} />
       <section>
         <h2>Edges and faces</h2>
         <FeatureButtons kinds={["fillet", "chamfer", "shell"]} color={color} />
@@ -150,13 +151,13 @@ function SketchItem({ sketch }: { sketch: State["sketches"][number] }) {
     <li>
       <div className="row" data-hidden={sketch.hidden}>
         <span className="fold" />
-        <span className="mark"><Icon name="sketch" /></span>
+        <span className="mark"><Icon name={sketch.kind} /></span>
         {naming ? (
           <Rename name={sketch.name} onChange={(name) => send({ type: "setSketch", step: sketch.id, name, hidden: null })} onDone={() => setNaming(false)} />
         ) : (
           <button className="name" title="Double-click to rename" onDoubleClick={() => setNaming(true)}>{sketch.name}</button>
         )}
-        <button className="edit" title="Edit this sketch" onClick={() => send({ type: "editStep", step: sketch.id })}>Edit</button>
+        <button className="edit" title={sketch.kind === "sketch" ? "Edit this sketch" : "Edit this pattern"} onClick={() => send({ type: "editStep", step: sketch.id })}>Edit</button>
         <Eye hidden={sketch.hidden} onClick={() => send({ type: "setSketch", step: sketch.id, name: null, hidden: !sketch.hidden })} />
       </div>
     </li>

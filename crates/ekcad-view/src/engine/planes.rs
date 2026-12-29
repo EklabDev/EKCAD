@@ -296,6 +296,9 @@ impl Engine {
             if let Op::Copies { how: Copies::Circle { edge, .. }, .. } = op {
                 *edge = None;
             }
+            if let (Op::Voronoi { source, .. }, On::Face { body, face, right, last }) = (&mut *op, &new) {
+                *source = Some(ekcad_core::voronoi::Source::Face { body: *body, face: face.clone(), right: *right, last: *last, areas: vec![] });
+            }
             if let Some(on) = op.on_mut() {
                 *on = new;
             }
@@ -315,13 +318,19 @@ impl Engine {
             return edge;
         }
         let step = self.open.as_ref().map_or(0, |o| o.step);
-        let spread = self.spread.as_ref().and_then(|s| self.item(s.body)).filter(|i| self.came_before(i, step, op.passes()));
-        let body = if spread.is_some() { Some(Aim::Spread) } else { self.face_at(at) }.filter(|a| {
-            let Aim::Face(b, n) = a else { return true };
-            self.item(*b).is_some_and(|i| i.part.faces[*n as usize].flat)
-        });
+        let body = self.flat_at(op, at);
         let far = self.pick(at).map_or(f64::MAX, |p| p.1.distance(self.camera.eye().as_dvec3()));
         self.plane_at(at, step).filter(|p| body.is_none() || p.0 < far).map(|p| Aim::Plane(p.1)).or(body)
+    }
+
+    /// The flat face under the pointer, also on a body that is a mesh.
+    pub(super) fn flat_at(&self, op: &Op, at: Vec2) -> Option<Aim> {
+        let step = self.open.as_ref().map_or(0, |o| o.step);
+        let spread = self.spread.as_ref().and_then(|s| self.item(s.body)).filter(|i| self.came_before(i, step, op.passes()));
+        if spread.is_some() { Some(Aim::Spread) } else { self.face_at(at) }.filter(|a| {
+            let Aim::Face(b, n) = a else { return true };
+            self.item(*b).is_some_and(|i| i.part.faces[*n as usize].flat)
+        })
     }
 
     /// The line an edge gives, and whether the edge is straight.

@@ -1,4 +1,5 @@
 import { type CSSProperties, type PointerEvent, useEffect, useRef, useState } from "react";
+import { useAddons } from "./addons";
 import { type Catalog, type Draw, draw, type Label, make, send, type Rough, type SketchState, type State, type Tool } from "./engine";
 import { Check, Icon, NumberField, Slider, TextField } from "./fields";
 import { choosePicture } from "./files";
@@ -353,6 +354,7 @@ export function SketchPanel({ state, sketch, color }: { state: State; sketch: Sk
           <FeatureButtons kinds={["extrude", "revolve"]} color={color} />
         </section>
       )}
+      {sketch.areas > 0 && <AddonButtons color={color} />}
       <Parameters state={state} />
     </>
   );
@@ -363,6 +365,7 @@ export const FEATURES: Record<string, [name: string, about: string]> = {
   revolve: ["Revolve", "Turn a drawn area around a line"],
   sweep: ["Sweep", "Move a drawn area along a line"],
   loft: ["Loft", "Connect areas in different sketches"],
+  voronoi: ["Voronoi", "Fill a flat face or a drawn area with irregular cells"],
   fillet: ["Fillet", "Round edges"],
   chamfer: ["Chamfer", "Bevel edges"],
   shell: ["Shell", "Hollow a body out"],
@@ -389,6 +392,17 @@ export function FeatureButtons({ kinds, color }: { kinds: string[]; color: numbe
   );
 }
 
+/** Steps that come from plugins, as long as those are switched on. */
+export function AddonButtons({ color }: { color: number }) {
+  const kinds = useAddons().flatMap((a) => a.steps);
+  return kinds.length === 0 ? null : (
+    <section>
+      <h2>Patterns to extrude</h2>
+      <FeatureButtons kinds={kinds} color={color} />
+    </section>
+  );
+}
+
 const JOINS = [
   ["new", "New body"],
   ["add", "Add"],
@@ -396,14 +410,14 @@ const JOINS = [
   ["intersect", "Overlap"],
 ] as const;
 
-export function FeaturePanel({ state }: { state: State }) {
+export function FeaturePanel({ state, color }: { state: State; color: number }) {
   const f = state.feature!;
   const name = f.kind === "plane" ? "Work plane" : FEATURES[f.kind][0];
   const finish = () => f.ready && !f.problem && make({ do: "finish" });
   return (
     <>
       <section key={f.step}>
-        <h2>{f.new ? name : `Edit ${name.toLowerCase()}`}</h2>
+        <h2>{f.new ? name : `Edit ${f.kind === "voronoi" ? name : name.toLowerCase()}`}</h2>
         <p className="status">{f.picked}</p>
         <p className="hint">{f.hint}</p>
         {f.join && (
@@ -442,14 +456,30 @@ export function FeaturePanel({ state }: { state: State }) {
             </label>
           ))}
         </div>
+        {f.kind === "voronoi" && f.ready && (
+          <button className="wide" title="Place the cells differently" onClick={() => another(f)}>Another variation</button>
+        )}
         {f.problem && <p className="warning" role="alert">{f.problem}</p>}
         {!f.problem && f.note && <p className="warning">{f.note}</p>}
         <button className="primary wide" disabled={!f.ready || !!f.problem} onClick={finish}>OK</button>
         <button className="wide" onClick={() => make({ do: "cancel" })}>Cancel</button>
       </section>
+      {f.kind === "voronoi" && f.new && f.ready && !f.problem && (
+        <section>
+          <h2>Finish and make a solid</h2>
+          <FeatureButtons kinds={["extrude"]} color={color} />
+        </section>
+      )}
       <Parameters state={state} />
     </>
   );
+}
+
+/** The next variation, also if this one is a formula. */
+function another(f: NonNullable<State["feature"]>) {
+  const field = f.fields.find(([key]) => key === "variation")!;
+  const now = Math.round(Number(field[4] ?? field[3])) || 0;
+  make({ do: "set", field: "variation", value: String(now + 1) });
 }
 
 /** Named numbers for use in formulas. */

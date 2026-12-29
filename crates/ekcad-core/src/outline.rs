@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::f64::consts::{PI, TAU};
 
 /// A piece of a curve.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Seg {
     Line { a: DVec2, b: DVec2 },
     /// Turns left when `sweep` is positive. The ends are kept as well, so that
@@ -418,7 +418,7 @@ struct Edge {
 
 /// The closed outside of an area, and the closed outlines of its holes. The
 /// outside runs counterclockwise, the holes clockwise.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Loops {
     pub outer: Vec<Seg>,
     pub holes: Vec<Vec<Seg>>,
@@ -432,6 +432,22 @@ pub struct Outline {
     /// Which area is on the left of each side.
     left: Vec<Option<usize>>,
     pub regions: Vec<Region>,
+    given: Option<Given>,
+}
+
+/// The ink of the bars and of the cells of a pattern.
+pub const BARS: Id = Id::MAX;
+pub const CELLS: Id = Id::MAX - 1;
+
+/// Areas that were made as they are, and not from curves.
+struct Given {
+    /// One for each region.
+    loops: Vec<Loops>,
+    /// The box around each of them.
+    boxes: Vec<[DVec2; 2]>,
+    bars: usize,
+    /// Bars and cells together.
+    whole: Vec<Loops>,
 }
 
 fn area(p: &[DVec2]) -> f64 {
@@ -449,7 +465,7 @@ fn within(p: DVec2, l: &[DVec2]) -> bool {
     odd
 }
 
-fn flat(l: &[Seg]) -> Vec<DVec2> {
+pub(crate) fn flat(l: &[Seg]) -> Vec<DVec2> {
     l.iter()
         .flat_map(|s| {
             let mut p = s.flat();
@@ -488,6 +504,46 @@ fn cover(loops: &[Vec<DVec2>]) -> Vec<[DVec2; 3]> {
 }
 
 impl Outline {
+    /// The areas of a pattern. All bars go together, and so do all cells.
+    pub fn given(bars: Vec<Loops>, cells: Vec<Loops>, whole: Vec<Loops>) -> Self {
+        let count = bars.len();
+        let loops: Vec<Loops> = bars.into_iter().chain(cells).collect();
+        let region = |(i, l): (usize, &Loops)| {
+            let flats: Vec<Vec<DVec2>> = std::iter::once(&l.outer).chain(&l.holes).map(|w| flat(w)).collect();
+            // There can be thousands of round corners to draw.
+            let drawn: Vec<Vec<DVec2>> = std::iter::once(&l.outer).chain(&l.holes).map(|w| crate::voronoi::fine(w)).collect();
+            let all: Vec<DVec2> = drawn.iter().flatten().copied().collect();
+            let fill: Vec<[DVec2; 3]> = crate::planar::triangles(&drawn).into_iter().map(|t| t.map(|i| all[i as usize])).collect();
+            let size = |t: &[DVec2; 3]| (t[1] - t[0]).perp_dot(t[2] - t[0]).abs();
+            let point = fill.iter().max_by(|a, b| size(a).total_cmp(&size(b))).map_or(all[0], |t| (t[0] + t[1] + t[2]) / 3.0);
+            let ink = if i < count { BARS } else { CELLS };
+            Region { curves: vec![ink], point, area: flats.iter().map(|l| area(l)).sum(), fill, ink: Some(ink) }
+        };
+        let regions: Vec<Region> = loops.iter().enumerate().map(region).collect();
+        let boxes = regions.iter().map(|r| crate::planar::bounds(r.fill.iter().flatten()).unwrap_or_default()).collect();
+        Self { edges: vec![], next: vec![], left: vec![], regions, given: Some(Given { loops, boxes, bars: count, whole }) }
+    }
+
+    /// How many cells a pattern has. None if this is no pattern.
+    pub fn cells(&self) -> Option<usize> {
+        self.given.as_ref().map(|g| g.loops.len() - g.bars)
+    }
+
+    /// The areas that a pattern fills.
+    pub fn filled(&self) -> Option<&[Loops]> {
+        self.given.as_ref().map(|g| &g.whole[..])
+    }
+
+    /// Stands for all bars or all cells of a pattern.
+    pub fn part_of_pattern(cells: bool) -> RegionRef {
+        RegionRef { curves: vec![if cells { CELLS } else { BARS }], point: DVec2::ZERO, ink: true }
+    }
+
+    /// What counts as the drawn shape: all areas, but only the bars of a pattern.
+    pub fn drawn(&self) -> Vec<usize> {
+        (0..self.given.as_ref().map_or(self.regions.len(), |g| g.bars)).collect()
+    }
+
     pub fn new(s: &Sketch) -> Self {
         let pieces: Vec<(Id, Seg)> =
             s.curves.iter().filter(|(_, c)| !c.construction).flat_map(|(id, _)| segs(s, id).into_iter().map(move |g| (id, g))).collect();
@@ -558,7 +614,7 @@ impl Outline {
             list.push(kept.len());
             kept.push(e);
         }
-        let mut all = Self { edges: kept, next: vec![], left: vec![], regions: vec![] };
+        let mut all = Self { edges: kept, next: vec![], left: vec![], regions: vec![], given: None };
         // Pieces that lead nowhere, and bridges between shapes, bound nothing.
         loop {
             let before = all.edges.len();
@@ -682,7 +738,8 @@ impl Outline {
             let k = [0, 1, 2].map(|i| (t[(i + 1) % 3] - t[i]).perp_dot(p - t[i]));
             k.iter().all(|k| *k >= 0.0) || k.iter().all(|k| *k <= 0.0)
         };
-        self.regions.iter().position(|r| r.fill.iter().any(inside))
+        let close = |i: usize| self.given.as_ref().is_none_or(|g| p.cmpge(g.boxes[i][0]).all() && p.cmple(g.boxes[i][1]).all());
+        self.regions.iter().enumerate().position(|(i, r)| close(i) && r.fill.iter().any(inside))
     }
 
     pub fn mark(&self, region: usize) -> RegionRef {
@@ -714,6 +771,9 @@ impl Outline {
 
     /// The outlines around several areas together, without the lines between them.
     pub fn loops(&self, regions: &[usize]) -> Vec<Loops> {
+        if let Some(g) = &self.given {
+            return if (0..g.loops.len()).all(|i| regions.contains(&i)) { g.whole.clone() } else { regions.iter().map(|i| g.loops[*i].clone()).collect() };
+        }
         let inside = |h: usize| self.left[h].is_some_and(|r| regions.contains(&r));
         let bounds = |h: usize| inside(h) && !inside(h ^ 1);
         let mut done = vec![false; self.next.len()];
@@ -742,7 +802,7 @@ impl Outline {
 }
 
 /// Sorts closed walks into outsides, each with the holes directly inside it.
-fn nest(walks: &[Vec<Seg>]) -> Vec<(usize, Vec<usize>)> {
+pub(crate) fn nest(walks: &[Vec<Seg>]) -> Vec<(usize, Vec<usize>)> {
     let flats: Vec<Vec<DVec2>> = walks.iter().map(|w| flat(w)).collect();
     let areas: Vec<f64> = flats.iter().map(|f| area(f)).collect();
     let mut out: Vec<(usize, Vec<usize>)> = (0..walks.len()).filter(|&i| areas[i] > 0.0).map(|i| (i, vec![])).collect();
@@ -833,6 +893,17 @@ pub fn offset(chain: &[Seg], by: f64, closed: bool) -> Result<Vec<Seg>, String> 
         }
     }
     Ok(out)
+}
+
+/// Makes the pieces of a closed line meet exactly.
+pub(crate) fn join_ends(walk: &mut [Seg]) {
+    let n = walk.len();
+    for i in 0..if n > 1 { n } else { 0 } {
+        let to = walk[(i + 1) % n].start();
+        if walk[i].end() != to {
+            move_end(&mut walk[i], to, false);
+        }
+    }
 }
 
 fn move_end(g: &mut Seg, to: DVec2, start: bool) {

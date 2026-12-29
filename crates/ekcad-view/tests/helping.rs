@@ -371,7 +371,7 @@ fn only_reachable_when_on_and_with_the_key() {
     ai.app.send(Command::Ai { action: AiEdit::Switch { on: false } });
     ai.app.until("off", |s| !s.ai.on);
     assert_eq!(ask("get_design").unwrap_err(), link::Trouble::Off);
-    assert_eq!(tools::list().len(), 29);
+    assert_eq!(tools::list().len(), 30);
 }
 
 /// The volume of a body, as the AI app reads it.
@@ -978,4 +978,43 @@ fn sketches_on_meshes_and_projected_edges() {
         near(volume(&ai, &plate), area);
     }
     ai.ok("draw_sketch", json!({"shapes": [{"kind": "projected", "body": cube, "edges": "top", "helper": true}, {"kind": "projected", "body": cut, "face": "bottom"}]}));
+}
+
+#[test]
+fn patterns_on_faces_and_in_sketches() {
+    // Areas are told as they are drawn, with short straight pieces for arcs.
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 4.0, "{a} is not {b}");
+    let ai = Ai::new();
+    let plate = id(&ai.ok("add_shapes", json!({"shapes": [{"kind": "box", "size": {"width": 60, "depth": 40, "height": 4}}]})), 'b');
+    ai.ok("set_number", json!({"name": "cell", "value": 10}));
+    let told = ai.ok("draw_pattern", json!({"on_face": {"body": plate, "face": "top"}, "cell_size": "cell", "rounding": 60}));
+    let area = |told: &str, what: &str| -> f64 {
+        let line = told.lines().find(|l| l.starts_with(what)).unwrap_or_else(|| panic!("{told}"));
+        line.split(" mm²").next().unwrap().rsplit(' ').next().unwrap().parse().unwrap()
+    };
+    let (bars, cells) = (area(&told, "bars"), area(&told, "cells"));
+    assert!(bars > 500.0 && cells > 1000.0, "{told}");
+    let pattern = id(&told, 's');
+    let one = ai.ok("get_design", json!({}));
+    assert!(one.contains("Pattern") && one.contains(&format!("on a face of {plate}")), "{one}");
+    // Bars at first, cells when they are asked for.
+    let cut = id(&ai.ok("make_solid", json!({"how": "extrude", "sketch": pattern, "areas": "cells", "join": "cut", "through": true})), 'b');
+    near(volume(&ai, &cut), 9600.0 - cells * 4.0);
+    // The number drives it, and so do its settings.
+    ai.ok("set_number", json!({"name": "cell", "value": 14}));
+    let told = ai.ok("change_settings", json!({"id": pattern, "settings": {"bar_width": 3, "variation": 7}}));
+    assert!(told.contains("cell_size = cell") && told.contains("bar_width = 3"), "{told}");
+    near(volume(&ai, &cut), 9600.0 - area(&told, "cells") * 4.0);
+    // Mistakes are explained.
+    assert!(ai.no("draw_pattern", json!({})).contains("on_face"));
+    assert!(ai.no("draw_pattern", json!({"on_face": {"body": cut, "face": "right"}, "border": 30})).contains("border"));
+    assert!(ai.no("make_solid", json!({"how": "extrude", "sketch": pattern, "areas": [1]})).contains("cells"));
+    assert!(ai.no("change_settings", json!({"id": pattern, "settings": {"size": 5}})).contains("no setting"));
+    // In a sketch, as a body of its own.
+    let ring = id(&ai.ok("draw_sketch", json!({"shapes": [{"kind": "circle", "diameter": 60, "x": 100}, {"kind": "circle", "diameter": 20, "x": 100}]})), 's');
+    let told = ai.ok("draw_pattern", json!({"sketch": ring, "name": "Coaster"}));
+    let body = id(&ai.ok("make_solid", json!({"how": "extrude", "sketch": id(&told, 's'), "distance": 3})), 'b');
+    near(volume(&ai, &body), area(&told, "bars") * 3.0);
+    // A pattern cannot be the path of a sweep.
+    ai.no("make_solid", json!({"how": "sweep", "sketch": ring, "path": id(&told, 's')}));
 }

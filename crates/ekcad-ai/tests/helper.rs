@@ -98,7 +98,7 @@ fn talks_to_the_open_app() {
     assert!(v["result"]["instructions"].as_str().unwrap().contains("start_request"));
     // It knows its tools even if EKCAD is not there.
     let tools = c.ask("tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(tools.len(), 29);
+    assert_eq!(tools.len(), 30);
     let hint = |n: &str, h: &str| tools.iter().find(|t| t["name"] == n).unwrap()["annotations"][h].clone();
     assert!(hint("get_design", "readOnlyHint") == true && hint("delete", "destructiveHint") == true && hint("add_shapes", "destructiveHint") == false);
     let (failed, text) = c.call("get_design", json!({}));

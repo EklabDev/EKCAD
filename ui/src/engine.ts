@@ -956,7 +956,7 @@ export type State = {
   running: boolean;
   /** Goes up when another design takes the place of this one. */
   family: number;
-  sketches: { id: number; name: string; hidden: boolean }[];
+  sketches: { id: number; kind: "sketch" | "voronoi"; name: string; hidden: boolean }[];
   parameters: [name: string, formula: string, value: string][];
 };
 export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[]; objects: [key: string, name: string, about: string, place: string][]; keyboards: [sizes: [string, string][], languages: [string, string][]]; shelf: Ready[]; blocks: BlockPicture[] };

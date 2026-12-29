@@ -22,7 +22,8 @@ use ekcad_core::keyset::{Key, KeySet, MOST_KEYS};
 use ekcad_core::layouts;
 use ekcad_core::design::FileBytes;
 use ekcad_core::object::{Kind as Sort, Object, MAKERS, Maker, Setting, Value as Given};
-use ekcad_core::outline::Outline;
+use ekcad_core::outline::{BARS, CELLS, Outline};
+use ekcad_core::voronoi::{Cells, Source as Pattern};
 use ekcad_core::planar;
 use ekcad_core::sketch::{Form as Curve, Id, Link as Rule, ORIGIN, Sketch, X_AXIS, Y_AXIS, is_built_in};
 use glam::{DMat3, DQuat, DVec2};
@@ -31,6 +32,15 @@ use std::fmt::Write;
 
 type Made<T> = Result<T, String>;
 
+/// The settings of a pattern: in the design, for an AI, and what they are.
+const CELL_KEYS: [(&str, &str, &str); 6] = [
+    ("size", "cell_size", "from one cell to the next, 1 to 200"),
+    ("bars", "bar_width", "between the cells"),
+    ("edge", "border", "how wide it is"),
+    ("round", "rounding", "percent, 100 makes round holes"),
+    ("even", "evenness", "0 to 20, higher makes the cells more alike"),
+    ("variation", "variation", "another number places the cells differently"),
+];
 const MOST_SHAPES: usize = 60;
 const MOST_COPIES: usize = 200;
 /// Bodies that are listed one by one.
@@ -129,6 +139,7 @@ impl Engine {
             Wish::CombineBodies(w) => self.combine_bodies(w),
             Wish::SplitBody(w) => self.split_body(w),
             Wish::DrawSketch(w) => self.make_sketch(w),
+            Wish::DrawPattern(w) => self.make_pattern(w),
             Wish::MakeSolid(w) => self.make_solid(w),
             Wish::FinishBody(w) => self.finish_body(w),
             Wish::Measure(w) => self.tell_sizes(w).map(done),
@@ -341,6 +352,10 @@ impl Engine {
 
     fn areas(&self, step: StepId) -> String {
         let Some(d) = self.shown.sketches.get(&step) else { return "It has not been worked out.".into() };
+        if let Some(cells) = d.outline.cells() {
+            let sum = |ink| d.outline.regions.iter().filter(|r| r.ink == Some(ink)).map(|r| r.area).sum::<f64>();
+            return format!("bars: {} mm², all in one\ncells: {cells}, together {} mm²", tidy(sum(BARS)), tidy(sum(CELLS)));
+        }
         let (depth, shift) = (depths(&d.outline), self.middle_of(step));
         let one = |(i, r): (usize, &ekcad_core::outline::Region)| {
             let inside = if depth[i] > 0 { format!(", inside {} other", depth[i]) } else { String::new() };
@@ -405,6 +420,16 @@ impl Engine {
                 Op::Sketch { hidden, on, .. } => {
                     let count = self.shown.sketches.get(&s.id).map_or(0, |d| d.outline.regions.len());
                     let _ = writeln!(out, "Sketch s{} \"{}\", {}, {count} areas{}", s.id, sketch_name(&self.design, s.id), self.plane_line(on), if *hidden { ", hidden" } else { "" });
+                }
+                Op::Voronoi { name, hidden, source, .. } => {
+                    let on = match source {
+                        Some(Pattern::Face { body, .. }) => format!("on a face of {}", self.label(*body)),
+                        Some(Pattern::Areas { of }) => format!("in areas of s{}", of.sketch),
+                        Some(Pattern::Kept { .. }) => "where a face was that is gone".into(),
+                        None => "on nothing yet".into(),
+                    };
+                    let count = self.shown.sketches.get(&s.id).and_then(|d| d.outline.cells()).unwrap_or(0);
+                    let _ = writeln!(out, "Pattern s{} \"{name}\", {on}, {count} cells{}", s.id, if *hidden { ", hidden" } else { "" });
                 }
                 Op::Plane { name, .. } => _ = writeln!(out, "Plane s{} \"{name}\"", s.id),
                 _ => {}
@@ -530,6 +555,10 @@ impl Engine {
             }
             Op::ByColor { depth, .. } => put("depth", &tidy(*depth), ""),
             Op::Import { scale, .. } => put("scale", &tidy(*scale), ""),
+            Op::Voronoi { cells, .. } => {
+                CELL_KEYS.iter().zip(cells.formulas()).for_each(|((_, key, about), f)| put(key, f, about));
+                let _ = write!(out, "{}", self.areas(step));
+            }
             Op::Sketch { sketch, .. } => {
                 for (id, r) in sketch.rules.iter() {
                     if let Some(s) = r.size.as_ref().filter(|s| !s.driven) {
@@ -746,10 +775,12 @@ impl Engine {
             }
         }
         if only.is_none() {
-            let steps = self.design.active().iter().filter(|s| !s.suppressed && matches!(s.op, Op::Sketch { hidden: false, .. }));
+            let steps = self.design.active().iter().filter(|s| !s.suppressed && features::drawing_hidden(&s.op) == Some(false));
             for d in steps.filter_map(|s| self.shown.sketches.get(&s.id)) {
                 let mut ink = sketching::Ink { camera: &camera, size: view, plane: d.plane, out: &mut f.marks };
                 d.sketch.curves.iter().filter(|c| !is_built_in(c.0)).for_each(|(c, _)| ink.curve(&d.sketch, c, 2.0, [150, 190, 245, 230]));
+                let bars = d.outline.regions.iter().filter(|r| r.ink == Some(BARS) && d.outline.cells().is_some());
+                bars.for_each(|r| features::fill(&mut f.marks, &d.plane, r, [120, 170, 240, 170]));
             }
         }
         let png = self.gpu.picture(&self.scene(&camera, view, cut), &f, size)?;
@@ -1078,6 +1109,10 @@ impl Engine {
                     _ => return Err(nothing(key)),
                 },
                 Op::ByColor { depth, .. } if key == "depth" => *depth = number()?,
+                Op::Voronoi { cells, .. } => {
+                    let k = CELL_KEYS.iter().find(|k| k.1 == key).ok_or_else(|| nothing(key))?.0;
+                    *cells.formula_mut(k).ok_or_else(|| nothing(key))? = text()?;
+                }
                 Op::Sketch { sketch, .. } => {
                     let id: Id = key.strip_prefix('d').and_then(|k| k.parse().ok()).ok_or_else(|| nothing(key))?;
                     sketch.set_formula(id, &text()?, &names)?;
@@ -1452,30 +1487,68 @@ impl Engine {
         Ok(FaceRef::made(mark, &patch))
     }
 
+    /// A flat face to draw on, which way is right on it, and its plane now.
+    fn flat_face(&self, f: &t::OnFace) -> Made<(BodyId, FaceRef, DVec3, Placement)> {
+        let id = self.one_body(&f.body)?;
+        self.unused(&[id])?;
+        let i = self.there(id)?;
+        let (mark, normal) = if i.part.is_solid() {
+            if f.at.is_some() || f.uneven.is_some() {
+                return Err("at and uneven are only for meshes. Give the number of the face from get_details.".into());
+            }
+            let n = self.face_of(id, &f.face)?;
+            let face = &i.part.faces[n as usize];
+            if !face.flat {
+                return Err("This face is not flat.".into());
+            }
+            (FaceRef::new(&i.part.faces, n), face.normal.as_dvec3())
+        } else {
+            let made = self.face_on_mesh(i, &f.face, f.at, f.uneven)?;
+            let patch = made.mark.as_ref().and_then(|m| i.part.patch(m, made.normal)).ok_or("This face cannot be drawn on.")?;
+            (made, patch.normal)
+        };
+        let right = i.place.rot.inverse() * level(i.place.rot * normal);
+        let last = plane_on(&i.part, &mark, right, &i.place).ok_or("This face cannot be drawn on.")?;
+        Ok((id, mark, right, last))
+    }
+
+    fn make_pattern(&mut self, w: t::DrawPattern) -> Made<Next> {
+        let source = match (&w.on_face, &w.sketch) {
+            (Some(f), None) => {
+                let (body, face, right, last) = self.flat_face(f)?;
+                Pattern::Face { body, face, right, last, areas: vec![] }
+            }
+            (None, Some(s)) => {
+                let of = self.sketch_id(s)?;
+                Pattern::Areas { of: self.profile(of, w.areas.as_ref())? }
+            }
+            _ => return Err("Give either on_face or a sketch to fill.".into()),
+        };
+        let mut cells = Cells::default();
+        for (new, old) in [&w.cell_size, &w.bar_width, &w.border, &w.rounding, &w.evenness, &w.variation].into_iter().zip(cells.formulas_mut()) {
+            if let Some(a) = new {
+                self.worth(a)?;
+                *old = formula(a);
+            }
+        }
+        let name = match name(&w.name) {
+            n if n.is_empty() => "Voronoi".into(),
+            n => n,
+        };
+        let mut step = 0;
+        self.change(|d, _| {
+            step = d.add(Op::Voronoi { name, hidden: false, source: Some(source), cells }, vec![]);
+            features::hide_used(d, step);
+        });
+        Ok(rebuilt(move |e| Ok(done(format!("Drew the pattern s{step}. Use it with make_solid.\n{}", e.areas(step))))))
+    }
+
     fn make_sketch(&mut self, w: t::DrawSketch) -> Made<Next> {
         let mut shift = DVec2::ZERO;
         let on = match &w.on_face {
             Some(f) => {
-                let id = self.one_body(&f.body)?;
-                self.unused(&[id])?;
+                let (id, mark, right, last) = self.flat_face(f)?;
                 let i = self.there(id)?;
-                let (mark, normal) = if i.part.is_solid() {
-                    if f.at.is_some() || f.uneven.is_some() {
-                        return Err("at and uneven are only for meshes. Give the number of the face from get_details.".into());
-                    }
-                    let n = self.face_of(id, &f.face)?;
-                    let face = &i.part.faces[n as usize];
-                    if !face.flat {
-                        return Err("This face is not flat.".into());
-                    }
-                    (FaceRef::new(&i.part.faces, n), face.normal.as_dvec3())
-                } else {
-                    let made = self.face_on_mesh(i, &f.face, f.at, f.uneven)?;
-                    let patch = made.mark.as_ref().and_then(|m| i.part.patch(m, made.normal)).ok_or("This face cannot be drawn on.")?;
-                    (made, patch.normal)
-                };
-                let right = i.place.rot.inverse() * level(i.place.rot * normal);
-                let last = plane_on(&i.part, &mark, right, &i.place).ok_or("This face cannot be drawn on.")?;
                 // 0, 0 is the middle of the face, which is easier to know.
                 shift = match mark.find(&i.part.faces).filter(|_| mark.mark.is_none()) {
                     Some(n) => middle_of_face(&i.part, &i.place, n, &last),
@@ -1664,9 +1737,32 @@ impl Engine {
         }
     }
 
+    /// A sketch or a pattern, which both have areas to use.
+    fn drawing_id(&self, name: &str) -> Made<StepId> {
+        let (step, _) = read_id(name)?;
+        match self.has_step(step)?.op {
+            Op::Voronoi { .. } => Ok(step),
+            _ => self.sketch_id(name),
+        }
+    }
+
     fn profile(&self, sketch: StepId, areas: Option<&t::Areas>) -> Made<Profile> {
         let d = self.shown.sketches.get(&sketch).ok_or("This sketch does not work yet.")?;
         let o = &d.outline;
+        if o.cells().is_some() {
+            let one = Outline::part_of_pattern;
+            let regions = match areas {
+                None => vec![one(false)],
+                Some(t::Areas::Named(n)) => match plain(n).as_str() {
+                    "bars" | "filled" => vec![one(false)],
+                    "cells" => vec![one(true)],
+                    "all" => vec![one(false), one(true)],
+                    _ => return Err("areas of a pattern is \"bars\", \"cells\" or \"all\".".into()),
+                },
+                Some(t::Areas::Numbers(_)) => return Err("The cells of a pattern have no numbers. areas is \"bars\", \"cells\" or \"all\".".into()),
+            };
+            return Ok(Profile { sketch, regions });
+        }
         if o.regions.is_empty() {
             return Err(format!("s{sketch} has no closed area."));
         }
@@ -1685,7 +1781,7 @@ impl Engine {
     }
 
     fn make_solid(&mut self, w: t::MakeSolid) -> Made<Next> {
-        let sketches = names_of(&w.sketch).into_iter().map(|s| self.sketch_id(s)).collect::<Made<Vec<_>>>()?;
+        let sketches = names_of(&w.sketch).into_iter().map(|s| self.drawing_id(s)).collect::<Made<Vec<_>>>()?;
         let areas = w.areas.as_ref().filter(|_| sketches.len() == 1);
         let profiles = sketches.iter().map(|s| self.profile(*s, areas)).collect::<Made<Vec<_>>>()?;
         let first = profiles.first().ok_or("Say which sketch.")?.sketch;
@@ -1698,9 +1794,9 @@ impl Engine {
         let target = match (&w.body, join) {
             (_, Join::New) => None,
             (Some(b), _) => Some(self.one_body(b)?),
-            (None, _) => match self.design.step(first).map(|s| &s.op) {
-                Some(Op::Sketch { on: On::Face { body, .. }, .. }) => Some(*body),
-                _ => return Err("Say which body it is joined with.".into()),
+            (None, _) => match features::body_under(&self.design, first) {
+                Some(body) => Some(body),
+                None => return Err("Say which body it is joined with.".into()),
             },
         };
         if let Some(b) = target {
@@ -1747,11 +1843,7 @@ impl Engine {
         self.change(|d, _| {
             let op = Op::Feature { form, join, target };
             step = d.add(op.clone(), vec![out]);
-            for n in d.step(step).map(|s| s.needs()).unwrap_or_default() {
-                if let Some(Op::Sketch { hidden, .. }) = d.step_mut(n).map(|s| &mut s.op) {
-                    *hidden = true;
-                }
-            }
+            features::hide_used(d, step);
         });
         let before = target.and_then(|b| self.item(b)).map(|i| i.part.volume());
         Ok(rebuilt(move |e| {
@@ -1783,8 +1875,8 @@ impl Engine {
     /// Whether a sketch is on a face of this body, or of what it was made from.
     /// Then it also says if something was added to that since.
     fn is_on(&self, sketch: StepId, body: BodyId) -> Option<bool> {
-        let Op::Sketch { on: On::Face { body: home, .. }, .. } = &self.design.step(sketch)?.op else { return None };
-        if body == *home {
+        let home = features::body_under(&self.design, sketch)?;
+        if body == home {
             return Some(false);
         }
         let step = self.design.step(body.0)?;
@@ -2370,8 +2462,9 @@ impl Engine {
         let left = |id: StepId| self.shown.bodies.iter().any(|b| b.id.0 == id && !bodies.contains(&b.id));
         let empty: Vec<StepId> = self.design.steps.iter().filter(|s| has_places(&s.op) && bodies.iter().any(|b| b.0 == s.id) && !left(s.id)).map(|s| s.id).collect();
         let mut new = self.design.clone();
-        empty.iter().for_each(|id| new.remove_step(*id));
         new.note_planes(|id| spots.get(&id).copied());
+        new.note_patterns(|id| self.filled(id));
+        empty.iter().for_each(|id| new.remove_step(*id));
         bodies.iter().for_each(|b| new.remove_body(*b));
         steps.iter().for_each(|s| new.remove_step(*s));
         Ok(new)
