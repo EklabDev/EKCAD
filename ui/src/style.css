@@ -125,7 +125,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: roun
 .timeline [data-problem="true"] { background: #5a2320; border-color: #e2574c; }
 .timeline [data-note="true"] { border-color: #d9a441; }
 .timeline li[data-target="true"] { box-shadow: -2px 0 0 var(--accent); }
-.timeline .about { flex: 1; min-width: 0; color: var(--quiet); font-size: 12px; max-height: 3em; overflow: hidden; }
+.timeline .about { flex: 1; min-width: 0; color: var(--quiet); font-size: 12px; max-height: 3em; overflow-y: auto; scrollbar-width: thin; }
 .timeline .tools { display: flex; gap: 6px; white-space: nowrap; }
 
 dialog { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; width: 380px; }
@@ -432,6 +432,18 @@ kbd { font: inherit; color: var(--quiet); text-align: right; }
 .card { padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .card .facts { display: block; margin: 0; }
 .card .facts div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+/* Above the cards and the view cube, or its fields could not be reached. */
+.ruler { position: absolute; z-index: 1; width: 208px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.35); }
+.ruler[data-moving="true"] { pointer-events: none; }
+.ruler h2 { margin: 0 0 8px; }
+.ruler .hint { margin: 0 0 6px; }
+.ruler .number { grid-template-columns: 1fr 72px 22px; margin-top: 4px; }
+.ruler .warning { margin: 6px 0 0; }
+.ruler .answers { margin-top: 10px; }
+.picked { list-style: none; margin: 0 0 8px; padding: 0; color: #8fc9ff; }
+.inspect .answers button { white-space: nowrap; }
+.inspect .facts dd button { padding: 0 4px; margin-right: -4px; background: none; border-color: transparent; font: inherit; font-variant-numeric: tabular-nums; }
+.inspect .facts dd button:hover { border-color: var(--line); }
 .card input[type="range"] { width: 100%; margin: 12px 0 0; }
 .card .answers { margin-top: 10px; }
 .card .triple button { padding-inline: 4px; }
@@ -660,3 +672,23 @@ dialog .switch small { display: block; margin-top: 2px; color: var(--quiet); fon
 .dial .number { margin: 0; }
 .dial input[type="range"] { width: 100%; margin: 3px 0 0; accent-color: var(--accent); }
 .dials + .reset { margin-top: 12px; }
+
+/* Molecules: what was found, and the chains and ligands of the one that is open. */
+.shelves button { padding-inline: 4px; font-size: 12px; }
+.stack.below { margin-top: 10px; }
+.hits, .units ul { list-style: none; margin: 0; padding: 0; }
+.hits { display: grid; gap: 6px; margin-top: 10px; max-height: 340px; overflow-y: auto; scrollbar-width: thin; }
+.hits button { width: 100%; text-align: left; font-size: 12px; overflow-wrap: anywhere; }
+.hits small, .units small { display: block; color: var(--quiet); }
+.units small { padding-left: 19px; }
+.tally { display: flex; justify-content: space-between; align-items: center; color: var(--quiet); }
+.tally button, .units button { padding: 1px 8px; font-size: 12px; white-space: nowrap; }
+.units { max-height: 320px; margin-top: 8px; overflow-y: auto; scrollbar-width: thin; }
+.units h3 { margin: 8px 0 2px; }
+.units li { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 6px; padding: 4px 6px 4px 0; }
+.units label { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.units label span { min-width: 0; }
+.units input { flex: none; width: 13px; margin: 3px 0 0; accent-color: var(--accent); }
+.consent { user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; }
+.consent p:first-child { margin-top: 0; }
+.consent ul { padding-left: 18px; }

@@ -631,7 +631,7 @@ fn a_sketch_follows_the_body_it_was_snapped_to() {
     let top = On::Face { body, face: face(&e, body, Vec3::Z, true), right: DVec3::X, last: Placement::at(DVec3::Z * 4.0) };
     let plane = Placement::at(DVec3::Z * 4.0);
     let b = e.body(body).unwrap();
-    let edges = traces(body, &b.part, &b.place, &plane);
+    let edges = traces(body, &b.part, &b.place, &plane, None);
     assert_eq!(edges.len(), 4, "only the edges on top");
     let corner = edges.iter().enumerate().find_map(|(i, t)| t.places.iter().find(|p| p.1 == v(0.0, 20.0)).map(|p| Snap::End(i, p.0))).unwrap();
     let side = edges.iter().position(|t| t.places.iter().all(|p| p.1.x == 30.0)).unwrap();

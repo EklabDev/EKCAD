@@ -493,7 +493,7 @@ impl Engine {
             return Err(format!("{what}, so nothing can be shown now."));
         }
         if self.head_step() != Some(step) {
-            let other = self.signing.is_some() || self.moving.is_some() || self.tracking.is_some() || self.keying.is_some() || self.casing.is_some() || self.lighting.is_some() || self.scripting.is_some() || self.mapping.is_some() || self.blocking.is_some();
+            let other = self.signing.is_some() || self.moving.is_some() || self.tracking.is_some() || self.keying.is_some() || self.casing.is_some() || self.lighting.is_some() || self.scripting.is_some() || self.mapping.is_some() || self.molecules.is_some() || self.blocking.is_some();
             if other {
                 return Err("The person is working in another mode of EKCAD. Ask them to open the head, then try again.".into());
             }

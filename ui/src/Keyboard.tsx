@@ -88,7 +88,7 @@ export function KeyTools({ state, k, catalog }: { state: State; k: KeyState; cat
             </button>
           ))}
         </div>
-        <p className="hint">Print a fit strip first. It shows how much room your switches need in the stem.</p>
+        <p className="hint">Print a fit strip first. It shows how much room your switches need in the stem. For stabilizers, print their fit test first.</p>
       </section>
     </aside>
   );

@@ -604,6 +604,11 @@ impl Engine {
 
     // ---- What the rest of the engine tells ----
 
+    /// Whether an AI app is doing something at this moment.
+    pub(super) fn is_acting(&self) -> bool {
+        self.help.acting
+    }
+
     /// One call is one step for undo, whatever it does. Gives back what is still
     /// to be kept.
     pub(super) fn bundle(&mut self, entry: Entry) -> Option<Entry> {

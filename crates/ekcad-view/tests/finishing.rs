@@ -221,6 +221,89 @@ fn measuring_between_what_is_clicked() {
 }
 
 #[test]
+fn inspecting_faces_edges_and_many_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path());
+    app.add(Kind::Box, Some(at(0.0, 0.0, 0.0)), 1);
+    let round = app.add(Kind::Cylinder, Some(at(40.0, 0.0, 0.0)), 3);
+    app.act(Command::Mode { mode: Mode::Measure });
+    let find = |s: &State, label: &str| {
+        let all = serde_json::to_value(s.measured.clone().unwrap().rows).unwrap();
+        let labels: Vec<_> = all.as_array().unwrap().iter().map(|r| r[0].to_string()).collect();
+        assert_eq!(labels.len(), labels.iter().collect::<std::collections::HashSet<_>>().len(), "{labels:?}");
+        all.as_array().unwrap().iter().find(|r| r[0] == label).map(|r| r[1].as_object().unwrap().values().next().unwrap().as_f64().unwrap())
+    };
+    let has = |s: &State, label: &str, v: f64| {
+        let got = find(s, label).unwrap_or_else(|| panic!("no {label} in {:?}", s.measured));
+        assert!((got - v).abs() < 1e-3, "{label} is {got}, not {v}");
+    };
+    let (top, front) = (at(0.0, 0.0, 20.0), at(0.0, -10.0, 10.0));
+    // One face, then one place on it to another.
+    app.point(Phase::Hover, top, false);
+    app.shot("inspect-hover");
+    let s = app.click(top, false);
+    has(&s, "Area", 400.0);
+    has(&s, "Around it", 80.0);
+    assert_eq!(s.measured.as_ref().unwrap().items.len(), 1);
+    app.shot("inspect-face");
+    let s = app.click(at(5.0, 0.0, 20.0), false);
+    has(&s, "Between the points", 5.0);
+    assert_eq!(find(&s, "Total area"), None);
+    app.act(Command::ClearMeasure);
+    // Sides that meet have an angle, and no distance.
+    app.click(top, false);
+    let s = app.click(front, false);
+    has(&s, "Angle", 90.0);
+    has(&s, "Total area", 800.0);
+    assert_eq!(find(&s, "Nearest"), None);
+    // The side of the box and the round wall.
+    let wall = at(40.0, -10.0, 10.0);
+    let s = app.click(wall, false);
+    has(&s, "Radius", 10.0);
+    has(&s, "Area", std::f64::consts::TAU * 200.0);
+    let s = app.click(front, false);
+    // From the corner at 10, -10 to the wall around 40, 0.
+    has(&s, "Nearest", 1000f64.sqrt() - 10.0);
+    has(&s, "Axis to the face", 10.0);
+    app.shot("inspect-wall");
+    app.act(Command::ClearMeasure);
+    // Shift adds, and takes away what is there already.
+    let edges = [at(3.0, -10.0, 20.0), at(10.0, 3.0, 20.0), at(-10.0, 3.0, 20.0), at(3.0, 10.0, 20.0)];
+    edges.iter().for_each(|e| _ = app.click(*e, true));
+    let s = app.last.clone();
+    assert_eq!(s.measured.as_ref().unwrap().spots, 4, "{:?}", s.measured);
+    has(&s, "Total length", 80.0);
+    let s = app.click(top, true);
+    has(&s, "Total area", 400.0);
+    has(&s, "Total length", 80.0);
+    app.shot("inspect-many");
+    let s = app.click(edges[1], true);
+    has(&s, "Total length", 60.0);
+    // Nearest is between what is really there.
+    app.act(Command::ClearMeasure);
+    app.click(edges[1], false);
+    let s = app.click(at(40.0, -10.0, 20.0), false);
+    has(&s, "Nearest", 20.0);
+    has(&s, "To the edge", 30.0);
+    app.shot("inspect-nearest");
+    // Empty space turns the view, a click there clears.
+    let chosen = app.last.selection.clone();
+    let empty = Vec2::new(30.0, 30.0);
+    app.point(Phase::Down, empty, false);
+    app.point(Phase::Move, empty + Vec2::new(40.0, 10.0), false);
+    app.point(Phase::Up, empty + Vec2::new(40.0, 10.0), false);
+    assert_eq!(app.settle().measured.unwrap().spots, 2);
+    let s = app.click(empty, false);
+    assert_eq!((s.measured.unwrap().spots, s.selection), (0, chosen));
+    // Nothing is told about a body that has changed.
+    app.home();
+    app.click(edges[0], false);
+    app.select(&[round]);
+    app.act(Command::SetFlag { ids: vec![BodyId(1, 0), round], flag: Flag::Hidden, on: true });
+    assert_eq!(app.last.measured.as_ref().map(|m| m.spots), Some(0));
+}
+
+#[test]
 fn the_view_can_be_cut_open() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::new(dir.path());
@@ -454,4 +537,46 @@ fn copies_in_one_stl_come_apart() {
     assert!(app.last.steps.iter().all(|s| s.problem.is_none()));
     app.act(Command::RemoveStep { step: one.0 });
     assert_eq!(app.last.bodies.len(), 1);
+}
+
+#[test]
+fn inspecting_a_mesh_counts_all_of_a_face() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path());
+    // A star with 400 points, 5 mm thick. Its outline has far more edges than a face keeps.
+    let n = 800;
+    let p = |i: usize, z: f64| {
+        let (a, r) = ((i % n) as f64 / n as f64 * std::f64::consts::TAU, if i % 2 == 0 { 50.0 } else { 49.0 });
+        [r * a.cos(), r * a.sin(), z]
+    };
+    let mut text = "solid star\n".to_string();
+    let mut tri = |t: [[f64; 3]; 3]| {
+        text += "facet normal 0 0 0\nouter loop\n";
+        t.iter().for_each(|v| text += &format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+        text += "endloop\nendfacet\n";
+    };
+    for i in 0..n {
+        tri([[0.0, 0.0, 5.0], p(i, 5.0), p(i + 1, 5.0)]);
+        tri([[0.0, 0.0, 0.0], p(i + 1, 0.0), p(i, 0.0)]);
+        tri([p(i, 0.0), p(i + 1, 0.0), p(i + 1, 5.0)]);
+        tri([p(i, 0.0), p(i + 1, 5.0), p(i, 5.0)]);
+    }
+    text += "endsolid star\n";
+    let file = dir.path().join("star.stl");
+    std::fs::write(&file, text).unwrap();
+    app.send(Command::Bring { path: file });
+    app.until("the star", |s| s.bodies.len() == 1 && s.busy.is_none());
+    app.act(Command::Mode { mode: Mode::Plane });
+    app.act(Command::Rough { rough: Rough { uneven: 0.01, reach: Some(3.0) } });
+    app.act(Command::Mode { mode: Mode::Measure });
+    let s = app.click(at(4.0, 3.0, 5.0), false);
+    let rows = serde_json::to_value(s.measured.unwrap().rows).unwrap();
+    let find = |l: &str| rows.as_array().unwrap().iter().find(|r| r[0] == l).unwrap()[1].as_object().unwrap().values().next().unwrap().as_f64().unwrap();
+    let side = |i: usize| (0..2).map(|k| (p(i, 0.0)[k] - p(i + 1, 0.0)[k]).powi(2)).sum::<f64>().sqrt();
+    let around: f64 = (0..n).map(side).sum();
+    assert!((find("Around it") - around).abs() < 0.01, "{} is not {around}", find("Around it"));
+    assert!((find("Area") - 50.0 * 49.0 * std::f64::consts::PI).abs() < 1.0, "{}", find("Area"));
+    // Cut open, only what is left lights up.
+    app.act(Command::Section { section: Some(Section { axis: 1, at: Some(0.0), flip: true }) });
+    app.shot("inspect-cut");
 }

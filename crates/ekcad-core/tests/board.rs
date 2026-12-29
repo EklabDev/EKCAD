@@ -239,6 +239,10 @@ fn parts_with_plugs() {
     assert_eq!(part("J2").unwrap().what, PartKind::Battery);
     assert_eq!(part("D1").map(|p| (p.what, p.high)), Some((PartKind::Other, 2.0)));
     assert!(["R1", "D2", "C1"].iter().all(|n| part(n).is_none()));
+    // Low ones are kept apart, for what lies on the board itself.
+    let low = b.low.as_ref().unwrap();
+    assert_eq!(low.iter().map(|p| (p.name.as_str(), p.high, p.back)).collect::<Vec<_>>(), [("R1", 1.0, true), ("D2", 1.2, true), ("C1", 1.0, true)]);
+    assert!(close(low[1].at, v(150.0, -85.0)) && low[1].size.x > 2.0);
     // Only the peg of the plug is a hole.
     assert_eq!(b.holes.len(), 1);
     assert_eq!(b.holes[0].kind, HoleKind::Other);

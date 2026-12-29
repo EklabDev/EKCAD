@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 use zip::write::SimpleFileOptions;
 
-const VERSION: u32 = 13;
+const VERSION: u32 = 14;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -191,6 +191,12 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
     }
     let mut last = HashMap::new();
     for r in header.results {
+        // The light on round shapes is not in the file, but follows from the mesh.
+        let round = design.step(r.step).is_some_and(|s| match &s.op {
+            Op::Blocks { .. } => true,
+            Op::Object { object } => object.maker == crate::molecule::MAKER,
+            _ => false,
+        });
         // Saved shapes only save time. If one cannot be read, it is rebuilt.
         let parts: Option<Vec<Arc<Part>>> = r
             .parts
@@ -200,6 +206,7 @@ pub fn load(path: &Path) -> Result<(Design, HashMap<StepId, Made>), String> {
                 let bytes = read(&format!("results/{}-{i}", r.step)).ok()?;
                 let part = match kind {
                     Kind::Solid => Part::solid(Solid::read_brep(&mut &bytes[..]).ok()?, None, &[]),
+                    Kind::Mesh if round => Part::smooth(read_mesh(&bytes)?),
                     Kind::Mesh => Part::mesh(read_mesh(&bytes)?, None),
                 };
                 part.ok().map(Arc::new)

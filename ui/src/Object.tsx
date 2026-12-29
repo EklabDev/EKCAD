@@ -4,11 +4,11 @@ import { Check, Swatches, TextField } from "./fields";
 import { askPicture } from "./files";
 import { Formula } from "./Sketch";
 
-/** All settings of an object, as its maker describes them. */
-export function ObjectPanel({ object, catalog, without = [], onEdit }: { object: ObjectState; catalog: Catalog; without?: string[]; onEdit?: (action: ObjectEdit, gesture: number) => void }) {
+/** All settings of an object, as its maker describes them. Those without a group belong to a mode of their own. */
+export function ObjectPanel({ object, catalog, without = [], note, onEdit }: { object: ObjectState; catalog: Catalog; without?: string[]; note?: string | null; onEdit?: (action: ObjectEdit, gesture: number) => void }) {
   const { step, settings } = object;
   const edit = (action: ObjectEdit, gesture = 0) => onEdit ? onEdit(action, gesture) : send({ type: "object", step, action, gesture });
-  const groups = [...new Set(settings.map((s) => s.group))].filter((g) => !without.includes(g));
+  const groups = [...new Set(settings.map((s) => s.group))].filter((g) => g !== "" && !without.includes(g));
   return (
     <section className="object">
       <h2>{object.name}</h2>
@@ -27,6 +27,7 @@ export function ObjectPanel({ object, catalog, without = [], onEdit }: { object:
           ))}
         </div>
       ))}
+      {note && <><h3>Notes</h3><p className="hint">{note}</p></>}
     </section>
   );
 }
@@ -125,6 +126,8 @@ function Field({ setting: s, catalog, onChange, onPicture }: { setting: Setting;
           </button>
         </div>
       );
+    case "data":
+      return null;
   }
 }
 

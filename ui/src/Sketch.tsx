@@ -1,8 +1,9 @@
 import { type CSSProperties, type PointerEvent, useEffect, useRef, useState } from "react";
-import { type Catalog, type Draw, draw, type Label, make, send, type SketchState, type State, type Tool } from "./engine";
-import { Icon, NumberField, Slider, TextField } from "./fields";
+import { useAddons } from "./addons";
+import { type Catalog, type Draw, draw, type Label, make, send, type Rough, type SketchState, type State, type Tool } from "./engine";
+import { Check, Icon, NumberField, Slider, TextField } from "./fields";
 import { choosePicture } from "./files";
-import { hintKey } from "./settings";
+import { hintKey, unit } from "./settings";
 
 const TOOLS: [tool: Tool, name: string][] = [
   ["select", "Select"],
@@ -19,6 +20,7 @@ const TOOLS: [tool: Tool, name: string][] = [
   ["text", "Text"],
   ["point", "Point"],
   ["dimension", "Dimension"],
+  ["project", "Project"],
 ];
 const EDITS: [tool: Tool, name: string][] = [
   ["trim", "Trim"],
@@ -33,6 +35,7 @@ const REPEATS: [tool: Tool, name: string][] = [
   ["rows", "Rectangular pattern"],
 ];
 const ABOUT: Partial<Record<Tool, string>> = {
+  project: "Bring edges of bodies straight onto this plane",
   spline: "A smooth curve through the points you click",
   freehand: "Press and draw a curve by hand",
   control: "A soft curve that your points pull toward them",
@@ -73,11 +76,37 @@ export function ChoosePlane({ state }: { state: State }) {
         </div>
         <p className="hint">Or click a flat face or a plane in the view. The sketch then moves along with it.</p>
       </section>
+      {state.hasMeshes && <MeshFace state={state} />}
     </aside>
   );
 }
 
-export function SketchTools({ sketch, catalog, onImport }: { sketch: SketchState; catalog: Catalog; onImport: () => void }) {
+/** What counts as one flat face on a body made of triangles. */
+export function MeshFace({ state: { rough, surface } }: { state: State }) {
+  const set = (change: Partial<Rough>) => send({ type: "rough", rough: { ...rough, ...change } });
+  return (
+    <section>
+      <h2>Faces on meshes</h2>
+      <p className="hint">Point at an imported or sculpted body. Triangles that lie flat together count as one face.</p>
+      <div className="numbers">
+        <NumberField label="May be uneven by" places={unit.use() === "in" ? 5 : 3} value={rough.uneven} onChange={(v) => v >= 0.001 && v <= 1 && set({ uneven: v })} />
+      </div>
+      <Check label="Only around the pointer" on={rough.reach !== null} onChange={(on) => set({ reach: on ? 5 : null })} />
+      {rough.reach !== null && (
+        <div className="numbers">
+          <NumberField label="As far as" value={rough.reach} onChange={(v) => v > 0 && v <= 1000 && set({ reach: v })} />
+        </div>
+      )}
+      <p className="hint" role="status">
+        {surface
+          ? `${surface.area < 10 ? surface.area.toFixed(2) : surface.area.toFixed(0)} mm² from ${surface.triangles} ${surface.triangles === 1 ? "triangle" : "triangles"}, uneven by ${surface.uneven.toFixed(3)} mm`
+          : "Allow more for scanned or rough surfaces."}
+      </p>
+    </section>
+  );
+}
+
+export function SketchTools({ state, sketch, catalog, onImport }: { state: State; sketch: SketchState; catalog: Catalog; onImport: () => void }) {
   const { tool, settings } = sketch;
   const set = (change: Partial<typeof settings>) => draw({ do: "settings", settings: { ...settings, ...change } });
   const repeating = tool === "mirror" || tool === "ring" || tool === "rows";
@@ -100,7 +129,9 @@ export function SketchTools({ sketch, catalog, onImport }: { sketch: SketchState
             <span>Import SVG or DXF</span>
           </button>
         </div>
+        {tool === "project" && <Check label="As helper lines" on={settings.helper} onChange={(helper) => set({ helper })} />}
       </section>
+      {tool === "project" && state.hasMeshes && <MeshFace state={state} />}
       <section>
         <h2>Change</h2>
         <div className="toolgrid">
@@ -116,6 +147,9 @@ export function SketchTools({ sketch, catalog, onImport }: { sketch: SketchState
             <span>Helper line</span>
           </button>
         </div>
+        {sketch.linked > 0 && (
+          <button className="wide" title="It keeps its shape, and no longer changes with the body" onClick={() => draw({ do: "unlink" })}>Unlink from body</button>
+        )}
         {tool === "round" && <Setting label="Radius" value={settings.radius} onChange={(radius) => set({ radius })} />}
         {tool === "offset" && <Setting label="Distance" value={settings.distance} onChange={(distance) => set({ distance })} />}
         {tool === "polygon" && <Setting label="Sides" unit="" value={String(settings.sides)} onChange={whole("sides", 3, 60)} />}
@@ -320,6 +354,7 @@ export function SketchPanel({ state, sketch, color }: { state: State; sketch: Sk
           <FeatureButtons kinds={["extrude", "revolve"]} color={color} />
         </section>
       )}
+      {sketch.areas > 0 && <AddonButtons color={color} />}
       <Parameters state={state} />
     </>
   );
@@ -330,6 +365,7 @@ export const FEATURES: Record<string, [name: string, about: string]> = {
   revolve: ["Revolve", "Turn a drawn area around a line"],
   sweep: ["Sweep", "Move a drawn area along a line"],
   loft: ["Loft", "Connect areas in different sketches"],
+  voronoi: ["Voronoi", "Fill a flat face or a drawn area with irregular cells"],
   fillet: ["Fillet", "Round edges"],
   chamfer: ["Chamfer", "Bevel edges"],
   shell: ["Shell", "Hollow a body out"],
@@ -356,6 +392,17 @@ export function FeatureButtons({ kinds, color }: { kinds: string[]; color: numbe
   );
 }
 
+/** Steps that come from plugins, as long as those are switched on. */
+export function AddonButtons({ color }: { color: number }) {
+  const kinds = useAddons().flatMap((a) => a.steps);
+  return kinds.length === 0 ? null : (
+    <section>
+      <h2>Patterns to extrude</h2>
+      <FeatureButtons kinds={kinds} color={color} />
+    </section>
+  );
+}
+
 const JOINS = [
   ["new", "New body"],
   ["add", "Add"],
@@ -363,14 +410,14 @@ const JOINS = [
   ["intersect", "Overlap"],
 ] as const;
 
-export function FeaturePanel({ state }: { state: State }) {
+export function FeaturePanel({ state, color }: { state: State; color: number }) {
   const f = state.feature!;
   const name = f.kind === "plane" ? "Work plane" : FEATURES[f.kind][0];
   const finish = () => f.ready && !f.problem && make({ do: "finish" });
   return (
     <>
       <section key={f.step}>
-        <h2>{f.new ? name : `Edit ${name.toLowerCase()}`}</h2>
+        <h2>{f.new ? name : `Edit ${f.kind === "voronoi" ? name : name.toLowerCase()}`}</h2>
         <p className="status">{f.picked}</p>
         <p className="hint">{f.hint}</p>
         {f.join && (
@@ -409,14 +456,30 @@ export function FeaturePanel({ state }: { state: State }) {
             </label>
           ))}
         </div>
+        {f.kind === "voronoi" && f.ready && (
+          <button className="wide" title="Place the cells differently" onClick={() => another(f)}>Another variation</button>
+        )}
         {f.problem && <p className="warning" role="alert">{f.problem}</p>}
         {!f.problem && f.note && <p className="warning">{f.note}</p>}
         <button className="primary wide" disabled={!f.ready || !!f.problem} onClick={finish}>OK</button>
         <button className="wide" onClick={() => make({ do: "cancel" })}>Cancel</button>
       </section>
+      {f.kind === "voronoi" && f.new && f.ready && !f.problem && (
+        <section>
+          <h2>Finish and make a solid</h2>
+          <FeatureButtons kinds={["extrude"]} color={color} />
+        </section>
+      )}
       <Parameters state={state} />
     </>
   );
+}
+
+/** The next variation, also if this one is a formula. */
+function another(f: NonNullable<State["feature"]>) {
+  const field = f.fields.find(([key]) => key === "variation")!;
+  const now = Math.round(Number(field[4] ?? field[3])) || 0;
+  make({ do: "set", field: "variation", value: String(now + 1) });
 }
 
 /** Named numbers for use in formulas. */

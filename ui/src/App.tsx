@@ -1,12 +1,13 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ADDONS } from "./addons";
 import { listen } from "@tauri-apps/api/event";
 import { draw, licenses, make, type Row, send, type State, type Tool, useCatalog, useEngine } from "./engine";
 import { dropDrafts, hasDrafts, moveDrafts, openDrafts, saveDrafts, settleDrafts, useDrafts } from "./drafts";
 import { clamp, Dialog } from "./fields";
 import { importInto, importShapes } from "./files";
-import { ExportDialog, FilamentDialog, MeasureCard, Printer, PrintCheck, SectionCard, Units } from "./Finish";
+import { ExportDialog, FilamentDialog, InspectCard, Printer, PrintCheck, SectionCard, Units } from "./Finish";
 import { AiCard, AiDialog, AiQuestionGate } from "./Ai";
 import { type Column, Columns } from "./Columns";
 import { type Item, Menu, type OpenMenu } from "./Menu";
@@ -14,8 +15,9 @@ import { findRow, Library, Objects, Properties, Timeline } from "./Panels";
 import { openPlugin, pin, PLACES, PLUGINS, shift, switchPlugin, useModes, usePicks, usePins, usePluginsOff } from "./plugins";
 import { type Action, Search, Shortcuts, type Where } from "./Search";
 import { BRUSHES, type BrushState, COLORING, MASKING, MASKS, SculptPanel, SculptTools, type Symmetry } from "./Sculpt";
+import { ruler, RulerCard, switchRuler } from "./Ruler";
 import { hintKey, keyOf, length, output, ownKeys, pressed, pretty, spools, unit } from "./settings";
-import { ChoosePlane, canEdit, DRAWING, FeaturePanel, FEATURES, Overlay, Parameters, SketchPanel, SketchTools } from "./Sketch";
+import { ChoosePlane, canEdit, DRAWING, FeaturePanel, FEATURES, MeshFace, Overlay, Parameters, SketchPanel, SketchTools } from "./Sketch";
 import { ViewCube } from "./ViewCube";
 import { Viewport } from "./Viewport";
 
@@ -77,6 +79,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   }, [state.paint]);
   useEffect(() => {
     send({ type: "output", output: output.get() });
+    if (ruler.get()) switchRuler(true);
     const own = spools.get();
     if (own && state.steps.length === 0 && !state.path) send({ type: "filaments", filaments: own });
   }, []);
@@ -92,6 +95,10 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   useEffect(() => {
     if (plugin && pluginsOff.includes(plugin.key)) switchPlugin(plugin.key, true);
   }, [plugin?.key]);
+  const addon = ADDONS.find((a) => feature && a.steps.includes(feature.kind));
+  useEffect(() => {
+    if (addon && pluginsOff.includes(addon.key)) switchPlugin(addon.key, true);
+  }, [addon?.key]);
   useEffect(() => void getCurrentWindow().setTitle(`${name}${state.unsaved ? " (edited)" : ""}`), [name, state.unsaved]);
   useEffect(() => {
     if (state.warning) afterSave.current = null;
@@ -199,6 +206,8 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
           { label: "Delete", keys: "⌫", off: none, run: () => draw({ do: "delete" }) },
           null,
           { label: "Construction line", keys: key("draw.construction"), off: none, run: () => draw({ do: "construction" }) },
+          { label: "Project edges", keys: key("draw.project"), run: () => draw({ do: "tool", tool: "project" }) },
+          ...(sketch.linked > 0 ? [{ label: "Unlink from body", run: () => draw({ do: "unlink" }) }] : []),
           { label: "Look straight at it", run: () => draw({ do: "look" }) },
           null,
           { label: "Finish sketch", run: () => make({ do: "finish" }) },
@@ -324,7 +333,8 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     { id: "home", name: "Home view", group: "View", words: "reset", in: any, run: () => send({ type: "resetView" }) },
     { id: "perspective", name: state.perspective ? "View without perspective" : "View with perspective", group: "View", words: "orthographic", in: any, run: () => send({ type: "perspective", on: !state.perspective }) },
     { id: "section", name: "Look inside", group: "View", words: "section cut", in: ["build", "feature", "sculpt"], run: () => send({ type: "section", section: state.section ? null : { axis: 1, at: null, flip: true } }) },
-    { id: "measure", name: "Measure", group: "View", words: "distance angle radius size", in: ["build"], run: () => send({ type: "mode", mode: state.mode === "measure" ? "select" : "measure" }) },
+    { id: "measure", name: "Inspect", group: "View", words: "measure distance angle radius size length area", in: ["build"], run: () => send({ type: "mode", mode: state.mode === "measure" ? "select" : "measure" }) },
+    { id: "ruler", name: state.ruler.on ? "Switch the ruler off" : "Switch the ruler on", group: "View", words: "ruler move distance how far drag exact measure", in: ["build"], run: () => switchRuler(!state.ruler.on) },
     { id: "filaments", name: "Your filaments", group: "App", words: "colors palette spools", in: any, run: () => setAsk({ kind: "filaments" }) },
     { id: "settings", name: "Settings", group: "App", words: "units inches printer bed", in: any, run: () => setAsk({ kind: "settings" }) },
     { id: "shortcuts", name: "Shortcuts", group: "App", words: "keys keyboard", in: any, run: () => setAsk({ kind: "shortcuts" }) },
@@ -400,7 +410,9 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     } else if (feature) {
       if (key === "escape") make({ do: "cancel" });
       else if (key === "enter" && feature.ready && !feature.problem) make({ do: "finish" });
-    } else if (remove) send({ type: "delete" });
+    } else if (state.ruler.box && key === "enter" && e.target instanceof HTMLButtonElement) return;
+    else if (state.ruler.box && (key === "escape" || key === "enter")) send({ type: "ruler", action: { do: key === "enter" ? "done" : "cancel" } });
+    else if (remove) send({ type: "delete" });
     else if (key === "escape") send(state.mode === "select" ? { type: "select", ids: [], extend: false } : { type: "mode", mode: "select" });
   };
   useEffect(() => {
@@ -438,7 +450,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
       : plugin
         ? pluginColumns()
             : feature
-              ? [whole("Feature", <FeaturePanel state={state} />)]
+              ? [whole("Feature", <FeaturePanel state={state} color={color} />)]
               : [
                 ...(state.selection.length > 0
                     ? [
@@ -452,6 +464,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
                 whole(
                   "Design",
                   <>
+                    {state.mode === "plane" && state.hasMeshes && <MeshFace state={state} />}
                     {state.check && <PrintCheck check={state.check} />}
                     <Objects state={state} catalog={catalog} onMenu={onMenu} />
                     {state.selection.length === 0 && (
@@ -538,7 +551,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
       {sculpting ? (
         <SculptTools state={state} catalog={catalog} brush={brush} set={(change) => setBrush((b) => ({ ...b, ...change }))} symmetry={symmetry} setSymmetry={setSymmetry} />
       ) : sketch ? (
-        <SketchTools sketch={sketch} catalog={catalog} onImport={() => void importInto("sketch")} />
+        <SketchTools state={state} sketch={sketch} catalog={catalog} onImport={() => void importInto("sketch")} />
       ) : plugin ? (
         plugin.tools({ state, catalog, onMenu })
       ) : state.mode === "sketch" ? (
@@ -552,6 +565,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         <Viewport />
         {sketch && <Overlay sketch={sketch} />}
         {plugin?.over?.({ state, catalog, onMenu })}
+        {state.ruler.box && building && !feature && <RulerCard box={state.ruler.box} />}
         {!sketch && !plugin && state.mode !== "sketch" && (
           <div className="bar">
             {building && !feature && (
@@ -560,7 +574,8 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
                   {state.mode === "plane" ? "Click a flat face" : "Work plane"}
                 </button>
                 {state.customPlane && <button onClick={() => send({ type: "resetPlane" })}>Back to bed</button>}
-                <button aria-pressed={state.mode === "measure"} title={`Distances, angles and sizes${hintKey("measure")}`} onClick={() => send({ type: "mode", mode: state.mode === "measure" ? "select" : "measure" })}>Measure</button>
+                <button aria-pressed={state.mode === "measure"} title={`Lengths, areas, distances and angles${hintKey("measure")}`} onClick={() => send({ type: "mode", mode: state.mode === "measure" ? "select" : "measure" })}>Inspect</button>
+                <button aria-pressed={state.ruler.on} title={`Shows how far something is from where it was, and lets you type the distance${hintKey("ruler")}`} onClick={() => switchRuler(!state.ruler.on)}>Ruler</button>
               </>
             )}
             <button aria-pressed={!!state.section} title={`Cut the view open${hintKey("section")}`} onClick={() => send({ type: "section", section: state.section ? null : { axis: 1, at: null, flip: true } })}>Look inside</button>
@@ -568,7 +583,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         )}
         <div className="cards">
           <AiCard ai={state.ai} onOpen={() => setAsk({ kind: "ai" })} />
-          {state.measured && <MeasureCard measured={state.measured} />}
+          {state.measured && <InspectCard measured={state.measured} />}
           {state.section && !sketch && !plugin && <SectionCard key={state.section.axis} section={state.section} />}
         </div>
         <ViewCube perspective={state.perspective} />
@@ -678,6 +693,10 @@ function PluginDialog({ state, onClose }: { state: State; onClose: () => void })
   const off = usePluginsOff();
   const { all } = useModes();
   const { pinned, free } = usePins();
+  const stepsOf = (kinds: string[]) => {
+    const own = state.steps.filter((s) => kinds.includes(s.kind)).length;
+    return own > 0 && `. ${own === 1 ? "1 step" : `${own} steps`} in this design`;
+  };
   return (
     <Dialog title="Plugins" onClose={onClose}>
       <ul className="plugins">
@@ -688,7 +707,6 @@ function PluginDialog({ state, onClose }: { state: State; onClose: () => void })
           </li>
         ))}
         {all.map((p, i) => {
-          const own = state.steps.filter((s) => p.steps.includes(s.kind)).length;
           const on = !off.includes(p.key);
           return (
             <li key={p.key}>
@@ -701,7 +719,7 @@ function PluginDialog({ state, onClose }: { state: State; onClose: () => void })
                     switchPlugin(p.key, e.target.checked);
                   }}
                 />
-                <span>{p.name}<small>{p.about}{own > 0 && `. ${own === 1 ? "1 step" : `${own} steps`} in this design`}</small></span>
+                <span>{p.name}<small>{p.about}{stepsOf(p.steps)}</small></span>
               </label>
               <button
                 aria-pressed={pinned(p)}
@@ -718,6 +736,15 @@ function PluginDialog({ state, onClose }: { state: State; onClose: () => void })
             </li>
           );
         })}
+        {ADDONS.map((a) => (
+          <li key={a.key}>
+            <label>
+              <input type="checkbox" checked={!off.includes(a.key)} onChange={(e) => switchPlugin(a.key, e.target.checked)} />
+              <span>{a.name}<small>{a.about}{stepsOf(a.steps)}</small></span>
+            </label>
+            <em>In Build and Sketch</em>
+          </li>
+        ))}
       </ul>
       <p>The bar has {PLACES} places for pinned plugins, in this order. The others are behind More.</p>
       <p>A design keeps everything in it when a plugin is off. Editing a step of a plugin switches that plugin on again.</p>

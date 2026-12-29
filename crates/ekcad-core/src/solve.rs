@@ -125,6 +125,8 @@ enum Kind {
     Symmetric,
     Middle,
     Stay,
+    /// A radius, or the height of a point over a line.
+    Held(f64),
     /// First, second and centre, with the cosine and sine of the angle.
     Turned(f64, f64),
     Shifted(f64, f64),
@@ -252,6 +254,11 @@ impl System {
             Link::Horizontal(p, q) => put(Kind::SameY, &[p, q], &[], 1.0, false),
             Link::Vertical(p, q) => put(Kind::SameX, &[p, q], &[], 1.0, false),
             Link::Fixed(p, _) => put(Kind::Stay, &[p], &[], 1.0, false),
+            Link::Held(c, v) => match (arc(c), s.ends(c), s.center(c)) {
+                (Some((m, _)), Some((a, b)), _) => put(Kind::Held(v), &[a, b, m], &[], 1.0, false),
+                (None, _, Some(_)) => put(Kind::Held(v), &[], &[c], 1.0, false),
+                _ => {}
+            },
             Link::Turned(p, q, m, by) => put(Kind::Turned(by.cos(), by.sin()), &[p, q, m], &[], 1.0, false),
             Link::Shifted(p, q, by) => put(Kind::Shifted(by.x, by.y), &[p, q], &[], 1.0, false),
             Link::Distance(p, q) => put(Kind::Apart, &[p, q], &[], 1.0, true),
@@ -431,6 +438,8 @@ impl System {
                     put(p[0].x.plus(-e.points[0].fixed[0]));
                     put(p[0].y.plus(-e.points[0].fixed[1]));
                 }
+                Kind::Held(v) if r.is_empty() => put(off(p[0], p[1], p[2]).plus(-v)),
+                Kind::Held(v) => put(r[0].plus(-v)),
                 Kind::Turned(c, s) => {
                     let (from, to) = (p[0] - p[2], p[1] - p[2]);
                     put(to.x - (from.x.times(c) - from.y.times(s)));

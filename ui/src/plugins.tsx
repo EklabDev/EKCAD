@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
+import { known, off } from "./addons";
 import { BenchView, type MechTool } from "./BenchView";
 import { BoardView, CasePanel, casePicked, CaseTools, current, nudgeThing, picked, thing, tool } from "./Case";
 import type { Column } from "./Columns";
 import { BlockPanel, BlockTools } from "./Blocks";
-import { blocks as brick, casing, type CaseState, type Catalog, gestureFor, head, keys, light, map, mech, newGesture, type OwnTrack, rail, scad as script, send, sign as edit, type State, type TrackKind } from "./engine";
+import { blocks as brick, casing, type CaseState, type Catalog, gestureFor, head, keys, light, map, mech, molecule as chem, newGesture, type OwnTrack, rail, scad as script, send, sign as edit, type State, type TrackKind } from "./engine";
 import { importInto } from "./files";
 import { FlatView } from "./FlatView";
 import { keyPicked, KeysView, KeyTools, nudge, SetPanel } from "./Keyboard";
@@ -12,6 +13,7 @@ import type { Item } from "./Menu";
 import { LightPanel, LightTools, LightView } from "./Litho";
 import { MapPanel, MapTools, MapView } from "./Map";
 import { MechPanel, mechPicked, MechTools } from "./Mechanism";
+import { MoleculePanel, MoleculeTools } from "./Molecule";
 import { ScadCode, ScadPanel, ScadTools } from "./Scad";
 import { kept, shared } from "./settings";
 import { SignPanel, signPicked, SignTools, wholeArt } from "./Sign";
@@ -502,14 +504,29 @@ const maps: Plugin = {
   keys: (key) => key === "escape" && map({ do: "close" }),
 };
 
-export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign, lithophane, scad, heads, maps, bricks];
+// ---- Molecule ----
+
+const molecule: Plugin = {
+  key: "molecule",
+  name: "Molecule",
+  about: "Jewelry and models from proteins, DNA and small molecules",
+  steps: ["object-molecule"],
+  single: true,
+  isOpen: (s) => s.molecule !== null,
+  open: (step) => (step === null ? chem({ do: "open", step }) : send({ type: "editStep", step })),
+  close: () => chem({ do: "close" }),
+  tools: ({ state }) => <MoleculeTools state={state} m={state.molecule!} />,
+  columns: ({ state, catalog }) => [{ key: "whole", title: "Molecule", panel: <MoleculePanel state={state} m={state.molecule!} catalog={catalog} /> }],
+  menu: () => ({ items: [{ label: "Done", run: () => chem({ do: "close" }) }] }),
+  keys: (key) => key === "escape" && chem({ do: "close" }),
+};
+
+export const PLUGINS: Plugin[] = [keyboard, mechanism, track, sign, lithophane, scad, heads, maps, molecule, bricks];
 
 export const openPlugin = (state: State) => PLUGINS.find((p) => p.isOpen(state));
 
 // ---- Which of them there are, and where ----
 
-const known = (v: unknown) => Array.isArray(v) && v.every((k) => typeof k === "string");
-const off = kept<string[]>("ekcad.plugins.off", [], known);
 export const usePluginsOff = off.use;
 
 /** Build, Sketch and Sculpt always have their place in the bar. These are left. */

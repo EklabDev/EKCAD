@@ -8,7 +8,7 @@ use crate::worker::{self, Checked, Control, Done, Importing, Job, Loading, STOPP
 use ekcad_core::pairs::{Pair, PairKind};
 use ekcad_core::brush::{Brush, Falloff, Grab, Image, MaskEdit, Symmetry, Tool, dab_all};
 use ekcad_core::color::{Filament, PALETTE, painted, rgba};
-use ekcad_core::design::{BodyId, Design, Layer, On, Op, Out, StepId};
+use ekcad_core::design::{BodyId, Design, Layer, On, Op, Out, Step, StepId};
 use ekcad_core::eval::{Evaluated, plane_on, source_of, world_bounds};
 use ekcad_core::geom::{Combine, Cut, FaceRef, Geom, Part, Placed, Placement};
 use ekcad_core::mesh::{Aabb, GpuVertex, Hit, Rgba, SculptMesh, UndoStep};
@@ -27,6 +27,7 @@ mod doing;
 mod features;
 mod finishing;
 mod heading;
+mod inspecting;
 mod liking;
 mod blocking;
 mod mapping;
@@ -34,12 +35,16 @@ mod helping;
 mod keying;
 mod lighting;
 mod looking;
+mod molecules;
 mod moving;
 mod objects;
+mod ruling;
 mod scripting;
 mod planes;
+mod projecting;
 mod signing;
 mod sketching;
+mod surfaces;
 mod tracking;
 pub use casing::{CaseEdit, CaseState, Thing};
 use casing::Casing;
@@ -60,11 +65,19 @@ pub use lighting::{Inks, LightEdit, LightState, Lit, Pictures};
 pub use scripting::{Code, ScadEdit, ScadFile, ScadSetting, ScadState, Typed};
 use scripting::{Scripting, Scripts};
 use lighting::Lighting;
+pub use molecules::{MoleculeEdit, MoleculeState};
+use molecules::Molecules;
 pub use moving::{Bench, Hold, MechEdit, MechState, Now, Track};
 pub use crate::worker::Output;
+pub use surfaces::{Rough, Surface};
+use surfaces::Spread;
 pub use objects::{ObjectEdit, ObjectState, SettingState};
-pub use finishing::{Measured, Section, SectionState};
-use finishing::{Backdrop, Spot, Touch};
+pub use finishing::{Section, SectionState};
+pub use inspecting::{Amount, Measured};
+pub use ruling::{RulerBox, RulerEdit, RulerField, RulerState};
+use finishing::{Backdrop, Touch};
+use inspecting::Spot;
+use ruling::{Held, Ruling, Way, factors, moved, stretched};
 pub use signing::{Outlines, SignEdit};
 pub use sketching::Draw;
 use features::{Aim, FeatureState, Open, SketchRow, kind_of, level, sketch_name};
@@ -78,7 +91,7 @@ use tracking::Tracking;
 const UNDO_STEPS: usize = 100;
 /// Sculpted versions are large, so undo keeps fewer of them.
 const UNDO_SCULPTS: usize = 8;
-/// The results of SCAD files that undo keeps, in bytes.
+/// The results of SCAD files and the molecules that undo keeps, in bytes.
 const UNDO_BYTES: usize = 500_000_000;
 const AUTOSAVE: Duration = Duration::from_secs(3);
 /// While sculpting, a recovery copy is made at most this often.
@@ -216,6 +229,8 @@ pub enum Command {
     Head { action: HeadEdit, gesture: u64 },
     /// Models of places.
     Map { action: MapEdit, gesture: u64 },
+    /// Models of proteins, DNA and small molecules.
+    Molecule { action: MoleculeEdit, gesture: u64 },
     /// Building with blocks.
     Blocks { action: BlockEdit, gesture: u64 },
     /// Lithophanes and the card for their filaments.
@@ -256,6 +271,10 @@ pub enum Command {
     /// Cuts the view open. Null closes it.
     Section { section: Option<Section> },
     ClearMeasure,
+    /// Shows how far things are from where they were.
+    Ruler { action: RulerEdit },
+    /// What counts as a flat face on a mesh.
+    Rough { rough: Rough },
     /// Shapes from an STL, OBJ, 3MF or STEP file.
     Bring { path: PathBuf },
     SetImport { step: StepId, scale: f64 },
@@ -290,6 +309,8 @@ pub enum Command {
     Ran(scripting::Told),
     #[serde(skip)]
     Mapped(mapping::Mapped),
+    #[serde(skip)]
+    Molecular(molecules::Told),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -436,6 +457,11 @@ pub struct State {
     pub masked: bool,
     pub section: Option<SectionState>,
     pub measured: Option<Measured>,
+    pub ruler: RulerState,
+    pub rough: Rough,
+    /// The face under the pointer, on a body that has none of its own.
+    pub surface: Option<Surface>,
+    pub has_meshes: bool,
     pub check: Option<Vec<Checked>>,
     pub mode: Mode,
     pub grid: f64,
@@ -467,6 +493,7 @@ pub struct State {
     pub case: Option<CaseState>,
     pub head: Option<HeadState>,
     pub map: Option<MapState>,
+    pub molecule: Option<MoleculeState>,
     pub blocks: Option<BlockState>,
     /// Pictures of the map, which the interface asks for separately.
     #[serde(skip)]
@@ -571,7 +598,7 @@ enum Drag {
     Stroke { last: Vec2 },
     Grab { grab: Grab, start: Vec2, depth: f32 },
     Shift { from: DVec3, start: Vec2, moved: bool },
-    Pull { handle: Handle, from: f64, start: Vec2 },
+    Pull { handle: Handle, held: Option<Held>, from: f64, start: Vec2 },
     /// The distance arrow of an extrude.
     Arrow { foot: DVec3, up: DVec3, shift: f64, start: Vec2 },
     /// The height arrow of a sign's segments.
@@ -643,8 +670,14 @@ pub struct Engine {
     cut: Option<Cut>,
     hot: Option<Handle>,
     hot_face: Option<(BodyId, u32)>,
+    /// The same on a body that has no faces of its own.
+    spread: Option<Spread>,
     guides: Vec<GpuVertex>,
     pending: Option<Pending>,
+    /// What the drag did so far, in numbers.
+    way: Option<Way>,
+    ruler: bool,
+    ruling: Option<Ruling>,
     /// Boxes to snap to, measured in the work plane, taken when a drag starts.
     targets: Vec<handles::Marks>,
 
@@ -659,6 +692,10 @@ pub struct Engine {
     casing: Option<Casing>,
     heading: Option<Heading>,
     mapping: Option<Mapping>,
+    molecules: Option<Molecules>,
+    known: molecules::Shared,
+    /// Asks the servers for molecules.
+    shelves: Arc<crate::library::Library>,
     blocking: Option<Blocking>,
     atlas: Arc<crate::fetch::Fetcher>,
     lighting: Option<Lighting>,
@@ -705,7 +742,11 @@ pub struct Engine {
     /// Where this stroke went, in the mesh's coordinates.
     stroked: Vec<Vec3>,
     section: Option<Section>,
+    /// What is being inspected, what came out, and what the pointer is on.
     spots: Vec<Spot>,
+    inspected: Measured,
+    near: Option<ekcad_core::inspect::Near>,
+    hot_spot: Option<(inspecting::What, DVec3)>,
     output: Output,
     backdrop: Option<Rc<Backdrop>>,
     drag: Option<Drag>,
@@ -789,8 +830,12 @@ impl Engine {
             cut: None,
             hot: None,
             hot_face: None,
+            spread: None,
             guides: vec![],
             pending: None,
+            way: None,
+            ruler: false,
+            ruling: None,
             targets: vec![],
             open: None,
             sketching: None,
@@ -802,6 +847,9 @@ impl Engine {
             casing: None,
             heading: None,
             mapping: None,
+            molecules: None,
+            known: Default::default(),
+            shelves: Arc::new(crate::library::Library::new(&folder)),
             blocking: None,
             atlas: Arc::new(crate::fetch::Fetcher::new(&folder)),
             folder,
@@ -833,6 +881,9 @@ impl Engine {
             stroked: vec![],
             section: None,
             spots: vec![],
+            inspected: Measured::default(),
+            near: None,
+            hot_spot: None,
             output: Output::default(),
             backdrop: None,
             drag: None,
@@ -867,8 +918,10 @@ impl Engine {
             self.tick();
             self.tick_scad();
             self.tick_map();
+            self.tick_molecule();
             self.tick_sculpts();
             self.tick_help();
+            self.check_ruling();
             self.keep_turning();
             self.autosave();
             self.publish_state();
@@ -924,6 +977,7 @@ impl Engine {
                 self.casing.iter_mut().for_each(|s| s.follow = true);
                 self.heading.iter_mut().for_each(|s| s.follow = true);
                 self.mapping.iter_mut().for_each(|s| s.follow = true);
+                self.molecules.iter_mut().for_each(|s| s.follow = true);
                 self.blocking.iter_mut().for_each(|s| s.follow = true);
                 self.lighting.iter_mut().for_each(|s| s.follow = true);
                 self.scripting.iter_mut().for_each(|s| s.follow = true);
@@ -1010,6 +1064,7 @@ impl Engine {
             C::Mask { edit } => self.edit_mask(edit),
             C::Section { section } => self.section = section,
             C::ClearMeasure => self.spots.clear(),
+            C::Ruler { action } => self.rule_with(action),
             C::Output { output } => {
                 self.output = output;
                 self.state.check = None;
@@ -1033,6 +1088,7 @@ impl Engine {
             }
             // The split form sends this as it closes, also when Sculpt opens.
             C::PreviewCut { cut } => self.cut = cut,
+            C::Rough { rough } => self.set_rough(rough),
             C::Grid { step } => self.state.grid = if step.is_finite() { step.clamp(0.0, 100.0) } else { 1.0 },
             C::Draw { action } => self.draw_with(action),
             // A panel that closes may still send something for a mode that was left.
@@ -1076,6 +1132,11 @@ impl Engine {
                 self.only("map");
                 self.map_with(action, gesture);
             }
+            C::Molecule { action, .. } if self.molecules.is_none() && !matches!(action, MoleculeEdit::Open { .. }) => {}
+            C::Molecule { action, gesture } => {
+                self.only("molecule");
+                self.molecule_with(action, gesture);
+            }
             C::Light { action, .. } if self.lighting.is_none() && !matches!(action, LightEdit::Open { .. } | LightEdit::Card { .. }) => {}
             C::Light { action, gesture } => {
                 self.only("light");
@@ -1088,6 +1149,7 @@ impl Engine {
             }
             C::Ran(told) => self.told_scad(told),
             C::Mapped(found) => self.mapped(found),
+            C::Molecular(told) => self.molecular(told),
             // The picture then shows what another filament does.
             C::Filaments { .. } if self.lighting.is_some() => self.edit(command),
             C::Make { action } => {
@@ -1112,7 +1174,7 @@ impl Engine {
             C::Mode { mode } => {
                 self.state.mode = mode;
                 self.spots.clear();
-                self.hot_face = None;
+                (self.hot_face, self.spread, self.hot_spot) = (None, None, None);
                 self.hot_plane = None;
             }
             C::ResetPlane => (self.plane, self.plane_step) = (Placement::default(), None),
@@ -1140,13 +1202,14 @@ impl Engine {
             C::Delete => {
                 let ids = self.movable();
                 if !ids.is_empty() {
-                    let spots = self.plane_spots();
+                    let (spots, filled) = (self.plane_spots(), self.all_filled());
                     // A case goes when all the pieces it really has are gone.
                     let left = |id: StepId| self.shown.bodies.iter().any(|b| b.id.0 == id && !ids.contains(&b.id));
                     let empty: Vec<StepId> = self.design.steps.iter().filter(|s| has_places(&s.op) && ids.iter().any(|i| i.0 == s.id) && !left(s.id)).map(|s| s.id).collect();
                     self.change(|d, s| {
-                        empty.iter().for_each(|id| d.remove_step(*id));
                         d.note_planes(|id| spots.get(&id).copied());
+                        d.note_patterns(|id| filled.get(&id).cloned());
+                        empty.iter().for_each(|id| d.remove_step(*id));
                         ids.iter().for_each(|&id| d.remove_body(id));
                         s.clear();
                     });
@@ -1193,8 +1256,12 @@ impl Engine {
             }
             C::Drop => {
                 let Some(b) = self.selected_box(&self.plane) else { return };
-                let by = Placement::at(self.plane.rot * DVec3::new(0.0, 0.0, -b[2][0]));
-                self.transform(by);
+                let by = DVec3::new(0.0, 0.0, -b[2][0]);
+                if self.ruler && !self.is_acting() {
+                    self.rule(Way::Shift(by));
+                } else {
+                    self.transform(Placement::at(self.plane.rot * by));
+                }
             }
             C::SavePart { name } => self.save_part(name),
 
@@ -1294,9 +1361,10 @@ impl Engine {
             }),
 
             C::RemoveStep { step } => {
-                let spots = self.plane_spots();
+                let (spots, filled) = (self.plane_spots(), self.all_filled());
                 self.change(|d, _| {
                     d.note_planes(|id| spots.get(&id).copied());
+                    d.note_patterns(|id| filled.get(&id).cloned());
                     d.remove_step(step);
                 })
             }
@@ -1343,10 +1411,11 @@ impl Engine {
                 Some(Op::Map { .. }) => self.open_map(Some(step)),
                 Some(Op::Blocks { .. }) => self.open_blocks(Some(step)),
                 Some(Op::Scad { .. }) => self.open_scad(Some(step)),
-                Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. }) => {
+                Some(Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Voronoi { .. }) => {
                     self.open_step(step)
                 }
                 Some(op) if lighting::is_ours(op) => self.open_light(Some(step)),
+                Some(op) if molecules::is_ours(op) => self.open_molecule(Some(step)),
                 // It is changed in the panel for whatever is selected.
                 Some(Op::Pair { .. } | Op::Object { .. }) => {
                     self.selection = (0..=u8::MAX).map(|i| BodyId(step, i)).filter(|b| self.design.out(*b).is_some_and(|o| !o.removed)).collect();
@@ -1354,7 +1423,7 @@ impl Engine {
                 _ => {}
             },
             C::SetSketch { step, name, hidden } => self.change(|d, _| {
-                if let Some(Op::Sketch { name: n, hidden: h, .. } | Op::Plane { name: n, hidden: h, .. }) = d.step_mut(step).map(|s| &mut s.op) {
+                if let Some(Op::Sketch { name: n, hidden: h, .. } | Op::Voronoi { name: n, hidden: h, .. } | Op::Plane { name: n, hidden: h, .. }) = d.step_mut(step).map(|s| &mut s.op) {
                     if let Some(new) = name.map(|n| n.trim().chars().take(80).collect::<String>()).filter(|n| !n.is_empty()) {
                         *n = new;
                     }
@@ -1403,7 +1472,12 @@ impl Engine {
         let before = self.snapshot();
         let was = serde_json::to_string(&self.design).unwrap_or_default();
         edit(&mut self.design, &mut self.selection);
-        if was == serde_json::to_string(&self.design).unwrap_or_default() {
+        // The bytes of a file are not in the text. Good ones may take the place of damaged ones.
+        let same = |(a, b): (&Step, &Step)| match (&a.file, &b.file) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0) || a.0 == b.0,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if was == serde_json::to_string(&self.design).unwrap_or_default() && before.design.steps.iter().zip(&self.design.steps).all(same) {
             return;
         }
         self.bring_slots(&before.design);
@@ -1467,7 +1541,7 @@ impl Engine {
         self.design.fit_copies();
         let design = &self.design;
         self.selection.retain(|id| design.active().iter().any(|s| s.id == id.0) && design.out(*id).is_some_and(|o| !o.removed));
-        self.hot_face = None;
+        (self.hot_face, self.spread, self.hot_spot) = (None, None, None);
         self.state.check = None;
         self.spots.clear();
         self.check_sign();
@@ -1497,9 +1571,9 @@ impl Engine {
         self.close_modes(mode);
     }
     fn close_modes(&mut self, but: &str) {
-        let all: [(&str, fn(&mut Self)); 10] = [
+        let all: [(&str, fn(&mut Self)); 11] = [
             ("sign", Self::close_sign), ("mechanism", Self::close_mechanism), ("track", Self::close_track), ("keys", Self::close_keys), ("case", Self::close_case),
-            ("head", Self::close_head), ("map", Self::close_map), ("blocks", Self::close_blocks), ("light", Self::close_light), ("scad", Self::close_scad),
+            ("head", Self::close_head), ("map", Self::close_map), ("molecule", Self::close_molecule), ("blocks", Self::close_blocks), ("light", Self::close_light), ("scad", Self::close_scad),
         ];
         all.into_iter().filter(|m| m.0 != but).for_each(|m| m.1(self));
     }
@@ -1520,7 +1594,7 @@ impl Engine {
                 sculpts.extend(s.design.steps.iter().filter_map(|s| s.layer.as_ref().map(|l| Arc::as_ptr(&l.0))));
             }
             if let Entry::Design(s) = e {
-                let files = s.design.steps.iter().filter(|s| s.script().is_some()).filter_map(|s| s.file.as_ref());
+                let files = s.design.steps.iter().filter(|s| s.script().is_some() || molecules::is_ours(&s.op)).filter_map(|s| s.file.as_ref());
                 bytes += files.filter(|f| results.insert(Arc::as_ptr(&f.0))).map(|f| f.0.len()).sum::<usize>();
             }
             if let Entry::Mesh(m) = e {
@@ -1546,6 +1620,7 @@ impl Engine {
         }
         self.finish_stroke();
         self.pending = None;
+        self.end_ruling();
         if let Some(Drag::Blocks { back }) = self.drag {
             self.drag = None;
             self.hand_back(back);
@@ -1625,6 +1700,7 @@ impl Engine {
         self.casing = None;
         self.heading = None;
         self.mapping = None;
+        self.molecules = None;
         self.blocking = None;
         self.lighting = None;
         self.scripting = None;
@@ -1793,6 +1869,7 @@ impl Engine {
                 self.case_made();
                 self.head_made();
                 self.map_made();
+                self.molecule_made();
                 self.blocks_made();
                 self.light_made();
                 self.scad_made();
@@ -1994,51 +2071,15 @@ impl Engine {
     fn transform(&mut self, by: Placement) {
         let ids = self.movable();
         if !ids.is_empty() && by != Placement::default() {
-            self.change(|d, _| {
-                for id in ids {
-                    let outer = outer(d, id);
-                    if let Some(o) = d.out_mut(id) {
-                        o.place = outer.inverse().then(&by).then(&outer).then(&o.place);
-                    }
-                }
-            });
+            self.change(|d, _| moved(d, &ids, &by));
         }
     }
 
     fn stretch(&mut self, by: [f64; 3], anchor: DVec3) {
         let [id] = self.selection[..] else { return };
         let Some(place) = self.item(id).map(|i| i.place) else { return };
-        let shift = place.rot * (place.scale * (anchor - anchor * DVec3::from(by)));
-        let ids = self.movable();
-        if ids.is_empty() {
-            return;
-        }
-        if matches!(self.design.step(id.0).map(|s| &s.op), Some(Op::Shape { .. })) {
-            self.change(|d, _| {
-                let outer = outer(d, id);
-                let Some(step) = d.step_mut(id.0) else { return };
-                if let Op::Shape { shape } = &mut step.op {
-                    shape.stretch(by);
-                    // Dragging gives long fractions; keep sizes readable.
-                    for f in ["width", "depth", "height", "detail"] {
-                        let v = shape.get(f).unwrap_or(0.0);
-                        shape.set(f, (v * 1000.0).round() / 1000.0);
-                    }
-                }
-                let o = &mut step.outs[0];
-                o.place = outer.inverse().then(&Placement::at(shift)).then(&outer).then(&o.place);
-            });
-        } else if by[0] != by[1] || by[1] != by[2] {
-            let by = DVec3::from(by);
-            let shift = anchor - anchor * by;
-            self.change(|d, s| match d.step_mut(id.0).map(|s| &mut s.op) {
-                // Pulling again changes the same step.
-                Some(Op::Stretch { by: b, shift: s, .. }) => (*b, *s) = (*b * by, *s * by + shift),
-                _ => *s = vec![d.follow_with(id, Op::Stretch { input: id, by, shift })],
-            });
-        } else {
-            let at = place.point(anchor);
-            self.transform(Placement { pos: at - at * by[0], rot: DQuat::IDENTITY, scale: by[0] });
+        if !self.movable().is_empty() {
+            self.change(|d, s| stretched(d, s, id, &place, by, anchor));
         }
     }
 
@@ -2349,15 +2390,25 @@ impl Engine {
 
     /// The nearest visible body under the pointer: id, place in the scene, normal, face.
     fn pick(&self, at: Vec2) -> Option<(BodyId, DVec3, DVec3, Option<u32>)> {
+        let (id, point, normal, tri) = self.pick_all(at)?;
+        Some((id, point, normal, self.item(id)?.part.tri_face.get(tri as usize).copied()))
+    }
+
+    /// The same with the triangle: id, triangle, place in the scene.
+    fn pick_tri(&self, at: Vec2) -> Option<(BodyId, u32, DVec3)> {
+        self.pick_all(at).map(|h| (h.0, h.3, h.1))
+    }
+
+    fn pick_all(&self, at: Vec2) -> Option<(BodyId, DVec3, DVec3, u32)> {
         let (eye, ray) = self.cut_ray(at)?;
         self.items
             .iter()
             .filter(|i| self.is_drawn(i))
             .filter_map(|i| {
                 let back = i.place.inverse();
-                let (d, n, face) = i.part.raycast(back.point(eye).as_vec3(), (back.rot * ray).as_vec3())?;
+                let (d, n, tri) = i.part.hit(back.point(eye).as_vec3(), (back.rot * ray).as_vec3())?;
                 let far = d as f64 * i.place.scale;
-                Some((far, (i.id, eye + ray * far, i.place.rot * n.as_dvec3(), face)))
+                Some((far, (i.id, eye + ray * far, i.place.rot * n.as_dvec3(), tri)))
             })
             .filter(|h| !self.is_cut(h.1.1))
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -2378,7 +2429,7 @@ impl Engine {
         if let Some(step) = self.head_step().or(self.after_sculpt.as_ref().map(|a| a.0)) {
             return self.of_head(step, i.id);
         }
-        if let Some(step) = self.keys_step().or(self.light_step()).or(self.scad_step()).or(self.map_step()).or(self.blocks_step()) {
+        if let Some(step) = self.keys_step().or(self.light_step()).or(self.scad_step()).or(self.map_step()).or(self.molecule_step()).or(self.blocks_step()) {
             return i.id.0 == step;
         }
         // Beside a map or blocks that are only begun, nothing else belongs.
@@ -2396,7 +2447,9 @@ impl Engine {
         let moved = at - self.pointer;
         self.pointer = at;
         if self.live.is_none() && self.state.mode == Mode::Measure && phase == Phase::Down && button == 0 {
-            self.measure(at, shift);
+            if !self.measure(at, shift) {
+                self.drag = Some(Drag::Orbit { click: !shift });
+            }
             return;
         }
         if self.sketching.is_some() && self.drag.is_none() && self.sketch_point(phase, at, button) {
@@ -2405,12 +2458,14 @@ impl Engine {
         match phase {
             Phase::Leave => {
                 (self.cursor, self.hot, self.hot_face, self.aim) = (None, None, None, None);
+                self.hot_spot = None;
+                self.spread = None;
                 self.leave_blocks();
             }
             Phase::Hover => self.hover(at),
             Phase::Down => {
                 self.finish_stroke();
-                self.pending = None;
+                (self.pending, self.way) = (None, None);
                 self.hover(at);
                 self.drag = if button == 1 || button == 2 && shift {
                     Some(Drag::Pan)
@@ -2430,7 +2485,7 @@ impl Engine {
                     self.press_head(at)
                 } else if self.blocking.is_some() {
                     self.press_blocks(at, alt)
-                } else if self.casing.is_some() || self.mapping.is_some() || self.lighting.is_some() || self.scripting.is_some() {
+                } else if self.casing.is_some() || self.mapping.is_some() || self.molecules.is_some() || self.lighting.is_some() || self.scripting.is_some() {
                     Some(Drag::Orbit { click: false })
                 } else if self.shaping() {
                     self.press_feature(at)
@@ -2483,11 +2538,11 @@ impl Engine {
                     }
                     self.drag = Some(Drag::Shift { from, start, moved });
                 }
-                Some(Drag::Pull { handle, from, start }) => {
+                Some(Drag::Pull { handle, held, from, start }) => {
                     if (at - start).length() > 1.0 {
-                        self.pull(handle, from, at, shift);
+                        self.pull(handle, held, from, at, shift);
                     }
-                    self.drag = Some(Drag::Pull { handle, from, start });
+                    self.drag = Some(Drag::Pull { handle, held, from, start });
                 }
                 Some(Drag::Arrow { foot, up, shift, start }) => {
                     if (at - start).length() > 1.0 {
@@ -2566,6 +2621,8 @@ impl Engine {
                         self.clear_track_pick();
                     } else if self.heading.is_some() {
                         self.click_head(at);
+                    } else if self.state.mode == Mode::Measure {
+                        self.spots.clear();
                     } else {
                         self.selection.clear();
                     }
@@ -2573,7 +2630,9 @@ impl Engine {
                 }
                 self.finish_stroke();
                 self.guides.clear();
+                let way = self.way.take();
                 match self.pending.take() {
+                    Some(_) if self.ruler && way.is_some() => way.into_iter().for_each(|w| self.rule(w)),
                     Some(Pending::Move(by)) => self.transform(by),
                     Some(p @ Pending::Stretch(by, anchor)) => {
                         let before = self.rev;
@@ -2615,8 +2674,9 @@ impl Engine {
     fn press(&mut self, at: Vec2, shift: bool) -> Option<Drag> {
         if let Some(handle) = self.hot {
             self.collect_targets();
-            let from = self.reading(handle, at)?;
-            return Some(Drag::Pull { handle, from, start: at });
+            let held = if let Handle::Side(axis, dir) = handle { Some(self.hold(axis, dir)?) } else { None };
+            let from = self.reading(handle, held, at)?;
+            return Some(Drag::Pull { handle, held, from, start: at });
         }
         let Some((id, point, normal, face)) = self.pick(at).or(self.hot_plane.map(|_| (BodyId(0, 0), DVec3::ZERO, DVec3::Z, None))) else { return Some(Drag::Orbit { click: !shift }) };
         match (self.state.mode, face) {
@@ -2646,17 +2706,23 @@ impl Engine {
                 }
                 None
             }
+            (Mode::Plane | Mode::Sketch, None) if self.item(id).is_some_and(|i| !i.part.is_solid() && !(i.used && self.state.mode == Mode::Sketch)) => {
+                self.find_spread(at);
+                let Some((normal, on)) = self.spread_on() else {
+                    self.state.warning = Some("No face could be made here. Try a place beside it.".into());
+                    return None;
+                };
+                let On::Face { last, .. } = &on else { return None };
+                if self.state.mode == Mode::Plane {
+                    self.plane_at_face(point, normal);
+                } else {
+                    let last = *last;
+                    self.start_sketch(on, last);
+                }
+                None
+            }
             (Mode::Plane, Some(face)) if self.item(id).is_some_and(|i| i.part.faces[face as usize].flat) => {
-                // Keep the plane's sides parallel to the bed where possible.
-                let x = level(normal);
-                let rot = DQuat::from_mat3(&glam::DMat3::from_cols(x, normal.cross(x), normal)).normalize();
-                // Line the grid up with the bed's, near the clicked point.
-                let on = normal * point.dot(normal);
-                let near = rot.inverse() * (point - on);
-                let near = DVec3::new((near.x / 5.0).round() * 5.0, (near.y / 5.0).round() * 5.0, 0.0);
-                (self.plane, self.plane_step) = (Placement { pos: on + rot * near, rot, scale: 1.0 }, None);
-                self.state.mode = Mode::Select;
-                self.hot_face = None;
+                self.plane_at_face(point, normal);
                 None
             }
             (Mode::Sketch, Some(face)) if self.item(id).is_some_and(|i| i.part.faces[face as usize].flat && !i.used) => {
@@ -2668,7 +2734,7 @@ impl Engine {
                 None
             }
             (Mode::Sketch, _) => {
-                self.state.warning = Some("Pick a flat face of a solid body, or one of the planes on the left.".into());
+                self.state.warning = Some("Pick a flat face, or one of the planes on the left.".into());
                 None
             }
             (Mode::Face, None) => {
@@ -2683,11 +2749,31 @@ impl Engine {
         }
     }
 
+    /// Works on a face from now on.
+    fn plane_at_face(&mut self, point: DVec3, normal: DVec3) {
+        // Keep the plane's sides parallel to the bed where possible.
+        let x = level(normal);
+        let rot = DQuat::from_mat3(&glam::DMat3::from_cols(x, normal.cross(x), normal)).normalize();
+        // Line the grid up with the bed's, near the clicked point.
+        let on = normal * point.dot(normal);
+        let near = rot.inverse() * (point - on);
+        let near = DVec3::new((near.x / 5.0).round() * 5.0, (near.y / 5.0).round() * 5.0, 0.0);
+        (self.plane, self.plane_step) = (Placement { pos: on + rot * near, rot, scale: 1.0 }, None);
+        self.state.mode = Mode::Select;
+        (self.hot_face, self.spread) = (None, None);
+    }
+
     fn hover(&mut self, at: Vec2) {
+        let layout = matches!(self.open_op(), Some(Op::Plane { .. } | Op::Copies { .. } | Op::Voronoi { .. }));
+        let projecting = self.sketching.as_ref().is_some_and(|s| s.projects());
+        if self.live.is_some() || !projecting && (self.sketching.is_some() || !layout && !matches!(self.state.mode, Mode::Plane | Mode::Sketch | Mode::Measure)) {
+            self.spread = None;
+        }
         self.cursor = self.hit(at);
         self.hot = None;
         self.hot_face = None;
         self.hot_plane = None;
+        self.hot_spot = None;
         if self.live.is_some() || self.sketching.is_some() {
             return;
         }
@@ -2706,7 +2792,7 @@ impl Engine {
         if self.heading.is_some() {
             return self.hover_mark(at);
         }
-        if self.keying.is_some() || self.casing.is_some() || self.mapping.is_some() || self.lighting.is_some() || self.scripting.is_some() {
+        if self.keying.is_some() || self.casing.is_some() || self.mapping.is_some() || self.molecules.is_some() || self.lighting.is_some() || self.scripting.is_some() {
             return;
         }
         if self.open.is_some() {
@@ -2718,6 +2804,7 @@ impl Engine {
                     self.hot = handles::pick(&a, &self.plane, &self.camera, at, self.view_size());
                 }
             }
+            Mode::Measure => self.hot_spot = self.find_at(at),
             mode => {
                 let body = self.pick(at);
                 let eye = self.camera.eye().as_dvec3();
@@ -2725,6 +2812,15 @@ impl Engine {
                 self.hot_plane = self.plane_at(at, 0).filter(|p| mode != Mode::Face && p.0 < far).map(|p| p.1);
                 if self.hot_plane.is_none() {
                     self.hot_face = body.and_then(|(id, .., f)| Some((id, f?)));
+                }
+                if matches!(mode, Mode::Plane | Mode::Sketch) {
+                    // What a later step has used cannot be drawn on.
+                    let used = mode == Mode::Sketch && body.is_some_and(|b| self.item(b.0).is_none_or(|i| i.used));
+                    if self.hot_plane.is_some() || self.hot_face.is_some() || used {
+                        self.spread = None;
+                    } else {
+                        self.find_spread(at);
+                    }
                 }
             }
         }
@@ -2767,13 +2863,18 @@ impl Engine {
             return None;
         }
         let b = self.selected_box(&self.plane)?;
-        let middle = DVec3::new(b[0][1], b[1][1], b[2][1]);
-        let half = DVec3::new(b[0][2], b[1][2], b[2][2]) - middle;
+        let (low, high) = (DVec3::from(b.map(|k| k[0])), DVec3::from(b.map(|k| k[2])));
+        let middle = self.ruled_middle().map_or((low + high) / 2.0, |p| self.plane.inverse().point(p));
+        let half = (high - middle).max(middle - low);
         let own = match self.selection[..] {
             [id] => self.item(id).map(|i| (i.part.bounds, i.place)),
             _ => None,
         };
-        Some(Around { own, center: self.plane.point(middle).as_vec3(), top: half.z as f32, radius: half.length() as f32 })
+        let upright = match self.selection[..] {
+            [id] => matches!(self.design.step(id.0).map(|s| &s.op), Some(Op::Shape { shape }) if matches!(shape.kind, Kind::Thread | Kind::ScrewHole)),
+            _ => false,
+        };
+        Some(Around { own, upright, center: self.plane.point(middle).as_vec3(), top: (high.z - middle.z) as f32, radius: half.length() as f32 })
     }
 
     /// How close, in millimetres, counts as "nearly touching" on screen.
@@ -2805,11 +2906,14 @@ impl Engine {
         }
         let reach = self.reach(from);
         self.guides.clear();
+        // With the ruler it is the distance that comes in whole steps.
+        let so_far = self.moved_so_far();
         let mut lines = [None; 2];
         for k in 0..2 {
             if !straight || by[k] != 0.0 {
                 let others: Vec<_> = self.targets.iter().map(|t| t[k]).collect();
-                (by[k], lines[k]) = snap(&b[k], by[k], &others, reach, b[k][1], self.state.grid);
+                (by[k], lines[k]) = snap(&b[k], by[k], &others, reach, so_far.map_or(b[k][1], |s| s[k]), self.state.grid);
+                by[k] = home(by[k], so_far.map(|s| s[k]).filter(|_| lines[k].is_none()), reach);
             }
         }
         by.z = 0.0;
@@ -2819,11 +2923,12 @@ impl Engine {
                 self.guide(k, *at, &moved);
             }
         }
+        self.way = Some(Way::Shift(by));
         self.pending = Some(Pending::Move(Placement::at(self.plane.rot * by)));
     }
 
     /// Turns the pointer position into a distance or an angle for a handle.
-    fn reading(&self, handle: Handle, at: Vec2) -> Option<f64> {
+    fn reading(&self, handle: Handle, held: Option<Held>, at: Vec2) -> Option<f64> {
         let a = self.around()?;
         let (eye, ray) = self.ray(at);
         let along = |p: DVec3, dir: DVec3| {
@@ -2833,11 +2938,7 @@ impl Engine {
         };
         match handle {
             Handle::Lift => along(a.center.as_dvec3(), self.plane.rot * DVec3::Z),
-            Handle::Side(axis, dir) => {
-                let (b, place) = a.own?;
-                let p = place.point(side_point(&b, axis, dir).as_dvec3());
-                along(p, place.rot * (DVec3::AXES[axis as usize] * dir as f64))
-            }
+            Handle::Side(..) => held.and_then(|h| along(h.point, h.dir)),
             Handle::Turn(axis) => {
                 let axes = DVec3::AXES.map(|d| self.plane.rot * d);
                 let k = axis as usize;
@@ -2847,62 +2948,64 @@ impl Engine {
         }
     }
 
-    fn pull(&mut self, handle: Handle, from: f64, at: Vec2, fine: bool) {
+    fn pull(&mut self, handle: Handle, held: Option<Held>, from: f64, at: Vec2, fine: bool) {
         // `around` still describes the start of the drag; only `pending` changes.
-        let (Some(now), Some(a), Some(b)) = (self.reading(handle, at), self.around(), self.selected_box(&self.plane)) else {
+        let (Some(now), Some(a), Some(b)) = (self.reading(handle, held, at), self.around(), self.selected_box(&self.plane)) else {
             return;
         };
         let by = now - from;
         let reach = self.reach(a.center.as_dvec3());
         self.guides.clear();
+        let way;
         self.pending = Some(match handle {
             Handle::Lift => {
                 let mut others: Vec<_> = self.targets.iter().map(|t| t[2]).collect();
                 others.push([0.0; 3]);
-                let (by, _) = snap(&b[2], by, &others, reach, b[2][0], self.state.grid);
+                let so_far = self.moved_so_far().map(|s| s.z);
+                let (by, line) = snap(&b[2], by, &others, reach, so_far.unwrap_or(b[2][0]), self.state.grid);
+                let by = home(by, so_far.filter(|_| line.is_none()), reach);
+                way = Way::Shift(DVec3::Z * by);
                 Pending::Move(Placement::at(self.plane.rot * (DVec3::Z * by)))
             }
             Handle::Turn(axis) => {
                 let step = if fine { 1f64 } else { 15.0 }.to_radians();
-                let angle = (by / step).round() * step;
+                let so_far = if self.ruler { self.turned_so_far(axis) } else { 0.0 };
+                let angle = ((so_far + by) / step).round() * step - so_far;
+                way = Way::Turn(axis, angle);
                 let turn = DQuat::from_axis_angle(self.plane.rot * DVec3::AXES[axis as usize], angle);
                 Pending::Move(turn_about(a.center.as_dvec3(), turn))
             }
             Handle::Side(axis, dir) => {
-                let (Some((own, place)), &[id]) = (a.own, &self.selection[..]) else { return };
+                let (Some((own, place)), &[id], Some(held)) = (a.own, &self.selection[..], held) else { return };
                 let k = axis as usize;
                 let size = own.size()[k] as f64 * place.scale;
                 let tidy = |v: f64| if self.state.grid > 0.0 { (v / self.state.grid).round() * self.state.grid } else { v };
-                let mut new = tidy(size + by);
+                let mut new = tidy(held.size + by);
                 // The side can line up with other bodies and with planes.
-                let out = self.plane.rot.inverse() * (place.rot * (DVec3::AXES[k] * dir as f64));
+                let out = self.plane.rot.inverse() * held.dir;
                 if let Some(j) = (0..3).find(|j| out[*j].abs() > 0.99999) {
-                    let side = self.plane.inverse().point(place.point(side_point(&own, axis, dir).as_dvec3()))[j];
+                    let side = self.plane.inverse().point(held.point)[j];
                     let mut others: Vec<_> = self.targets.iter().map(|t| t[j]).collect();
                     if j == 2 {
                         others.push([0.0; 3]);
                     }
                     let (moved, line) = snap(&[side; 3], by * out[j], &others, reach, side, 0.0);
                     if let Some(at) = line {
-                        new = size + moved * out[j];
+                        new = held.size + moved * out[j];
                         if j < 2 {
                             self.guide(j, at, &b);
                         }
                     }
                 }
-                let f = new.max(self.state.grid.max(0.1)) / size;
+                let new = new.max(self.state.grid.max(0.1));
+                way = Way::Side { axis, dir, size: new, even: fine };
                 let anchor = side_point(&own, axis, -dir).as_dvec3();
-                let by = match self.design.step(id.0).map(|s| &s.op) {
-                    // Shift keeps the proportions.
-                    _ if fine => [f; 3],
-                    Some(Op::Shape { shape }) if !shape.is_round() => std::array::from_fn(|i| if i == k { f } else { 1.0 }),
-                    Some(Op::Shape { shape }) if shape.kind != Kind::Sphere => if k == 2 { [1.0, 1.0, f] } else { [f, f, 1.0] },
-                    Some(Op::Shape { .. }) => [f; 3],
-                    _ => std::array::from_fn(|i| if i == k { f } else { 1.0 }),
-                };
+                // Shift keeps the proportions.
+                let by = factors(&self.design, id, k, new / size, fine);
                 Pending::Stretch(by, anchor)
             }
         });
+        self.way = Some(way);
     }
 
     /// The user moved the view, so it no longer adjusts itself.
@@ -2914,6 +3017,7 @@ impl Engine {
         self.casing.iter_mut().for_each(|s| s.follow = false);
         self.heading.iter_mut().for_each(|s| s.follow = false);
         self.mapping.iter_mut().for_each(|s| s.follow = false);
+        self.molecules.iter_mut().for_each(|s| s.follow = false);
         self.blocking.iter_mut().for_each(|s| s.follow = false);
         self.lighting.iter_mut().for_each(|s| s.follow = false);
         self.scripting.iter_mut().for_each(|s| s.follow = false);
@@ -2930,6 +3034,7 @@ impl Engine {
     fn fit_opened(&mut self) {
         self.head_made();
         self.map_made();
+        self.molecule_made();
         if self.blocking.as_ref().is_some_and(|b| b.follow) && self.blocks_step().is_some() {
             self.fit_again();
         }
@@ -2960,6 +3065,9 @@ impl Engine {
             masked: self.live.as_ref().is_some_and(|l| l.mesh.has_mask()),
             section: self.section_state(),
             measured: self.measured(),
+            ruler: self.ruler_state(),
+            surface: self.surface(),
+            has_meshes: self.has_meshes(),
             triangles: self.live.as_ref().map_or(0, |l| l.mesh.tris.len()),
             busy: self.state.busy.clone().or_else(|| (!settled).then(|| "Rebuilding".into())).or_else(|| self.scripts.busy()),
             can_undo: self.sketching.as_ref().map_or(self.open.is_some() || !self.undo.is_empty(), |s| s.can_undo().0),
@@ -2973,6 +3081,7 @@ impl Engine {
             case: self.case_state(),
             head: self.head_state(),
             map: self.map_state(),
+            molecule: self.molecule_state(),
             blocks: self.block_state(),
             atlas: crate::fetch::Atlas(Some(self.atlas.clone())),
             light: self.light_state(),
@@ -3052,7 +3161,7 @@ impl Engine {
             },
             name: match &s.op {
                 Op::Split { input, .. } | Op::Pieces { input } => format!("Split {}", body_name(&self.design, *input)),
-                Op::Sketch { .. } => sketch_name(&self.design, s.id),
+                Op::Sketch { .. } | Op::Voronoi { .. } => sketch_name(&self.design, s.id),
                 Op::Plane { name, .. } => name.clone(),
                 Op::Copies { input, .. } => format!("{} of {}", planes::copies_name(&s.op), body_name(&self.design, *input)),
                 op @ (Op::Feature { .. } | Op::Edges { .. } | Op::Shell { .. } | Op::Stretch { .. }) => {
@@ -3069,7 +3178,7 @@ impl Engine {
                 // Its bodies have names of their own.
                 Op::Mechanism { .. } => "Mechanism".into(),
                 Op::Track { .. } => "Track".into(),
-                Op::Object { object } => object.name().into(),
+                Op::Object { object } if object.maker != ekcad_core::molecule::MAKER => object.name().into(),
                 Op::Keys { keys } => keys.name.clone(),
                 Op::Case { case } => case.name.clone(),
                 Op::Head { head } => head.name.clone(),
@@ -3114,7 +3223,7 @@ impl Engine {
                     d.pair = Some(PairState { step, pair: *pair, facts });
                 }
                 Some(Op::Scad { .. }) => d.made_by = Some("code".into()),
-                Some(op) if lighting::is_ours(op) => d.made_by = Some(op.object().map_or("", |o| o.name()).to_lowercase()),
+                Some(op) if lighting::is_ours(op) || molecules::is_ours(op) => d.made_by = Some(op.object().map_or("", |o| o.name()).to_lowercase()),
                 Some(Op::Object { object }) => d.object = Some(self.object_state(step, object)),
                 _ => {}
             }
@@ -3188,6 +3297,7 @@ impl Engine {
         }
         self.items = items;
         self.cache = cache;
+        self.check_spots();
         if let Some(step) = self.plane_step {
             match self.shown.planes.get(&step).filter(|_| self.design.active().iter().any(|s| s.id == step)) {
                 Some(p) => self.plane = *p,
@@ -3228,7 +3338,7 @@ impl Engine {
     fn preview(&self, i: &Item) -> DAffine3 {
         match self.pending {
             Some(Pending::Move(by)) if self.selection.contains(&i.id) => by.matrix() * i.place.matrix(),
-            Some(Pending::Stretch(by, anchor)) if self.selection.contains(&i.id) => {
+            Some(Pending::Stretch(by, anchor)) if self.selection.contains(&i.id) || self.holding && self.design.user_of(i.id).is_some_and(|s| self.selection.contains(&BodyId(s, 0))) => {
                 let by = DVec3::from(by);
                 i.place.matrix() * DAffine3::from_translation(anchor - anchor * by) * DAffine3::from_scale(by)
             }
@@ -3253,6 +3363,24 @@ impl Engine {
         }
     }
 
+    /// Nothing is open and nothing special is being done, so bodies can be moved.
+    fn is_plain(&self) -> bool {
+        self.live.is_none()
+            && self.signing.is_none()
+            && self.moving.is_none()
+            && self.tracking.is_none()
+            && self.keying.is_none()
+            && self.casing.is_none()
+            && self.heading.is_none()
+            && self.mapping.is_none()
+            && self.molecules.is_none()
+            && self.blocking.is_none()
+            && self.lighting.is_none()
+            && self.scripting.is_none()
+            && self.open.is_none()
+            && self.state.mode == Mode::Select
+    }
+
     fn frame(&mut self) -> bool {
         if let Some(live) = &mut self.live {
             for p in live.mesh.take_dirty() {
@@ -3269,6 +3397,7 @@ impl Engine {
         let models = self.moving.as_ref().map(|m| m.models.clone()).unwrap_or_default();
         let pieces = self.moving.as_ref().map(|m| m.pieces.clone()).unwrap_or_default();
         let glow = self.glow_model();
+        let ruled = self.ruled();
         let mut f = Frame::default();
         if self.sketching.is_none() {
             handles::bed(&mut f.lines, self.output.bed);
@@ -3324,6 +3453,10 @@ impl Engine {
         if let Some((id, face)) = self.hot_face {
             self.shade_face(id, face, &mut f);
         }
+        if self.hot_spot.is_none() {
+            self.draw_spread(&mut f);
+        }
+        self.draw_aim(&mut f);
         self.draw_planes(&mut f);
         self.draw_features(&mut f);
         self.draw_backdrop(backdrop.as_deref(), &mut f);
@@ -3349,21 +3482,11 @@ impl Engine {
             }
         }
         self.draw_symmetry(&mut f);
+        ruled.iter().for_each(|r| self.draw_ruler(r, &mut f));
+        self.draw_inspected(&mut f);
         self.draw_finishing(&mut f);
         // While dragging, handles would only be in the way.
-        if self.live.is_none()
-            && self.signing.is_none()
-            && self.moving.is_none()
-            && self.tracking.is_none()
-            && self.keying.is_none()
-            && self.casing.is_none()
-            && self.heading.is_none()
-            && self.mapping.is_none()
-            && self.blocking.is_none()
-            && self.lighting.is_none()
-            && self.scripting.is_none()
-            && self.open.is_none()
-            && self.state.mode == Mode::Select
+        if self.is_plain()
             && self.pending.is_none()
             && let Some(a) = self.around()
         {
@@ -3464,6 +3587,11 @@ fn meet(eye: DVec3, ray: DVec3, on: DVec3, normal: DVec3) -> Option<DVec3> {
     let slope = ray.dot(normal);
     let t = (on - eye).dot(normal) / slope;
     (slope.abs() > 1e-4 && t > 0.0).then(|| eye + ray * t)
+}
+
+/// Back to where it was, if it is nearly there again.
+fn home(by: f64, so_far: Option<f64>, reach: f64) -> f64 {
+    so_far.filter(|s| *s != 0.0 && (s + by).abs() < reach).map_or(by, |s| -s)
 }
 
 fn turn_about(center: DVec3, turn: DQuat) -> Placement {

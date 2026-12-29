@@ -463,6 +463,22 @@ pub enum Drawn {
         #[serde(default)]
         font: Option<String>,
     },
+    /// Edges of a body brought straight onto this plane. They follow the body. Give face or edges.
+    Projected {
+        body: String,
+        #[serde(default)]
+        face: Option<FaceName>,
+        /// at and uneven are as in on_face.
+        #[serde(default)]
+        at: Option<[f64; 3]>,
+        #[serde(default)]
+        uneven: Option<f64>,
+        #[serde(default)]
+        edges: Option<EdgeNames>,
+        /// Bounds no area.
+        #[serde(default)]
+        helper: bool,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -479,6 +495,12 @@ pub enum FaceName {
 pub struct OnFace {
     pub body: String,
     pub face: FaceName,
+    /// For a mesh, whose faces only have sides: [x, y, z] on the flat spot.
+    #[serde(default)]
+    pub at: Option<[f64; 3]>,
+    /// For a mesh: how far from flat it may be. 0.01 if left out.
+    #[serde(default)]
+    pub uneven: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -489,9 +511,32 @@ pub struct DrawSketch {
     pub on: Option<Flat>,
     /// Moves that plane: up for bed, toward the front for front, to the right for side.
     pub offset: Option<Amount>,
-    /// Instead of a plane: a flat face of a solid. 0, 0 is then the middle of the box around the face, so holes in the face do not move it, and the sketch follows that body. The answer says which way x and y go.
+    /// Instead of a plane: a flat face of a body. 0, 0 is then the middle of the box around the face, so holes in the face do not move it, and the sketch follows that body. The answer says which way x and y go.
     pub on_face: Option<OnFace>,
     pub shapes: Vec<Drawn>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawPattern {
+    pub name: Option<String>,
+    /// The flat face to fill. Its holes are left out.
+    pub on_face: Option<OnFace>,
+    /// Instead of a face: a sketch whose areas are filled.
+    pub sketch: Option<String>,
+    pub areas: Option<Areas>,
+    /// From one cell to the next. 8 if left out.
+    pub cell_size: Option<Amount>,
+    /// 1.2 if left out.
+    pub bar_width: Option<Amount>,
+    /// The solid border. 2 if left out.
+    pub border: Option<Amount>,
+    /// 0 to 100 percent. 30 if left out.
+    pub rounding: Option<Amount>,
+    /// 0 to 20, how alike the cells are. 2 if left out.
+    pub evenness: Option<Amount>,
+    /// Another number places the cells differently.
+    pub variation: Option<Amount>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
@@ -530,7 +575,7 @@ pub struct MakeSolid {
     pub how: SolidHow,
     /// The sketch, such as "s5". For loft two or more, in order.
     pub sketch: Ids,
-    /// "filled" takes the outlines and leaves the shapes inside them open, as holes. "all" takes every area. filled if left out.
+    /// "filled" takes the outlines and leaves the shapes inside them open, as holes. "all" takes every area. filled if left out. Of a pattern, "bars" or "cells", and bars if left out.
     pub areas: Option<Areas>,
     /// For extrude: how far. 10 if left out. A negative number goes the other way.
     pub distance: Option<Amount>,
@@ -929,9 +974,24 @@ fn schema<T: JsonSchema>() -> Value {
         top.entry("properties").or_insert_with(|| Value::Object(Map::new()));
     }
     shorten(&mut all);
+    once(&mut all, &mut Default::default());
     // An unknown name is refused anyway, and the answer says which.
     all["additionalProperties"] = false.into();
     all
+}
+
+/// Explains what a formula is only where one can be given first.
+fn once(v: &mut Value, told: &mut bool) {
+    match v {
+        Value::Array(l) => l.iter_mut().for_each(|v| once(v, told)),
+        Value::Object(m) => {
+            if m.get("description").and_then(Value::as_str).is_some_and(|d| d.starts_with("A number, or a formula in quotes")) && std::mem::replace(told, true) {
+                m.remove("description");
+            }
+            m.values_mut().for_each(|v| once(v, told));
+        }
+        _ => {}
+    }
 }
 
 /// Says the same with fewer words. Every request to an AI carries all of this.
@@ -997,6 +1057,7 @@ tools! {
     CombineBodies(CombineBodies), "combine_bodies", "Combine bodies", Changes, "Joins bodies, cuts holes, keeps what overlaps, or takes a group apart. The bodies stay adjustable inside the result.";
     SplitBody(SplitBody), "split_body", "Split a body", Changes, "Cuts a body in two, for example to print it in halves, or takes apart one that holds several separate objects.";
     DrawSketch(DrawSketch), "draw_sketch", "Draw a sketch", Changes, "Draws closed shapes on a plane or on a face of a solid, for make_solid. The answer lists the areas they make. Shapes inside others make holes.";
+    DrawPattern(DrawPattern), "draw_pattern", "Draw a Voronoi pattern", Changes, "Fills a flat face or areas of a sketch with irregular cells and bars between them. make_solid then raises the bars, or cuts the cells out to make a grille.";
     MakeSolid(MakeSolid), "make_solid", "Make a solid from a sketch", Changes, "Extrudes, revolves, sweeps or lofts areas of sketches, as a new body or as a change to one.";
     FinishBody(FinishBody), "finish_body", "Round, bevel or hollow", Changes, "Rounds or bevels edges of a solid, or hollows it out.";
     Measure(Measure), "measure", "Measure", Looks, "Sizes of a body, a face or an edge, or the distance between two of them. Use it to check that parts fit.";
@@ -1024,6 +1085,8 @@ mod tests {
             assert!(!text.contains("$ref") && !text.contains("$defs"), "{} refers to something: {text}", t.name);
             assert!(t.about.len() > 20 && known(t.name).is_some());
         }
+        let sketch = list().into_iter().find(|t| t.name == "draw_sketch").unwrap().schema.to_string();
+        assert_eq!(sketch.matches("a formula in quotes").count(), 1);
         let size: usize = list().iter().map(|t| t.schema.to_string().len() + t.about.len()).sum();
         // Every request to an AI carries this.
         assert!(size < 40_000, "{size}");

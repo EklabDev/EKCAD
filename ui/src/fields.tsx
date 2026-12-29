@@ -170,6 +170,7 @@ const ICONS: Record<string, string> = {
   sculpt: "M4 18c4 0 3-6 7-6s2 6 9 6M14 9l6-6 1 1-6 6z",
   sketch: "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3",
   extrude: "M4 17l8-3 8 3-8 4zM12 14V3M8.500 6.500L12 3l3.500 3.500",
+  voronoi: "M4 4h16v16H4zM4 10l6 2 3-8M10 12l-2 8M10 12l6 3 4-4M16 15l1 5",
   revolve: "M12 3v18M14 7h5v8h-5zM9 6c-7 2-7 10 0 12M9 18l-3-1M9 18l-2 2",
   sweep: "M4 14a3 3 0 106 0 3 3 0 00-6 0M7 11c0-6 4-7 13-7M10 14c0-4 3-5 10-5",
   loft: "M4 20h16L15 5H9zM9 5h6",
@@ -194,6 +195,7 @@ const ICONS: Record<string, string> = {
   "draw-offset": "M4 20V8h12M8 20v-8h8",
   "draw-mirror": "M12 3v18M9 7L4 17h5zM15 7l5 10h-5z",
   "draw-construction": "M4 20l3-3M10 14l3-3M16 8l3-3",
+  "draw-project": "M3 19l5-5h13l-5 5zM8 3h9M8 6v5M17 6v5",
   plane: "M3 16l6-9h12l-6 9z",
   stretch: "M4 8v8h8V8zM14 12h7M18 9l3 3-3 3",
   mirror: "M12 3v18M9 7L4 17h5zM15 7l5 10h-5z",
@@ -275,12 +277,14 @@ const ICONS: Record<string, string> = {
   magnet: "M6 4v8a6 6 0 0012 0V4h-4v8a2 2 0 01-4 0V4zM6 8h4M14 8h4",
   ring: "M9 7a5 5 0 100 10 5 5 0 000-10M9 10.500a1.500 1.500 0 100 3 1.500 1.500 0 000-3M14 12h7",
   "object-lithophane": "M3 4h18v16H3zM6 17l4-6 3 4 2-2.500 3 4.500zM16 8v.01",
+  "object-molecule": "M7 11a4 4 0 100 8 4 4 0 000-8M16.500 4a3 3 0 100 6 3 3 0 000-6M18 15a2 2 0 100 4 2 2 0 000-4M9.900 12.200l4.300-3.300M11 15.500l5 1.100",
   scad: "M8 5C5 5 7 11 4 12c3 1 1 7 4 7M16 5c3 0 1 6 4 7-3 1-1 7-4 7M10.500 15l3-6",
   "object-lithoCard": "M3 8h18v8H3zM7.500 8v4M12 8v4M16.500 8v4M12 2v3M6 3l1 2M18 3l-1 2",
   "object-storageBox": "M4 9h16v11H4zM12 9v11M4 14.500h16M3 5h18v4H3z",
   keys: "M3 6h18v12H3zM6 9h2v2H6zM11 9h2v2h-2zM16 9h2v2h-2zM7 14.500h10",
   "object-clicker": "M4 11h16v9H4zM8 11l1.500-6h5L16 11M8 14v.01",
   "object-fitStrip": "M2 9h20v9H2zM6 11.500v4M4 13.500h4M12 11.500v4M10 13.500h4M18 11.500v4M16 13.500h4",
+  "object-stabilizer": "M3 10h6v7H3zM15 10h6v7h-6zM6 10V4M4 6h4M18 10V4M16 6h4M6 14v6.500h12V14",
   part: "M4 7h16v13H4zM8 7V4h8v3M4 12h16",
 };
 export function Icon({ name }: { name: string }) {
@@ -289,4 +293,21 @@ export function Icon({ name }: { name: string }) {
       <path d={ICONS[name] ?? ICONS.part} />
     </svg>
   );
+}
+
+/** Puts text on the clipboard. False if that did not work. */
+export async function toClipboard(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // An older way, for when the page may not write there by itself.
+    const field = document.createElement("textarea");
+    field.value = text;
+    document.body.append(field);
+    field.select();
+    const done = document.execCommand("copy");
+    field.remove();
+    return done;
+  }
 }

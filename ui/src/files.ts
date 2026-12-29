@@ -32,6 +32,9 @@ export const askBoard = () => open({ filters: [{ name: "Circuit boards", extensi
 /** Asks for a file with a map. */
 export const askMap = () => open({ filters: [{ name: "OpenStreetMap", extensions: ["osm", "xml"] }] });
 
+/** Asks for a file with a molecule. */
+export const askMolecule = () => open({ filters: [{ name: "Molecules", extensions: ["cif", "mmcif", "pdb", "ent", "sdf", "mol"] }] });
+
 export async function importShapes() {
   const path = await open({ filters: [{ name: "3D shapes", extensions: ["stl", "obj", "3mf", "step", "stp"] }] });
   if (path) send({ type: "bring", path });

@@ -13,9 +13,11 @@ use crate::object::{Given, Maker, Object, Preset, Setting, Value};
 use crate::parts::{loft, slab};
 use crate::planar::{Loops, area, bounds, grow, inside, loops_of, section};
 use crate::sign::{circle, rounded};
+use crate::stabilizer::{self, Fit, Mount};
 use glam::{DAffine3, DMat3, DQuat, DVec2, DVec3};
 use manifold3d::{CrossSection, Manifold};
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 /// Where something shows through the case.
@@ -84,7 +86,14 @@ pub struct Case {
 pub const SLOTS: usize = 64;
 const HALF: usize = 32;
 const MOST_PIECES: usize = 8;
-const KINDS: [(&str, usize); 4] = [("Case", 0), ("Plate", 8), ("Top", 16), ("Foot", 24)];
+const KINDS: [(&str, usize); 8] = [("Case", 0), ("Plate", 8), ("Top", 16), ("Foot", 24), ("Housings", HOUSINGS), ("Sliders", SLIDERS), ("Wires", WIRES), ("Bending guide", GUIDE)];
+/// There are never more than four feet. All stabilizers of one half share these.
+const HOUSINGS: usize = 28;
+const SLIDERS: usize = 29;
+const WIRES: usize = 30;
+const GUIDE: usize = 31;
+/// Of the wires and the guide.
+const WIRE_COLOR: u8 = 1;
 
 pub fn piece_kind(slot: usize) -> &'static str {
     KINDS.into_iter().rev().find(|k| slot % HALF >= k.1).unwrap().0
@@ -168,6 +177,10 @@ pub fn maker() -> Maker {
             Setting::length(plate, "thick", "Thickness", "2.5", [1.2, 4.0]),
             Setting::length(plate, "hole", "Room around a switch", "0", [-0.2, 0.5]),
             Setting::choice(plate, "stabs", "Stabilizers", &[("board", "On the board"), ("plate", "Clipped into the plate"), ("none", "None")]),
+            Setting::switch(plate, "stabParts", "Make the stabilizers too", false).when("stabs", &["board", "plate"]),
+            Setting::length(plate, "stabRoom", "Room around their sliders", "0.2", [0.05, 0.5]).when_on("stabParts"),
+            Setting::length(plate, "stabCross", "Thickness of their cross", "1.1", [0.9, 1.3]).when_on("stabParts"),
+            Setting::length(plate, "stabWire", "Thickness of their wire", "1.6", [1.4, 1.8]).when_on("stabParts"),
             Setting::switch(plate, "open", "Open above high parts", true),
             Setting::length(case, "around", "Room around the board", "0.4", [0.1, 15.0]),
             Setting::length(case, "wall", "Wall", "3", [1.2, 20.0]),
@@ -198,6 +211,7 @@ pub fn maker() -> Maker {
             Setting::color(color, "top", "Top frame", 0, &["Top"]).when("hold", &["top", "gasket"]),
             Setting::color(color, "plateColor", "Plate", 5, &["Plate"]),
             Setting::color(color, "feet", "Feet", 5, &["Foot"]).when("by", &["feet"]),
+            Setting::color(color, "stabColor", "Stabilizers", 5, &["Housings", "Sliders"]).when_on("stabParts"),
         ],
         presets: vec![
             Preset::new("Screws through the board", &[("hold", "posts".into()), ("fasten", "insert".into())]),
@@ -270,7 +284,7 @@ impl Case {
         board.outline.iter_mut().flatten().for_each(|p| *p -= middle);
         board.holes.iter_mut().for_each(|h| h.at -= middle);
         board.switches.iter_mut().for_each(|s| s.at -= middle);
-        for p in &mut board.parts {
+        for p in board.parts.iter_mut().chain(board.low.iter_mut().flatten()) {
             p.at -= middle;
             p.plug.iter_mut().for_each(|g| g.at -= middle);
         }
@@ -456,6 +470,7 @@ fn only(c: &Case, outside: &[DVec2]) -> Case {
     c.board.holes.retain(|h| here(h.at));
     c.board.switches.retain(|s| here(s.at));
     c.board.parts.retain(|p| here(p.at));
+    c.board.low.iter_mut().for_each(|l| l.retain(|p| here(p.at)));
     c.openings.retain(|o| here(o.at));
     c.posts.retain(|p| here(p.at));
     c
@@ -599,6 +614,38 @@ fn beside(line: &Loops, free: &dyn Fn(DVec2) -> bool) -> Vec<DVec2> {
 
 // ---- One case ----
 
+/// A long key that gets a stabilizer.
+struct Long {
+    at: DVec2,
+    /// At 0 its wire is at the front.
+    turn: f64,
+    /// From its middle to each stem.
+    half: f64,
+    units: f64,
+}
+
+impl Long {
+    /// What is this far along the key and across it.
+    fn area(&self, [x0, x1]: [f64; 2], [y0, y1]: [f64; 2]) -> CrossSection {
+        let way = DVec2::from_angle(self.turn.to_radians());
+        boxed(self.at + way.rotate(DVec2::new(x0 + x1, y0 + y1) / 2.0), DVec2::new(x1 - x0, y1 - y0), self.turn)
+    }
+    /// The same around each of its stems.
+    fn sides(&self, out: f64, across: [f64; 2]) -> CrossSection {
+        self.area([-self.half - out, -self.half + out], across).union(&self.area([self.half - out, self.half + out], across))
+    }
+    /// Puts something that is made around x = y = 0 on the board.
+    fn place(&self, m: &Manifold, along: f64, board: f64) -> Manifold {
+        let way = DVec2::from_angle(self.turn.to_radians());
+        let at = (self.at + way * along).extend(board);
+        moved(m, &DAffine3::from_rotation_translation(DQuat::from_rotation_z(self.turn.to_radians()), at))
+    }
+    /// The room for the wire between the housings.
+    fn wire(&self) -> CrossSection {
+        self.area([3.4 - self.half, self.half - 3.4], [-8.8, -7.1])
+    }
+}
+
 /// All sizes of one half, worked out before anything is built.
 struct Plan<'a> {
     case: &'a Case,
@@ -630,6 +677,8 @@ struct Plan<'a> {
     /// The plane at the bottom of the case, which is the table for a wedge.
     base: (DVec3, f64),
     notes: Vec<String>,
+    /// Where the screws go. Asked for often, so it is only worked out once.
+    spots: OnceCell<Vec<Spot>>,
 }
 
 impl<'a> Plan<'a> {
@@ -723,7 +772,7 @@ impl<'a> Plan<'a> {
         let lowest = |up: DVec3| loops_of(&outer).iter().flatten().map(|p| up.dot(p.extend(low))).fold(f64::MAX, f64::min);
         let table = (up, lowest(up));
         let base = if g.text("by") == "feet" { (DVec3::Z, low) } else { table };
-        Ok(Self { case, g, kind, hold, fasten, screw, plate, lip, inner, within, ledge, caps, square, outer, board, space, deck, rim, stand, table, base, notes })
+        Ok(Self { case, g, kind, hold, fasten, screw, plate, lip, inner, within, ledge, caps, square, outer, board, space, deck, rim, stand, table, base, notes, spots: OnceCell::new() })
     }
 
     fn n(&self, k: &str) -> f64 {
@@ -786,6 +835,9 @@ impl<'a> Plan<'a> {
     // ---- Where the screws go ----
 
     fn spots(&self) -> Vec<Spot> {
+        self.spots.get_or_init(|| self.find_spots()).clone()
+    }
+    fn find_spots(&self) -> Vec<Spot> {
         let mut out = vec![];
         if self.hold == "posts" {
             out.extend(self.case.posts.iter().map(|p| Spot { at: p.at, size: self.post_size(p), what: if p.hole > 0.0 { "post" } else { "support" } }));
@@ -806,7 +858,9 @@ impl<'a> Plan<'a> {
         let far = |p: DVec2, from: &[DVec2], d: f64| from.iter().all(|f| f.distance(p) > d);
         // A tab is 16 mm wide, and the pillars of the frame are as wide as the lip.
         let apart = if self.hold == "gasket" { (9.5 + self.lip / 2.0).max(18.0) } else { 18.0 };
-        let plate = around(&line, 80.0, 12, &|p| !self.in_opening(p, clear + 4.0) && !inside(p, &high) && far(p, &frame, apart) && (self.hold == "top" || (self.straight(p, &line, 8.0, 0.8) && self.neck(p, &line))));
+        // Thin strips beside the openings go as well, so tabs keep away from both.
+        let wide: Vec<_> = if self.hold == "gasket" { self.high_parts().iter().chain(&self.stab_openings()).map(|h| grow(h, 2.6, true)).collect() } else { vec![] };
+        let plate = around(&line, 80.0, 12, &|p| !self.in_opening(p, clear + 4.0) && !inside(p, &high) && far(p, &frame, apart) && (self.hold == "top" || (self.straight(p, &line, 8.0, 0.8) && self.neck(p, &line, &wide))));
         out.extend(frame.into_iter().map(|at| Spot { at, size: self.boss(), what: "frame" }));
         out.extend(plate.into_iter().map(|at| Spot { at, size: self.boss(), what: if self.hold == "top" { "plate" } else { "tab" } }));
         out
@@ -832,12 +886,12 @@ impl<'a> Plan<'a> {
         self.parts().into_iter().filter(|(_, _, high)| self.board[0] + high > self.deck - 0.3).map(|(_, a, _)| grow(&a, 1.0, true)).collect()
     }
 
-    /// Whether a tab here is held by enough of the plate behind it.
-    fn neck(&self, p: DVec2, line: &Loops) -> bool {
+    /// Whether a tab here is held by enough of the plate behind it, beside
+    /// these openings.
+    fn neck(&self, p: DVec2, line: &Loops, wide: &[CrossSection]) -> bool {
         let Some((_, way)) = nearest(p, line) else { return false };
         let own = boxed(p - way * (self.lip / 2.0 + 1.5), DVec2::new(18.0, 9.0 + self.lip), way.to_angle().to_degrees() - 90.0);
-        // Thin strips beside those openings go as well.
-        self.high_parts().iter().all(|h| own.intersection(&grow(h, 2.6, true)).area() < 0.01)
+        wide.iter().all(|h| own.intersection(h).area() < 0.01)
     }
 
     fn post_size(&self, p: &Post) -> f64 {
@@ -880,6 +934,72 @@ impl<'a> Plan<'a> {
         let free = |p: DVec2| holes.iter().all(|(at, across, open)| p.distance(*at) > (if *open { FOOT } else { PEG + 0.3 } + across) / 2.0 + 1.0);
         let spots = beside(&loops_of(&grow(&self.outer, -FOOT / 2.0 - 1.0, true)), &free);
         spots.into_iter().map(|p| (p, self.base.1 - Self::at(self.table, p))).filter(|f| f.1 > 2.5).collect()
+    }
+
+    // ---- Stabilizers ----
+
+    /// How the stabilizers are held, if they are made at all. Their heights
+    /// are those of MX switches.
+    fn mount(&self) -> Option<Mount> {
+        if !self.g.on("stabParts") || self.kind.stack != kind_of(SwitchKind::Mx).stack {
+            return None;
+        }
+        match self.g.text("stabs") {
+            "board" => Some(Mount::Screws),
+            "plate" if self.plate > 0.0 => Some(Mount::Plate),
+            _ => None,
+        }
+    }
+
+    /// The keys that get one. On the board they need its holes.
+    fn long_keys(&self) -> Vec<Long> {
+        let Some(mount) = self.mount() else { return vec![] };
+        let fits = |s: &&BoardSwitch| s.on && s.kind == SwitchKind::Mx && (mount == Mount::Plate || s.bar.is_some());
+        let all = self.case.board.switches.iter().filter(fits);
+        all.filter_map(|s| Some(Long { at: s.at, turn: along(s), half: s.stabilizer?, units: s.size.max_element() })).collect()
+    }
+
+    fn stab_fit(&self) -> Fit {
+        Fit { room: self.n("stabRoom"), cross: self.n("stabCross"), wire: self.n("stabWire"), plate: self.plate.min(1.5), board: self.case.board.thickness, ..Default::default() }
+    }
+
+    /// The openings above housings that stand on the board.
+    fn stab_openings(&self) -> Vec<CrossSection> {
+        if self.mount() == Some(Mount::Screws) { self.long_keys().iter().map(|l| l.sides(3.6, [-10.3, 9.0])).collect() } else { vec![] }
+    }
+
+    /// What the housings take up above the board, and their hooks and the
+    /// washers of their screws below it.
+    fn stab_areas(&self, l: &Long) -> [CrossSection; 2] {
+        if self.mount() == Some(Mount::Plate) {
+            return [l.sides(3.4, [-9.7, 6.5]), CrossSection::empty()];
+        }
+        let way = DVec2::from_angle(l.turn.to_radians());
+        let washers = [-l.half, l.half].map(|x| disc(l.at + way.rotate(DVec2::new(x, STAB_SCREW)), STAB_WASHER));
+        [l.sides(3.4, [-9.9, 8.8]), l.sides(1.2, [-10.75, -6.45]).union(&union(&washers))]
+    }
+
+    /// What there is to say about stabilizers that are made, or cannot be.
+    fn stab_notes(&self) -> Vec<String> {
+        let mut out = vec![];
+        let (stabs, long) = (self.g.text("stabs"), |mx: bool| self.case.board.switches.iter().any(|s| s.on && s.stabilizer.is_some() && (s.kind == SwitchKind::Mx) == mx));
+        if !self.g.on("stabParts") || stabs == "none" {
+            return out;
+        }
+        if long(false) || (long(true) && self.kind.stack != kind_of(SwitchKind::Mx).stack) {
+            out.push("Stabilizers are only made for MX switches.".into());
+        }
+        if stabs == "plate" && self.plate == 0.0 && long(true) {
+            out.push("Without a plate there is nothing to clip the stabilizers into.".into());
+        }
+        if self.plate > 0.0 && !self.stab_openings().is_empty() {
+            out.push("The openings for these stabilizers are larger than for bought ones.".into());
+        }
+        let b = &self.case.board;
+        if b.low.is_none() && !(b.holes.is_empty() && b.parts.is_empty()) && !self.long_keys().is_empty() {
+            out.push("The small parts of this board are not known. Look whether any are under the stabilizers.".into());
+        }
+        out
     }
 
     // ---- The pieces ----
@@ -1064,11 +1184,12 @@ impl<'a> Plan<'a> {
         }
     }
 
-    /// The holes in the plate: right through, and those that only go into its
-    /// lower side to leave room for the clips.
-    fn plate_holes(&self) -> [CrossSection; 2] {
-        let (mut through, mut below) = (vec![], vec![]);
+    /// The holes in the plate: right through, those that only go into its
+    /// lower side to leave room for the clips, and grooves there for wires.
+    fn plate_holes(&self) -> [CrossSection; 3] {
+        let (mut through, mut below, mut grooves) = (vec![], vec![], vec![]);
         let more = self.n("hole");
+        let long_keys = self.long_keys();
         for s in self.case.board.switches.iter().filter(|s| s.on) {
             let k = kind_of(s.kind);
             let hole = k.hole + DVec2::splat(more);
@@ -1084,17 +1205,18 @@ impl<'a> Plan<'a> {
                 }
             }
             if let Some(half) = s.stabilizer.map(|half| stem_apart(s, half)) {
-                let long = if s.size.y > s.size.x { s.turn + 90.0 } else { s.turn };
-                // Its wire is on the side away from the pins of the switch.
-                // Where that is unknown, it is on the outside, the same on both halves.
-                let side = (s.raw_turn - long).to_radians().cos();
-                let inward = DVec2::from_angle((long - 90.0).to_radians()).x * s.at.x < -0.01;
-                let long = s.bar.unwrap_or(if side < -0.1 || (side < 0.1 && inward) { long + 180.0 } else { long });
+                let long = along(s);
                 let way = DVec2::from_angle(long.to_radians());
                 let put = |list: &mut Vec<CrossSection>, [x0, x1, y0, y1]: [f64; 4]| {
                     list.push(boxed(s.at + way.rotate(DVec2::new(x0 + x1, y0 + y1) / 2.0), DVec2::new(x1 - x0, y1 - y0), long));
                 };
+                let ours = long_keys.iter().any(|l| l.at == s.at);
+                if ours && self.plate > 1.55 {
+                    put(&mut grooves, [-half, half, -9.1, -6.8]);
+                }
                 match self.g.text("stabs") {
+                    // Those that are made here need larger openings.
+                    "board" if ours => {}
                     // One on the board only has to stay clear of the plate.
                     // Where its wire is cannot be told if the switch is turned the other way.
                     "board" => {
@@ -1108,7 +1230,7 @@ impl<'a> Plan<'a> {
                             put(&mut through, [x.min(x + out * 4.2), x.max(x + out * 4.2), -0.51, 2.45]);
                             // Its clips need a thin plate as well.
                             if self.plate > 1.55 {
-                                put(&mut below, [x - 4.4, x + 4.4, -9.0, 6.7]);
+                                put(&mut below, [x - 4.4, x + 4.4, if ours { -10.2 } else { -9.0 }, 6.7]);
                             }
                         }
                         let [low, high] = if half < 12.0 { [-5.82, 4.88] } else { [-2.3, 2.3] };
@@ -1118,15 +1240,14 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        if self.g.on("open") {
-            let high = self.high_parts();
-            if !high.is_empty() {
-                // A thin strip beside such an opening would only break off.
-                let left = self.plate_area().difference(&union(&high));
-                let strong = grow(&grow(&left, -1.25, true), 1.25, true);
-                through.extend(high);
-                through.push(left.difference(&grow(&strong, 0.02, true)));
-            }
+        let mut wide = self.high_parts();
+        wide.extend(self.stab_openings());
+        if !wide.is_empty() {
+            // A thin strip beside such an opening would only break off.
+            let left = self.plate_area().difference(&union(&wide));
+            let strong = grow(&grow(&left, -1.25, true), 1.25, true);
+            through.extend(wide);
+            through.push(left.difference(&grow(&strong, 0.02, true)));
         }
         for s in self.spots() {
             match s.what {
@@ -1141,7 +1262,7 @@ impl<'a> Plan<'a> {
             }
         }
         let all = |l: Vec<CrossSection>| if l.is_empty() { CrossSection::empty() } else { union(&l) };
-        [all(through), all(below)]
+        [all(through), all(below), all(grooves)]
     }
 
     /// The hole above a screw, without what the switches beside it need.
@@ -1157,7 +1278,8 @@ impl<'a> Plan<'a> {
     fn build_plate(&mut self) -> Made<Manifold> {
         let color = self.g.color("plateColor");
         let area = self.plate_area();
-        let [through, below] = self.plate_holes();
+        let [through, below, grooves] = self.plate_holes();
+        let below = below.union(&grooves);
         let clip = -self.kind.clip;
         let mut plate = column(&area.difference(&through), [-self.plate, 0.0], color)?;
         if !below.is_empty() {
@@ -1307,6 +1429,7 @@ impl<'a> Plan<'a> {
     fn case_pegs(&self, seams: &[f64], color: u8) -> Made<(Vec<DVec3>, Manifold)> {
         let (mut pegs, mut blocks) = (vec![], Manifold::empty());
         let peg = self.peg();
+        let stabs: Vec<CrossSection> = self.long_keys().iter().map(|l| self.stab_areas(l)[1].clone()).filter(|a| !a.is_empty()).collect();
         for s in seams {
             if self.ring() {
                 let line = loops_of(&grow(&self.inner, self.lip / 2.0, true));
@@ -1348,6 +1471,7 @@ impl<'a> Plan<'a> {
                         let deep = kind_of(s.kind).under[s.hotswap as usize] + 1.6 - self.case.board.thickness;
                         under_switch(s).iter().any(|a| hit(a, deep))
                     })
+                    || stabs.iter().any(|a| hit(a, STAB_UNDER - 0.3))
                     || self.parts().iter().any(|(p, a, high)| if *high < 0.0 { hit(a, -high) } else { p.what == PartKind::Controller && hit(a, 1.5) })
             };
             let Some([low, high]) = bounds(loops_of(&self.inner).iter().flatten()) else { continue };
@@ -1366,14 +1490,16 @@ impl<'a> Plan<'a> {
     /// A way from front to back through the plate that no opening is in.
     fn plate_path(&self, area: &CrossSection, near: f64) -> Option<Vec<DVec2>> {
         let [low, high] = bounds(loops_of(area).iter().flatten())?;
-        let [through, below] = self.plate_holes();
+        let [through, below, grooves] = self.plate_holes();
         let holes = loops_of(&grow(&through.union(&below), 1.0, true));
+        // The plate goes on above a groove, so a cut may cross it, but not run along in it.
+        let grooves = loops_of(&grow(&grooves, 1.0, true));
         let (cols, rows) = (81i32, ((high.y - low.y).ceil() as i32 + 5));
         let spot = |i: i32, j: i32| DVec2::new(near + (i - cols / 2) as f64, low.y - 2.0 + j as f64);
         let n = (cols * rows) as usize;
         let price: Vec<f64> = (0..rows).flat_map(|j| (0..cols).map(move |i| (i, j))).map(|(i, j)| {
             let p = spot(i, j);
-            1.0 + (p.x - near).abs() * 0.03 + if inside(p, &holes) { 1e4 } else { 0.0 }
+            1.0 + (p.x - near).abs() * 0.03 + if inside(p, &holes) { 1e4 } else if inside(p, &grooves) { 3.0 } else { 0.0 }
         }).collect();
         let mut best = vec![f64::MAX; n];
         let mut from = vec![usize::MAX; n];
@@ -1448,10 +1574,6 @@ impl<'a> Plan<'a> {
                 out.push(Clash { at, size, text });
             }
         };
-        let hits = |a: &CrossSection, b: &CrossSection| {
-            let both = a.intersection(b);
-            (both.area() > 0.05).then(|| bounds(loops_of(&both).iter().flatten()).map_or(DVec2::ZERO, |[a, b]| (a + b) / 2.0))
-        };
         let switches: Vec<&BoardSwitch> = self.case.board.switches.iter().filter(|s| s.on).collect();
         // A hollow wedge is deeper than the space at its front.
         let space_at = |a: &CrossSection| self.board[1] - loops_of(a).iter().flatten().map(|p| Self::at(self.floor(), *p)).fold(self.floor().1.min(self.space) - FAR, f64::max);
@@ -1515,6 +1637,7 @@ impl<'a> Plan<'a> {
                 say(s.at, s.size, "A post is outside of the board.".into());
             }
         }
+        self.stab_clashes(&switches, &parts, caps, &space_at, &mut say);
         let tabs = self.spots().iter().filter(|s| s.what == "tab").count();
         if self.hold == "gasket" && tabs < 3 {
             say(DVec2::ZERO, 20.0, format!("The plate has only {tabs} tabs for gaskets."));
@@ -1586,6 +1709,68 @@ impl<'a> Plan<'a> {
         }
         out
     }
+
+    /// What the stabilizers touch that are made here.
+    fn stab_clashes(&self, switches: &[&BoardSwitch], parts: &[(&BoardPart, CrossSection, f64)], caps: &[Cap], space_at: &dyn Fn(&CrossSection) -> f64, say: &mut dyn FnMut(DVec2, f64, String)) {
+        let keys: Vec<(Long, [CrossSection; 2])> = self.long_keys().into_iter().map(|l| (self.stab_areas(&l), l)).map(|(a, l)| (l, a)).collect();
+        let screws = self.mount() == Some(Mount::Screws);
+        let (inner, spots) = (&self.inner, self.spots());
+        // Whatever lies on the board also touches its small parts.
+        let small = |p: &&BoardPart| keys.iter().any(|(l, _)| p.at.distance(l.at) < l.half + 14.0 + p.size.length() / 2.0);
+        let small = self.case.board.low.iter().flatten().filter(small).map(|p| (p, boxed(p.at, p.size, p.turn), if p.back { -p.high } else { p.high }));
+        let parts: Vec<_> = parts.iter().cloned().chain(small).collect();
+        for (i, (l, [top, under])) in keys.iter().enumerate() {
+            let wire = l.wire();
+            let all = top.union(&wire);
+            for (o, [other, below]) in &keys[..i] {
+                if let Some(at) = hits(&all, &other.union(&o.wire())).or_else(|| hits(under, below)) {
+                    say(at, 8.0, "The stabilizers of two keys touch each other.".into());
+                }
+            }
+            for w in switches.iter().filter(|w| w.at.distance(l.at) < l.half + 40.0) {
+                let body = boxed(w.at, kind_of(w.kind).hole, w.raw_turn);
+                if let Some(at) = hits(&all, &body).or_else(|| under_switch(w).iter().find_map(|a| hits(under, a))) {
+                    say(at, 8.0, "A stabilizer touches a switch.".into());
+                }
+            }
+            for (p, a, high) in &parts {
+                if *high < 0.0 {
+                    if let Some(at) = hits(under, a) {
+                        say(at, 8.0, format!("{} touches the screw of a stabilizer.", first(p)));
+                    }
+                } else if let Some(at) = hits(top, a) {
+                    say(at, 8.0, format!("{} is under a stabilizer.", first(p)));
+                } else if let Some(at) = hits(&wire, a).filter(|_| *high > STAB_WIRE) {
+                    say(at, 8.0, format!("{} is under the wire of a stabilizer.", first(p)));
+                }
+            }
+            for s in spots.iter().filter(|s| matches!(s.what, "post" | "support")) {
+                if let Some(at) = hits(under, &disc(s.at, s.size)) {
+                    say(at, s.size, "A post touches the screw of a stabilizer.".into());
+                }
+                // Above the board there is the head of its screw, or its snap.
+                let over = if self.fasten == "snap" { s.size - 2.5 } else { self.screw.head };
+                if s.what == "post" && let Some(at) = hits(&all, &disc(s.at, over)) {
+                    say(at, s.size, if self.fasten == "snap" { "A post touches a stabilizer." } else { "The head of a screw touches a stabilizer." }.into());
+                }
+            }
+            if top.union(under).difference(inner).area() > 0.05 {
+                say(l.at, 14.0, "A stabilizer reaches past the edge of the board.".into());
+            }
+            if screws && caps.iter().any(|c| c.at.distance(l.at) < 2.0 && c.rim > 2.2) {
+                say(l.at, 14.0, "A pressed cap touches the housing of a stabilizer. Clip the stabilizers into the plate instead.".into());
+            }
+        }
+        if screws && let Some((l, space)) = keys.iter().map(|(l, [_, under])| (l, space_at(under))).min_by(|a, b| a.1.total_cmp(&b.1)).filter(|k| k.1 < STAB_UNDER - 1e-6) {
+            say(l.at, 14.0, format!("The screws of the stabilizers need {STAB_UNDER:.1} mm under the board. The space there is {space:.1} mm."));
+        }
+    }
+}
+
+/// The middle of what two areas share.
+fn hits(a: &CrossSection, b: &CrossSection) -> Option<DVec2> {
+    let both = a.intersection(b);
+    (both.area() > 0.05).then(|| bounds(loops_of(&both).iter().flatten()).map_or(DVec2::ZERO, |[a, b]| (a + b) / 2.0))
 }
 
 /// A cap over the board, as wide as it really is.
@@ -1597,6 +1782,13 @@ pub struct Cap {
     pub rim: f64,
 }
 
+/// The screw of a stabilizer: how far behind the stem it is, how wide its
+/// washer is, and what it needs under the board.
+const STAB_SCREW: f64 = 6.985;
+const STAB_WASHER: f64 = 5.0;
+const STAB_UNDER: f64 = 2.6;
+/// How far its wire is above the board.
+const STAB_WIRE: f64 = 0.6;
 const FOOT: f64 = 16.0;
 const PEG: f64 = 5.0;
 const CLIP_WIDE: f64 = 9.0;
@@ -1631,6 +1823,16 @@ fn stem_apart(s: &BoardSwitch, half: f64) -> f64 {
         SwitchKind::Choc if is(6.25) => 38.0,
         _ => half,
     }
+}
+
+/// How the stabilizer of a long key is turned. At 0 its wire is at the front.
+fn along(s: &BoardSwitch) -> f64 {
+    let long = if s.size.y > s.size.x { s.turn + 90.0 } else { s.turn };
+    // Its wire is on the side away from the pins of the switch.
+    // Where that is unknown, it is on the outside, the same on both halves.
+    let side = (s.raw_turn - long).to_radians().cos();
+    let inward = DVec2::from_angle((long - 90.0).to_radians()).x * s.at.x < -0.01;
+    s.bar.unwrap_or(if side < -0.1 || (side < 0.1 && inward) { long + 180.0 } else { long })
 }
 
 /// What a switch has under the board: its pins, or the socket they go into.
@@ -1710,6 +1912,8 @@ pub fn build(case: &Case, values: &[f64], sketch: Option<&Loops>, caps: &[Cap]) 
 
     let mut out = Built { parts: vec![None; SLOTS], spots: vec![Placement::default(); SLOTS], facts: Facts::default(), notes: vec![] };
     let mut width = 0.0;
+    // The stabilizers of both halves: their sizes, and how one housing and one slider look.
+    let (mut spans, mut shapes): (Vec<(f64, f64)>, Option<(Mount, Fit, Manifold, Manifold)>) = (vec![], None);
     for (h, (own, middle)) in halves.iter().enumerate() {
         let sketch = sketch.map(|l| if h == 1 { flipped(l) } else { l.clone() });
         let mut p = Plan::new(own, &g, sketch.as_ref(), *middle)?;
@@ -1767,6 +1971,27 @@ pub fn build(case: &Case, values: &[f64], sketch: Option<&Loops>, caps: &[Cap]) 
             p.notes.push("There is too little to tilt for separate feet.".into());
         }
 
+        let long_keys = p.long_keys();
+        if let Some(mount) = p.mount().filter(|_| !long_keys.is_empty()) {
+            let fit = p.stab_fit();
+            if shapes.as_ref().is_none_or(|s| (s.0, s.1) != (mount, fit)) {
+                let color = g.color("stabColor");
+                shapes = Some((mount, fit, stabilizer::housing(mount, &fit, color)?, stabilizer::slider(&fit, color)?));
+            }
+            let (_, _, housing, slider) = shapes.as_ref().unwrap();
+            if g.text("show") == "together" {
+                let each = |m: &Manifold| ok(Manifold::batch_union(&long_keys.iter().flat_map(|l| [-l.half, l.half].map(|x| l.place(m, x, p.board[0]))).collect::<Vec<_>>()));
+                bodies.extend([(HOUSINGS, each(housing)?), (SLIDERS, each(slider)?)]);
+                let wires = long_keys.iter().map(|l| Ok(l.place(&stabilizer::wire(l.half, &fit, WIRE_COLOR)?, 0.0, p.board[0]))).collect::<Made<Vec<_>>>()?;
+                bodies.push((WIRES, ok(Manifold::batch_union(&wires))?));
+            } else {
+                let [housings, sliders] = stabilizer::flat(2 * long_keys.len(), mount, housing, slider);
+                bodies.extend([(HOUSINGS, housings), (SLIDERS, sliders)]);
+            }
+            spans.extend(long_keys.iter().map(|l| (l.units, l.half)));
+        }
+        p.notes.extend(p.stab_notes());
+
         let stand = p.standing();
         let flat = if g.text("by") == "feet" { Placement { pos: DVec3::Z * -p.base.1, ..Default::default() } } else { stand };
         for (i, m) in bodies {
@@ -1779,6 +2004,8 @@ pub fn build(case: &Case, values: &[f64], sketch: Option<&Loops>, caps: &[Cap]) 
             let over = Placement { rot: DQuat::from_rotation_x(std::f64::consts::PI), ..Default::default() };
             out.spots[slot] = match (g.text("show"), i / 8) {
                 ("together", _) => stand,
+                // They are laid flat already.
+                _ if i >= HOUSINGS => Placement::default(),
                 (_, 0) => flat,
                 (_, 1) => Placement::default(),
                 (_, 3) => stand,
@@ -1840,10 +2067,14 @@ pub fn build(case: &Case, values: &[f64], sketch: Option<&Loops>, caps: &[Cap]) 
                     p.notes.push("Some screws are partly under the plate. Screw the board on before the plate and the switches go in.".into());
                 }
             }
-            let bare = own.without_bars().count();
-            if p.plate > 0.0 && p.g.text("stabs") == "board" && bare > 0 {
+            // A mirrored copy has the same keys, a second board its own.
+            let bare: usize = halves.iter().take(sides.len().max(1)).map(|h| h.0.without_bars().count()).sum();
+            let made = p.g.on("stabParts");
+            if (p.plate > 0.0 || made) && p.g.text("stabs") == "board" && bare > 0 {
                 let keys = if bare == 1 { "one long key".into() } else { format!("{bare} long keys") };
-                p.notes.push(format!("The board has no holes for the stabilizers of {keys}. They can be clipped into the plate instead."));
+                let instead = if p.plate > 0.0 { " They can be clipped into the plate instead." } else { "" };
+                let none = if made { " No parts are made for them." } else { "" };
+                p.notes.push(format!("The board has no holes for the stabilizers of {keys}.{instead}{none}"));
             }
             if p.hold == "posts" && !own.posts.iter().any(|p| p.hole > 0.0) {
                 p.notes.push("This board has no screw holes, so nothing holds it down. Let the plate rest on a lip instead.".into());
@@ -1866,6 +2097,25 @@ pub fn build(case: &Case, values: &[f64], sketch: Option<&Loops>, caps: &[Cap]) 
             width = bed.x;
         }
         p.notes.drain(..).for_each(|n| if !out.notes.contains(&n) { out.notes.push(n) });
+    }
+
+    if let Some((mount, fit, ..)) = &shapes {
+        let keys = spans.len();
+        let halves: Vec<f64> = spans.iter().map(|s| s.1).collect();
+        let mut rows = vec![
+            ("Stabilizers".into(), format!("{keys} key{}, {} housings, {} sliders", if keys == 1 { "" } else { "s" }, 2 * keys, 2 * keys)),
+            (format!("Wire, {} mm", (fit.wire * 1000.0).round() / 1000.0), stabilizer::wires(&halves, fit)),
+        ];
+        if *mount == Mount::Screws {
+            rows.push(("Screws for them".into(), format!("{} × M2 × {:.0}, with washers", 2 * keys, stabilizer::screw_long(fit.board))));
+        }
+        let all = &mut out.facts.rows;
+        let at = all.iter().position(|r| r.0 == "Split into").unwrap_or(all.len());
+        all.splice(at..at, rows);
+        if g.text("show") == "apart" {
+            // One guide has a slot for every length.
+            out.parts[GUIDE] = Some(part(&stabilizer::guide(&spans, fit, WIRE_COLOR)?)?);
+        }
     }
 
     if g.text("show") == "apart" {

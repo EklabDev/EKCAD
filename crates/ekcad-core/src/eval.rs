@@ -90,6 +90,8 @@ pub struct Evaluator {
     cache: HashMap<u64, Made>,
     /// The heads in it, the newest last. Each one takes tens of megabytes.
     heads: Vec<u64>,
+    /// The same for molecules, which can be as large.
+    molecules: Vec<u64>,
     /// The last good result of each step, for when it fails.
     pub last: HashMap<StepId, Made>,
     /// The newest good state of each sketch.
@@ -103,6 +105,8 @@ const KEEP: usize = 400;
 /// How many heads are kept that are not in the design any more. Their shapes are kept elsewhere
 /// too, so going back to one is quick.
 const KEEP_HEADS: usize = 3;
+/// The same for molecules. An older one is built again.
+const KEEP_MOLECULES: usize = 5;
 
 impl Evaluator {
     pub fn with(last: HashMap<StepId, Made>) -> Self {
@@ -127,6 +131,13 @@ impl Evaluator {
                 let drawing = self.draw(step.id, on, sketch, &design.parameters, &mut out);
                 keys.insert(step.id, drawing.key);
                 out.sketches.insert(step.id, drawing);
+                continue;
+            }
+            if let Op::Voronoi { source, cells, .. } = &step.op {
+                if let Some(drawing) = self.pattern(step.id, source.as_ref(), cells, &design.parameters, &mut out) {
+                    keys.insert(step.id, drawing.key);
+                    out.sketches.insert(step.id, drawing);
+                }
                 continue;
             }
             if let Op::Plane { plane, .. } = &step.op {
@@ -260,6 +271,10 @@ impl Evaluator {
                         self.heads.retain(|k| *k != key);
                         self.heads.push(key);
                     }
+                    if matches!(&step.op, Op::Object { object } if object.maker == crate::molecule::MAKER) {
+                        self.molecules.retain(|k| *k != key);
+                        self.molecules.push(key);
+                    }
                     self.last.insert(step.id, m.clone());
                     m
                 }
@@ -321,12 +336,17 @@ impl Evaluator {
         }
         self.drawings.retain(|id, _| design.step(*id).is_some());
         self.planes.retain(|id, _| design.step(*id).is_some());
-        let current: Vec<u64> = self.last.values().map(|m| m.key).collect();
-        let old: Vec<u64> = self.heads.iter().copied().filter(|k| !current.contains(k)).collect();
-        for k in &old[..old.len().saturating_sub(KEEP_HEADS)] {
-            self.cache.remove(k);
-            self.heads.retain(|h| h != k);
+        // What a deleted step made last is not in use, though it is still known.
+        let used: Vec<u64> = design.steps.iter().filter_map(|s| self.last.get(&s.id)).map(|m| m.key).collect();
+        for (list, most) in [(&mut self.heads, KEEP_HEADS), (&mut self.molecules, KEEP_MOLECULES)] {
+            let old: Vec<u64> = list.iter().copied().filter(|k| !used.contains(k)).collect();
+            for k in &old[..old.len().saturating_sub(most)] {
+                self.cache.remove(k);
+                self.last.retain(|_, m| m.key != *k);
+                list.retain(|l| l != k);
+            }
         }
+        let current: Vec<u64> = self.last.values().map(|m| m.key).collect();
         if self.cache.len() > KEEP {
             self.cache.retain(|k, _| current.contains(k));
         }
@@ -355,13 +375,76 @@ impl Evaluator {
         }
     }
 
+    /// Fills a face or areas with cells. If that fails, the last good state stays.
+    fn pattern(&mut self, id: StepId, source: Option<&crate::voronoi::Source>, cells: &crate::voronoi::Cells, names: &Names, out: &mut Evaluated) -> Option<Arc<Drawing>> {
+        use crate::voronoi::{self, Settings, Source};
+        let old = self.drawings.get(&id).cloned();
+        let mut find = || -> Result<(Vec<crate::outline::Loops>, Placement, f64), String> {
+            match source {
+                None => Err("Pick a flat face or a closed area of a sketch.".into()),
+                Some(Source::Face { body, face, right, last, .. }) => {
+                    let b = out.bodies.iter().find(|b| b.id == *body).ok_or("The body this is on is missing or turned off.")?;
+                    let plane = plane_on(&b.part, face, *right, &b.place);
+                    self.planes.insert(id, plane.or(self.planes.get(&id).copied()).unwrap_or(*last));
+                    let plane = plane.ok_or("The face this is on is gone.")?;
+                    Ok((voronoi::face_areas(&b.part, face, &b.place, &plane)?, plane, sink_of(b, face)))
+                }
+                Some(Source::Kept { areas, .. }) if areas.is_empty() => Err("The face this was on is gone. Edit it and pick another one.".into()),
+                Some(Source::Kept { areas, plane }) => {
+                    self.planes.insert(id, *plane);
+                    Ok((areas.clone(), *plane, 0.0))
+                }
+                Some(Source::Areas { of }) => {
+                    // It may have been on a face before.
+                    self.planes.remove(&id);
+                    let d = out.sketches.get(&of.sketch).ok_or("The sketch this uses is missing or turned off.")?;
+                    Ok((feature::loops(of, d)?, d.plane, d.sink))
+                }
+            }
+        };
+        let found = find();
+        // Where it is does not depend on whether the cells can be made.
+        let plane = found.as_ref().ok().map(|f| f.1).or(self.planes.get(&id).copied()).or(old.as_ref().map(|d| d.plane));
+        let made = found.and_then(|(areas, plane, sink)| {
+            let values = cells.formulas().into_iter().map(|f| evaluate(f, names)).collect::<Result<Vec<_>, _>>()?;
+            let settings = Settings::new(&values)?;
+            let mut h = DefaultHasher::new();
+            (RECIPE, "voronoi", sink.to_bits(), settings.even, settings.variation).hash(&mut h);
+            [settings.size, settings.bars, settings.edge, settings.round].map(f64::to_bits).hash(&mut h);
+            for l in areas.iter().flat_map(|a| std::iter::once(&a.outer).chain(&a.holes)) {
+                l.len().hash(&mut h);
+                l.iter().flat_map(|g| g.flat()).for_each(|p| p.to_array().map(f64::to_bits).hash(&mut h));
+            }
+            let key = h.finish();
+            let outline = match old.as_ref().filter(|d| d.key == key) {
+                Some(d) if d.plane == plane => return Ok(d.clone()),
+                Some(d) => d.outline.clone(),
+                None => std::panic::catch_unwind(|| voronoi::build(&areas, &settings).map(|p| Arc::new(Outline::given(p.bars, p.cells, areas.clone()))))
+                    .unwrap_or_else(|_| Err("This pattern failed inside the geometry code.".into()))?,
+            };
+            Ok(Arc::new(Drawing { sketch: Sketch::default(), plane, outline, freedom: Freedom::default(), key, sink }))
+        });
+        match made {
+            Ok(d) => {
+                self.drawings.insert(id, d.clone());
+                Some(d)
+            }
+            Err(e) => {
+                out.problems.insert(id, e);
+                let d = old?;
+                let plane = plane.unwrap_or(d.plane);
+                Some(Arc::new(Drawing { sketch: Sketch::default(), plane, outline: d.outline.clone(), freedom: Freedom::default(), key: d.key, sink: d.sink }))
+            }
+        }
+    }
+
     /// Solves a sketch and finds its areas. If that fails, the last good state stays.
     fn draw(&mut self, id: StepId, on: &On, sketch: &Sketch, names: &Names, out: &mut Evaluated) -> Arc<Drawing> {
         let plane = self.spot(id, on, out);
         let mut moved = sketch.clone();
         let find = |f: &Follow| out.bodies.iter().find(|b| b.id == f.body).and_then(|b| f.find(&b.part, &b.place, &plane));
         if !moved.catch_up(find) {
-            out.problems.insert(id, "An edge that this sketch follows is gone.".into());
+            out.problems.insert(id, "An edge that this sketch follows is gone or has another shape now.".into());
         }
         let sketch = &moved;
         let values = sketch.values(names);
@@ -372,13 +455,20 @@ impl Evaluator {
             v.sort();
             v.hash(&mut h);
         }
+        let sink = match on {
+            On::Face { body, face, .. } => out.bodies.iter().find(|b| b.id == *body).map_or(0.0, |b| sink_of(b, face)),
+            _ => 0.0,
+        };
+        if sink > 0.0 {
+            sink.to_bits().hash(&mut h);
+        }
         let key = h.finish();
         let old = self.drawings.get(&id);
         if let Some(d) = old.filter(|d| d.key == key && values.is_ok()) {
             if d.plane == plane {
                 return d.clone();
             }
-            let moved = Drawing { sketch: d.sketch.clone(), plane, outline: d.outline.clone(), freedom: d.freedom.clone(), key };
+            let moved = Drawing { sketch: d.sketch.clone(), plane, outline: d.outline.clone(), freedom: d.freedom.clone(), key, sink };
             let moved = Arc::new(moved);
             self.drawings.insert(id, moved.clone());
             return moved;
@@ -391,7 +481,7 @@ impl Evaluator {
         match result {
             Ok(freedom) => {
                 let outline = Arc::new(Outline::new(&solved));
-                let drawing = Arc::new(Drawing { sketch: solved, plane, outline, freedom, key });
+                let drawing = Arc::new(Drawing { sketch: solved, plane, outline, freedom, key, sink });
                 self.drawings.insert(id, drawing.clone());
                 drawing
             }
@@ -404,10 +494,11 @@ impl Evaluator {
                         outline: d.outline.clone(),
                         freedom: d.freedom.clone(),
                         key: d.key,
+                        sink,
                     }),
                     None => {
                         let outline = Arc::new(Outline::new(sketch));
-                        Arc::new(Drawing { sketch: sketch.clone(), plane, outline, freedom: Freedom::default(), key: !key })
+                        Arc::new(Drawing { sketch: sketch.clone(), plane, outline, freedom: Freedom::default(), key: !key, sink })
                     }
                 }
             }
@@ -415,10 +506,16 @@ impl Evaluator {
     }
 }
 
+/// How far something has to start inside a face that is made of triangles.
+fn sink_of(b: &Body, face: &FaceRef) -> f64 {
+    let patch = face.mark.as_ref().and_then(|m| b.part.patch(m, face.normal));
+    patch.map_or(0.0, |p| (p.off * b.place.scale).min(1.0) + 0.002)
+}
+
 /// Where a sketch on a face is. The body's own origin decides where on the
 /// face, so the sketch stays put when the face grows.
 pub fn plane_on(part: &Part, face: &FaceRef, right: DVec3, place: &Placement) -> Option<Placement> {
-    let (p, n) = part.flat_face(face.find(&part.faces)?)?;
+    let (p, n) = part.face_plane(face)?;
     let x = right - n * right.dot(n);
     let x = x.try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
     let rot = DQuat::from_mat3(&DMat3::from_cols(x, n.cross(x), n)).normalize();
@@ -429,7 +526,7 @@ pub fn plane_on(part: &Part, face: &FaceRef, right: DVec3, place: &Placement) ->
 /// The line through a straight edge, or the middle line of a round one, in the world.
 pub fn axis_of(side: &Side, bodies: &[Body]) -> Option<(DVec3, DVec3)> {
     let body = bodies.iter().find(|b| b.id == side.body)?;
-    let (p, d) = body.part.edges[side.edge.find(&body.part.edges)?].axis()?;
+    let (p, d) = body.part.rim(&side.edge)?.axis()?;
     Some((body.place.point(p), body.place.rot * d))
 }
 
@@ -680,7 +777,7 @@ fn make_mechanism(step: &Step, m: &crate::mechanism::Mechanism) -> Result<Made, 
 /// All areas of a sketch together, as plain outlines.
 fn drawn(sketches: &HashMap<StepId, Arc<Drawing>>, id: Option<StepId>) -> Option<crate::planar::Loops> {
     let o = &sketches.get(&id?)?.outline;
-    let all: Vec<usize> = (0..o.regions.len()).collect();
+    let all = o.drawn();
     let flat = |l: &[crate::outline::Seg]| {
         let mut p: Vec<glam::DVec2> = l.iter().flat_map(|s| s.flat()).collect();
         p.dedup_by(|a, b| a.distance(*b) < 1e-6);
@@ -742,6 +839,8 @@ fn make_object(step: &Step, object: &crate::object::Object, values: &[f64], fila
     let given = object.given(values, step.file.as_ref().map(|f| f.0.as_slice()))?.with(filaments);
     let (parts, notes) = (given.maker.build)(&given)?;
     let parts = parts.into_iter().enumerate().map(|(i, p)| match step.outs.get(i) {
+        // It stays round.
+        Some(o) if object.maker == crate::molecule::MAKER => Ok(Arc::new(if let Some(c) = o.color { p.recolored(c) } else { p })),
         Some(o) => p.painted(o.color, &o.faces).map(Arc::new),
         None => Ok(Arc::new(p)),
     });
@@ -889,7 +988,7 @@ fn make_new(step: &Step, inputs: &[Body], values: &[f64], sketches: &HashMap<Ste
             let (part, note) = crate::blocks::build(blocks)?;
             Ok((vec![step.outs[0].color.map_or_else(|| part.copy(), |c| part.recolored(c))], note))
         }
-        Op::Sketch { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Head { .. } | Op::Map { .. } => Err("This makes no body of its own.".into()),
+        Op::Sketch { .. } | Op::Voronoi { .. } | Op::Plane { .. } | Op::Copies { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Head { .. } | Op::Map { .. } => Err("This makes no body of its own.".into()),
         Op::Stretch { by, shift, .. } => Ok((vec![finish(inputs[0].part.stretched(*by, *shift)?, 0)?], None)),
         Op::Feature { form, join, .. } => {
             let plane = form.profiles().first().and_then(|p| sketches.get(&p.sketch)).map(|d| d.plane).unwrap_or_default();
@@ -901,14 +1000,16 @@ fn make_new(step: &Step, inputs: &[Body], values: &[f64], sketches: &HashMap<Ste
             if reach == 0.0 && matches!(form, feature::Form::Extrude { through: true, .. }) {
                 return Err("There is no body to go through. Set a distance.".into());
             }
-            let tool = feature::build(form, values, sketches, reach)?;
+            let exact = inputs.first().is_none_or(|b| b.part.is_solid());
+            let tool = feature::build(form, *join, values, sketches, reach, exact)?;
+            let mesh = (exact && matches!(tool, feature::Tool::Fine(_))).then(|| feature::MANY.to_string());
             match inputs.first() {
                 Some(body) => {
                     let (part, note) = feature::join(*join, &body.placed(), tool, &plane)?;
-                    Ok((vec![finish(part, 0)?], note))
+                    Ok((vec![finish(part, 0)?], note.or(mesh)))
                 }
                 None if *join != Join::New => Err("Pick the body this changes.".into()),
-                None => Ok((vec![Part::solid(tool, Some(out.color.unwrap_or(0)), &out.faces)?], None)),
+                None => Ok((vec![tool.part(out.color.unwrap_or(0), &out.faces)?], mesh)),
             }
         }
         Op::Edges { kind, edges, .. } => Ok((vec![finish(feature::finish(*kind, &inputs[0].placed(), edges, values[0])?, 0)?], None)),

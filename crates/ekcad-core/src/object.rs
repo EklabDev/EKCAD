@@ -38,6 +38,8 @@ pub enum Kind {
     /// The pieces that have this color, or all of them if there are none here.
     Color { pieces: Vec<String> },
     Picture,
+    /// Bytes that a mode of its own puts into the file of the step.
+    Data,
     /// The name of a font on this Mac.
     Font,
 }
@@ -92,6 +94,10 @@ impl Setting {
     pub fn picture(group: &str, key: &str, name: &str) -> Self {
         Self::new(group, key, name, Kind::Picture, None)
     }
+    /// It has no group, so it is not in the panel and not in presets.
+    pub fn data(key: &str, name: &str) -> Self {
+        Self::new("", key, name, Kind::Data, None)
+    }
     pub fn when(self, key: &str, values: &[&str]) -> Self {
         Self { when: Some((key.into(), values.iter().map(|v| Value::from(*v)).collect())), ..self }
     }
@@ -104,7 +110,7 @@ impl Setting {
         match (&self.kind, value) {
             (Kind::Number { .. }, Value::Text(t)) => t.len() <= 500,
             (Kind::Choice { options }, Value::Text(t)) => options.iter().any(|o| o.0 == *t),
-            (Kind::Switch, Value::On(_)) | (Kind::Color { .. }, Value::Color(_)) | (Kind::Picture, Value::Picture { .. }) => true,
+            (Kind::Switch, Value::On(_)) | (Kind::Color { .. }, Value::Color(_)) | (Kind::Picture | Kind::Data, Value::Picture { .. }) => true,
             (Kind::Font, Value::Text(t)) => t.len() <= 200,
             (Kind::Text { longest, lines }, Value::Text(t)) => t.chars().count() <= *longest && (*lines || !t.contains('\n')),
             _ => false,
@@ -151,7 +157,7 @@ pub struct Maker {
     pub build: fn(&Given) -> Result<(Vec<Part>, Vec<String>), String>,
 }
 
-pub static MAKERS: LazyLock<Vec<Maker>> = LazyLock::new(|| vec![crate::storage_box::maker(), crate::keyset::maker(), crate::clicker::clicker(), crate::clicker::fit_strip(), crate::case::maker(), crate::litho::maker(), crate::litho::card(), crate::heads::maker(), crate::maps::maker()]);
+pub static MAKERS: LazyLock<Vec<Maker>> = LazyLock::new(|| vec![crate::storage_box::maker(), crate::keyset::maker(), crate::clicker::clicker(), crate::clicker::fit_strip(), crate::case::maker(), crate::litho::maker(), crate::litho::card(), crate::heads::maker(), crate::maps::maker(), crate::molecule::maker(), crate::stabilizer::maker()]);
 
 /// An object in a design: which maker it has, and all its settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -235,7 +241,8 @@ impl Object {
     /// design, so formulas become plain numbers. Pictures stay with the design.
     pub fn preset(&self, names: &Names) -> Values {
         let mut values = self.values.clone();
-        values.retain(|_, v| !matches!(v, Value::Picture { .. }));
+        let own = |k: &String| self.maker().is_some_and(|m| m.settings.iter().any(|s| s.key == *k && s.group.is_empty()));
+        values.retain(|k, v| !matches!(v, Value::Picture { .. }) && !own(k));
         for s in self.maker().map_or(&[][..], |m| &m.settings).iter().filter(|s| matches!(s.kind, Kind::Number { .. })) {
             if let Some(Value::Text(t)) = values.get_mut(&s.key)
                 && t.parse::<f64>().is_err()
@@ -318,5 +325,9 @@ impl Given<'_> {
     pub fn picture(&self, key: &str) -> Result<&[u8], String> {
         self.value(key).ok_or("Choose a picture first.")?;
         self.file.ok_or_else(|| "The picture is missing.".into())
+    }
+    /// The bytes that a mode put there.
+    pub fn data(&self, key: &str) -> Result<&[u8], String> {
+        self.value(key).and(self.file).ok_or_else(|| "Choose something first.".into())
     }
 }

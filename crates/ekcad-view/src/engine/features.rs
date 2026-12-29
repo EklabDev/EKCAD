@@ -8,8 +8,9 @@ use ekcad_core::design::{Copies, Hinge, On};
 use ekcad_core::feature::{Drawing, Finish, Form, Join, Profile};
 use ekcad_core::formula::evaluate;
 use ekcad_core::geom::EdgeRef;
-use ekcad_core::outline::Region;
+use ekcad_core::outline::{BARS, CELLS, Outline, Region};
 use ekcad_core::sketch::{Id, X_AXIS, Y_AXIS, is_built_in};
+use ekcad_core::voronoi::{Cells, Source as Pattern};
 use glam::DVec2;
 
 /// A step that is being made or changed. It is already part of the design, so
@@ -27,6 +28,8 @@ pub(super) enum Aim {
     Curve(StepId, Id),
     Edge(BodyId, u32),
     Face(BodyId, u32),
+    /// The face that was made under the pointer.
+    Spread,
     /// A plane from the timeline.
     Plane(StepId),
     /// The arrow that sets the distance.
@@ -37,7 +40,7 @@ pub(super) enum Aim {
 #[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Make {
     /// Starts an extrude, revolve, sweep, loft, fillet, chamfer, shell, plane,
-    /// mirror, circular or row.
+    /// mirror, circular, row, path or voronoi.
     Begin { kind: String, color: u8 },
     Set { field: String, value: String },
     Toggle { field: String, on: bool },
@@ -73,21 +76,55 @@ pub struct FeatureState {
 #[serde(rename_all = "camelCase")]
 pub struct SketchRow {
     id: StepId,
+    kind: &'static str,
     name: String,
     hidden: bool,
 }
 
 pub(super) fn sketch_name(design: &Design, step: StepId) -> String {
     match design.step(step).map(|s| &s.op) {
-        Some(Op::Sketch { name, .. }) if !name.is_empty() => name.clone(),
+        Some(Op::Sketch { name, .. } | Op::Voronoi { name, .. }) if !name.is_empty() => name.clone(),
         _ => "Sketch".into(),
     }
+}
+
+/// Whether a drawing is hidden. None if a step is no drawing. Areas can be
+/// picked in sketches and in patterns.
+pub(super) fn drawing_hidden(op: &Op) -> Option<bool> {
+    if let Op::Sketch { hidden, .. } | Op::Voronoi { hidden, .. } = op { Some(*hidden) } else { None }
+}
+
+/// The body whose face a drawing is on, straight or by way of another sketch.
+pub(super) fn body_under(design: &Design, step: StepId) -> Option<BodyId> {
+    match &design.step(step)?.op {
+        Op::Sketch { on: On::Face { body, .. }, .. } | Op::Voronoi { source: Some(Pattern::Face { body, .. }), .. } => Some(*body),
+        Op::Voronoi { source: Some(Pattern::Areas { of }), .. } => body_under(design, of.sketch),
+        _ => None,
+    }
+}
+
+/// Hides the drawings that a step was made from. They are only in the way from then on.
+pub(super) fn hide_used(design: &mut Design, step: StepId) -> bool {
+    let mut any = false;
+    for n in design.step(step).map(|s| s.needs()).unwrap_or_default() {
+        if let Some(Op::Sketch { hidden, .. } | Op::Voronoi { hidden, .. }) = design.step_mut(n).map(|s| &mut s.op) {
+            any |= !*hidden;
+            *hidden = true;
+        }
+    }
+    any
+}
+
+/// Whether two areas can only be picked together, as all cells of a pattern.
+fn together(o: &Outline, a: usize, b: usize) -> bool {
+    a == b || o.cells().is_some() && o.regions[a].ink == o.regions[b].ink
 }
 
 /// Short names used for icons and headings.
 pub(super) fn kind_of(op: &Op) -> &'static str {
     match op {
         Op::Sketch { .. } => "sketch",
+        Op::Voronoi { .. } => "voronoi",
         Op::Sign { .. } => "sign",
         Op::Mechanism { .. } => "mechanism",
         Op::Track { .. } => "track",
@@ -126,6 +163,7 @@ pub(super) fn kind_of(op: &Op) -> &'static str {
 fn empty(op: &Op) -> bool {
     match op {
         Op::Sketch { sketch, .. } => sketch.is_empty(),
+        Op::Voronoi { source, .. } => source.is_none(),
         Op::Feature { form, .. } => form.profiles().iter().all(|p| p.regions.is_empty()),
         Op::Edges { edges, .. } => edges.is_empty(),
         Op::Shell { faces, .. } => faces.is_empty(),
@@ -149,7 +187,7 @@ fn plural(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-fn fill(out: &mut Vec<GpuVertex>, plane: &Placement, r: &Region, color: Rgba) {
+pub(super) fn fill(out: &mut Vec<GpuVertex>, plane: &Placement, r: &Region, color: Rgba) {
     for p in r.fill.iter().flatten() {
         out.push(GpuVertex { position: plane.point(DVec3::new(p.x, p.y, 0.0)).as_vec3(), normal: Vec3::Z, color });
     }
@@ -206,17 +244,8 @@ impl Engine {
         if text(&self.design) == text(&open.before.design) {
             return self.restore(open.before);
         }
-        // Drawings that became a solid are only in the way from now on.
-        if open.new
-            && let Some(Op::Feature { form, .. }) = self.design.step(open.step).map(|s| s.op.clone())
-        {
-            let path = if let Form::Sweep { path, .. } = &form { *path } else { None };
-            for s in form.profiles().iter().map(|p| p.sketch).chain(path) {
-                if let Some(Op::Sketch { hidden, .. }) = self.design.step_mut(s).map(|s| &mut s.op) {
-                    changed |= !*hidden;
-                    *hidden = true;
-                }
-            }
+        if open.new && matches!(self.design.step(open.step).map(|s| &s.op), Some(Op::Feature { .. } | Op::Voronoi { .. })) {
+            changed |= hide_used(&mut self.design, open.step);
         }
         self.selection = self.design.out(BodyId(open.step, 0)).map(|_| BodyId(open.step, 0)).into_iter().collect();
         self.selection.retain(|id| self.design.user_of(*id).is_none());
@@ -325,6 +354,11 @@ impl Engine {
                     (Op::Plane { plane, .. }, "offset") => plane.offset = value,
                     (Op::Plane { plane, .. }, "angle") => plane.angle = value,
                     (Op::Copies { how, .. }, field) => planes::set_copies(how, field, value),
+                    (Op::Voronoi { cells, .. }, field) => {
+                        if let Some(f) = cells.formula_mut(field) {
+                            *f = value;
+                        }
+                    }
                     _ => {}
                 }
             }),
@@ -336,6 +370,7 @@ impl Engine {
                 (Op::Copies { how: Copies::Path { turn, .. }, .. }, "turn") => *turn = on,
                 _ => {}
             }),
+            Make::Choose { field, value } if field == "use" => self.use_part(value == "cells"),
             Make::Choose { field, value } => self.choose(&field, &value),
             Make::Join { join } => self.set_join(join, None),
             Make::Target { id } => {
@@ -361,10 +396,7 @@ impl Engine {
         let Some((step, new)) = self.open.as_ref().map(|o| (o.step, o.new)) else { return };
         let Some(Op::Feature { form, target: old, .. }) = self.open_op() else { return };
         // A sketch on a body belongs to that body.
-        let own = form.profiles().first().and_then(|p| match self.design.step(p.sketch).map(|s| &s.op) {
-            Some(Op::Sketch { on: On::Face { body, .. }, .. }) => Some(self.newest(*body, step)),
-            _ => None,
-        });
+        let own = form.profiles().first().and_then(|p| body_under(&self.design, p.sketch)).map(|b| self.newest(b, step));
         let list = self.targets_for(step);
         let chosen = self.open.as_ref().and_then(|o| o.before.selection.first().copied());
         let target = [target, *old, own, chosen].into_iter().flatten().find(|t| list.contains(t)).or(list.first().copied());
@@ -384,13 +416,52 @@ impl Engine {
             if new && own.is_some() && was.0 != join {
                 *flip = matches!(join, Join::Cut | Join::Intersect);
             }
-            *through &= join != Join::New;
+            // What stands on a face does not go through it.
+            *through &= join != Join::New && !(new && own.is_some() && was.0 != join && join == Join::Add);
         }
         if was != (*j, *t) && (was.0 == Join::New) != (join == Join::New) {
             let color = (join == Join::New).then_some(paint);
             s.outs[0] = Out { color, hole: join != Join::New && kept.hole, ..Default::default() };
         }
         self.touch();
+    }
+
+    /// Takes the bars or the cells of a pattern for the open step.
+    fn use_part(&mut self, cells: bool) {
+        let shown = &self.shown;
+        let patterns: Vec<StepId> = shown.sketches.iter().filter(|(_, d)| d.outline.cells().is_some()).map(|(id, _)| *id).collect();
+        let mut home = None;
+        self.shape(|op| {
+            let Op::Feature { form, .. } = op else { return };
+            for p in form.profiles_mut().iter_mut().filter(|p| patterns.contains(&p.sketch)) {
+                p.regions = vec![Outline::part_of_pattern(cells)];
+                home = home.or(Some(p.sketch));
+            }
+        });
+        if let Some(d) = home {
+            self.turn_join(d, cells);
+        }
+    }
+
+    /// Goes from raising to cutting or back, when the bars take the place of
+    /// the cells or the other way around. A body of its own stays one.
+    fn turn_join(&mut self, drawing: StepId, cells: bool) {
+        let from = if cells { Join::Add } else { Join::Cut };
+        if matches!(self.open_op(), Some(Op::Feature { join, .. }) if *join == from) {
+            self.start_join(drawing, cells);
+        }
+    }
+
+    /// What a step on a face does at first: bars stand on it, cells go through
+    /// the body.
+    fn start_join(&mut self, drawing: StepId, cells: bool) {
+        let Some((step, body)) = self.open.as_ref().map(|o| o.step).zip(body_under(&self.design, drawing)) else { return };
+        self.set_join(if cells { Join::Cut } else { Join::Add }, Some(self.newest(body, step)));
+        self.shape(|op| {
+            if let Op::Feature { form: Form::Extrude { flip, through, both, .. }, join: Join::Add | Join::Cut, .. } = op {
+                (*flip, *through, *both) = (cells, cells, false);
+            }
+        });
     }
 
     pub(super) fn begin(&mut self, kind: &str, color: u8) {
@@ -400,7 +471,7 @@ impl Engine {
             .design
             .active()
             .iter()
-            .filter(|s| matches!(s.op, Op::Sketch { hidden: false, .. }))
+            .filter(|s| !s.suppressed && drawing_hidden(&s.op) == Some(false))
             .filter(|s| self.shown.sketches.get(&s.id).is_some_and(|d| !d.outline.regions.is_empty()))
             .map(|s| s.id)
             .collect();
@@ -408,6 +479,9 @@ impl Engine {
         let open: Vec<BodyId> = self.targets_for(0).into_iter().filter(solid).collect();
         if ["plane", "mirror", "circular", "row", "path"].contains(&kind) {
             return self.begin_layout(kind);
+        }
+        if kind == "voronoi" {
+            return self.begin_voronoi(&visible);
         }
         let zero = || "0".to_string();
         let form = match kind {
@@ -421,7 +495,7 @@ impl Engine {
         let (op, out) = match form {
             Some(form) => {
                 if visible.is_empty() {
-                    let hidden = self.design.steps.iter().any(|s| matches!(s.op, Op::Sketch { hidden: true, .. }));
+                    let hidden = self.design.steps.iter().any(|s| drawing_hidden(&s.op) == Some(true));
                     let more = if hidden { ", or show an earlier sketch in Objects" } else { "" };
                     self.state.warning = Some(format!("Draw a closed shape in a sketch first{more}."));
                     return;
@@ -449,9 +523,31 @@ impl Engine {
         let step = self.design.add(op, vec![out]);
         self.open = Some(Open { step, new: true, before });
         self.selection.clear();
-        // With only one area to choose from, there is nothing to ask.
+        // With only one area to choose from, there is nothing to ask. Of a
+        // pattern it is the bars.
         let newest = visible.last().copied().filter(|_| picks_areas && kind != "loft");
-        match newest.filter(|s| self.shown.sketches[s].outline.regions.len() == 1) {
+        match newest.filter(|s| self.shown.sketches[s].outline.drawn().len() == 1 || self.shown.sketches[s].outline.cells().is_some()) {
+            Some(s) => self.toggle_area(s, 0),
+            None => self.touch(),
+        }
+    }
+
+    fn begin_voronoi(&mut self, visible: &[StepId]) {
+        if visible.is_empty() && !self.items.iter().any(|i| self.is_drawn(i)) {
+            self.state.warning = Some("A pattern goes on a flat face or into a closed shape of a sketch. Add a shape first.".into());
+            return;
+        }
+        let only = visible.last().copied().filter(|s| {
+            let o = &self.shown.sketches[s].outline;
+            o.cells().is_none() && o.regions.len() == 1
+        });
+        let before = self.snapshot();
+        let count = self.design.steps.iter().filter(|s| matches!(s.op, Op::Voronoi { .. })).count();
+        let name = if count == 0 { "Voronoi".into() } else { format!("Voronoi {}", count + 1) };
+        let step = self.design.add(Op::Voronoi { name, hidden: false, source: None, cells: Cells::default() }, vec![]);
+        self.open = Some(Open { step, new: true, before });
+        self.selection.clear();
+        match only {
             Some(s) => self.toggle_area(s, 0),
             None => self.touch(),
         }
@@ -462,7 +558,29 @@ impl Engine {
         let mark = drawing.outline.mark(area);
         let Some(new) = self.open.as_ref().map(|o| o.new) else { return };
         let mut first = false;
+        // Whether bars and cells are chosen, for a pattern.
+        let parts = |op: Option<&Op>| {
+            let Some(Op::Feature { form, .. }) = op else { return [false; 2] };
+            let chosen = |ink| form.profiles().iter().any(|p| p.sketch == sketch && p.regions.iter().any(|r| r.curves == [ink]));
+            [chosen(BARS), chosen(CELLS)]
+        };
+        let before = parts(self.open_op());
         self.shape(|op| {
+            if let Op::Voronoi { source, .. } = op {
+                match source {
+                    Some(Pattern::Areas { of }) if of.sketch == sketch => {
+                        match of.regions.iter().position(|r| drawing.outline.find(r).contains(&area)) {
+                            Some(i) => _ = of.regions.remove(i),
+                            None => of.regions.push(mark),
+                        }
+                        if of.regions.is_empty() {
+                            *source = None;
+                        }
+                    }
+                    _ => *source = Some(Pattern::Areas { of: Profile { sketch, regions: vec![mark] } }),
+                }
+                return;
+            }
             let Op::Feature { form, .. } = op else { return };
             first = form.profiles().iter().all(|p| p.regions.is_empty());
             let several = matches!(form, Form::Extrude { .. } | Form::Loft { .. });
@@ -486,9 +604,12 @@ impl Engine {
                 *axis = lines.next().filter(|_| lines.next().is_none()).map(|l| l.0);
             }
         });
-        let on_face = matches!(self.design.step(sketch).map(|s| &s.op), Some(Op::Sketch { on: On::Face { .. }, .. }));
-        if first && new && on_face {
-            self.set_join(Join::Add, None);
+        let after = parts(self.open_op());
+        let pattern = drawing.outline.cells().is_some();
+        if first && new {
+            self.start_join(sketch, pattern && after[1]);
+        } else if new && pattern && after != before && after[0] != after[1] {
+            self.turn_join(sketch, after[1]);
         }
     }
 
@@ -510,6 +631,15 @@ impl Engine {
         });
     }
 
+    /// What a pattern on a face fills now, and where.
+    pub(super) fn filled(&self, step: StepId) -> Option<(Vec<ekcad_core::outline::Loops>, Placement)> {
+        let d = self.shown.sketches.get(&step)?;
+        Some((d.outline.filled()?.to_vec(), d.plane))
+    }
+    pub(super) fn all_filled(&self) -> HashMap<StepId, (Vec<ekcad_core::outline::Loops>, Placement)> {
+        self.shown.sketches.keys().filter_map(|id| Some((*id, self.filled(*id)?))).collect()
+    }
+
     // ---- Picking ----
 
     /// Sketches that can be seen, and picked from.
@@ -520,7 +650,7 @@ impl Engine {
             .active()
             .iter()
             .filter(|s| !s.suppressed && Some(s.id) != drawn)
-            .filter(|s| matches!(s.op, Op::Sketch { hidden, .. } if !hidden || used.contains(&s.id)))
+            .filter(|s| drawing_hidden(&s.op).is_some_and(|h| !h || used.contains(&s.id) || self.open.as_ref().is_some_and(|o| o.step == s.id)))
             .filter_map(|s| Some((s.id, self.shown.sketches.get(&s.id)?)))
             .collect()
     }
@@ -531,9 +661,11 @@ impl Engine {
         Some((hit.distance(eye), d.plane.inverse().point(hit).truncate()))
     }
 
-    fn area_at(&self, at: Vec2) -> Option<Aim> {
+    fn area_at(&self, at: Vec2) -> Option<(f64, Aim)> {
         let mut best: Option<(f64, f64, Aim)> = None;
-        for (id, d) in self.drawings() {
+        // A pattern goes into plain areas, and not into another pattern.
+        let plain = matches!(self.open_op(), Some(Op::Voronoi { .. }));
+        for (id, d) in self.drawings().into_iter().filter(|(_, d)| !plain || d.outline.cells().is_none()) {
             let Some((far, p)) = self.on_drawing(d, at) else { continue };
             let Some(r) = d.outline.pick(p) else { continue };
             let area = d.outline.regions[r].area;
@@ -542,7 +674,14 @@ impl Engine {
                 best = Some((far, area, Aim::Area(id, r)));
             }
         }
-        best.map(|b| b.2)
+        best.map(|b| (b.0, b.2))
+    }
+
+    /// Whether the pointer is on the face that the open pattern already fills.
+    fn on_own_face(&self, op: &Op, at: Vec2, far: f64) -> bool {
+        let Op::Voronoi { source: Some(Pattern::Face { .. }), .. } = op else { return false };
+        let own = self.open.as_ref().and_then(|o| self.shown.sketches.get(&o.step));
+        own.and_then(|d| Some((d, self.on_drawing(d, at)?))).is_some_and(|(d, (away, p))| (away - far).abs() < 0.1 && d.outline.pick(p).is_some())
     }
 
     pub(super) fn curve_at(&self, at: Vec2, wanted: impl Fn(StepId, Id, bool) -> bool) -> Option<Aim> {
@@ -561,20 +700,25 @@ impl Engine {
         best.map(|b| b.1)
     }
 
+    /// Planes and lines can come from any body that was there before.
+    pub(super) fn came_before(&self, i: &Item, step: StepId, input: Option<BodyId>) -> bool {
+        !i.hidden && (!i.used || Some(i.id) == input) && self.design.active().iter().take_while(|s| s.id != step).any(|s| s.id == i.id.0)
+    }
+
     /// Bodies whose edges and faces can be picked: the one that is being worked
     /// on, or any solid while nothing has been picked yet.
     fn workable(&self) -> Vec<&Item> {
+        if let Some(s) = &self.sketching {
+            return self.items.iter().filter(|i| i.part.is_solid() && self.came_before(i, s.step, None)).collect();
+        }
         let Some(op) = self.open_op() else {
             let any = self.state.mode == Mode::Measure;
             return self.items.iter().filter(|i| any && i.part.is_solid() && self.is_drawn(i)).collect();
         };
         let input = op.passes();
         let step = self.open.as_ref().map_or(0, |o| o.step);
-        if matches!(op, Op::Plane { .. } | Op::Copies { .. }) {
-            // Planes and lines can come from any body that was there before.
-            let before: HashSet<StepId> = self.design.active().iter().take_while(|s| s.id != step).map(|s| s.id).collect();
-            let shown = |i: &&Item| i.part.is_solid() && !i.hidden && before.contains(&i.id.0) && (!i.used || Some(i.id) == input);
-            return self.items.iter().filter(shown).collect();
+        if matches!(op, Op::Plane { .. } | Op::Copies { .. } | Op::Voronoi { .. }) {
+            return self.items.iter().filter(|i| i.part.is_solid() && self.came_before(i, step, input)).collect();
         }
         let any = empty(op).then(|| self.targets_for(step)).unwrap_or_default();
         self.items.iter().filter(|i| i.part.is_solid() && (Some(i.id) == input || any.contains(&i.id))).collect()
@@ -585,6 +729,9 @@ impl Engine {
         let (eye, _) = self.ray(at);
         let mut best: Option<(f32, f64, Aim)> = None;
         let bodies = self.workable();
+        let cut = self.section_plane().filter(|(n, w)| n.dot(eye) > *w);
+        // Meshes have no edges to pick, but they hide what is behind them.
+        let meshes: Vec<&Item> = self.items.iter().filter(|i| !i.part.is_solid() && self.is_drawn(i)).collect();
         for i in &bodies {
             for (n, e) in i.part.edges.iter().enumerate().filter(|(_, e)| !e.seam) {
                 let world: Vec<DVec3> = e.points.iter().map(|p| i.place.point(p.as_dvec3())).collect();
@@ -597,15 +744,20 @@ impl Engine {
                         continue;
                     }
                     let p = world[k - 1].lerp(world[k], t as f64);
+                    if self.is_cut(p) {
+                        continue;
+                    }
                     let far = p.distance(eye);
                     if best.is_some_and(|b| gap > b.0 + 2.0 || gap > b.0 - 2.0 && far >= b.1) {
                         continue;
                     }
                     // An edge behind a body cannot be meant.
-                    let hidden = bodies.iter().any(|i| {
+                    let hidden = bodies.iter().chain(&meshes).any(|i| {
                         let back = i.place.inverse();
-                        let hit = i.part.raycast(back.point(eye).as_vec3(), (back.rot * ((p - eye) / far)).as_vec3());
-                        hit.is_some_and(|h| (h.0 as f64) * i.place.scale < far - 0.02 - far * 1e-4)
+                        // What was cut away in front hides nothing.
+                        let from = cut.map_or(eye, |(n, w)| eye + (p - eye) * ((w - n.dot(eye)) / n.dot(p - eye)).clamp(0.0, 1.0));
+                        let hit = i.part.raycast(back.point(from).as_vec3(), (back.rot * ((p - eye) / far)).as_vec3());
+                        hit.is_some_and(|h| (h.0 as f64) * i.place.scale < from.distance(p) - 0.02 - far * 1e-4)
                     });
                     if !hidden {
                         best = Some((gap, far, Aim::Edge(i.id, n as u32)));
@@ -658,6 +810,16 @@ impl Engine {
                 self.camera.project(p.as_vec3(), size).is_some_and(|q| q.distance(at) < 9.0)
             })
         });
+        let flat = match self.open_op() {
+            Some(Op::Copies { how, .. }) => !matches!(how, Copies::Path { .. }),
+            Some(Op::Plane { .. } | Op::Voronoi { .. }) => true,
+            _ => false,
+        };
+        if flat && arrow.is_none() {
+            self.find_spread(at);
+        } else {
+            self.spread = None;
+        }
         self.aim = if arrow.is_some() {
             Some(Aim::Arrow)
         } else {
@@ -669,14 +831,22 @@ impl Engine {
                         Form::Sweep { .. } if home.is_some() => self.curve_at(at, |s, c, _| Some(s) != home && !is_built_in(c)),
                         _ => None,
                     };
-                    curve.or_else(|| self.area_at(at))
+                    curve.or_else(|| self.area_at(at).map(|a| a.1))
                 }
                 Some(Op::Edges { .. }) => self.edge_at(at),
                 Some(Op::Shell { .. }) => self.face_at(at),
+                Some(op @ Op::Voronoi { .. }) => {
+                    // An area on a face comes before that face.
+                    let far = self.pick(at).map_or(f64::MAX, |p| p.1.distance(self.camera.eye().as_dvec3()));
+                    self.area_at(at).filter(|a| a.0 < far + 0.1).map(|a| a.1).or_else(|| self.flat_at(op, at).filter(|_| !self.on_own_face(op, at, far)))
+                }
                 Some(op @ (Op::Plane { .. } | Op::Copies { .. })) => self.aim_layout(op, at),
                 _ => None,
             }
         };
+        if self.aim != Some(Aim::Spread) {
+            self.spread = None;
+        }
     }
 
     pub(super) fn press_feature(&mut self, at: Vec2) -> Option<Drag> {
@@ -689,12 +859,12 @@ impl Engine {
             }
             Some(Aim::Area(s, r)) => self.toggle_area(s, r),
             Some(Aim::Curve(s, c)) => self.toggle_curve(s, c),
-            Some(aim @ (Aim::Plane(_) | Aim::Edge(..) | Aim::Face(..)))
-                if matches!(self.open_op(), Some(Op::Plane { .. } | Op::Copies { .. })) =>
+            Some(aim @ (Aim::Plane(_) | Aim::Edge(..) | Aim::Face(..) | Aim::Spread))
+                if matches!(self.open_op(), Some(Op::Plane { .. } | Op::Copies { .. } | Op::Voronoi { .. })) =>
             {
                 self.press_layout(aim)
             }
-            Some(Aim::Plane(_)) => {}
+            Some(Aim::Plane(_) | Aim::Spread) => {}
             Some(Aim::Edge(body, n)) => {
                 let Some(part) = self.item(body).map(|i| i.part.clone()) else { return None };
                 let hole = self.design.out(body).is_some_and(|o| o.hole);
@@ -751,8 +921,8 @@ impl Engine {
         let away = up.dot(normal) > 0.0;
         let turned = away != (length > 0.0);
         // Pushing a sketch into the body it is on cuts, pulling it out adds.
-        let on_target = matches!(self.design.step(p.sketch).map(|s| &s.op),
-            Some(Op::Sketch { on: On::Face { body, .. }, .. }) if target.is_some() && Some(self.newest(*body, self.open.as_ref().unwrap().step)) == *target);
+        let step = self.open.as_ref().map_or(0, |o| o.step);
+        let on_target = target.is_some() && body_under(&self.design, p.sketch).map(|b| self.newest(b, step)) == *target;
         let auto = self.open.as_ref().is_some_and(|o| o.new) && on_target && matches!(join, Join::Add | Join::Cut);
         self.shape(|op| {
             let Op::Feature { form: Form::Extrude { distance, flip, .. }, join, .. } = op else { return };
@@ -768,7 +938,7 @@ impl Engine {
 
     pub(super) fn sketch_rows(&self) -> Vec<SketchRow> {
         let rows = self.design.active().iter().filter(|s| !s.suppressed).filter_map(|s| match &s.op {
-            Op::Sketch { hidden, .. } => Some(SketchRow { id: s.id, name: sketch_name(&self.design, s.id), hidden: *hidden }),
+            op @ (Op::Sketch { hidden, .. } | Op::Voronoi { hidden, .. }) => Some(SketchRow { id: s.id, kind: kind_of(op), name: sketch_name(&self.design, s.id), hidden: *hidden }),
             _ => None,
         });
         rows.collect()
@@ -802,6 +972,22 @@ impl Engine {
                 let areas: usize = form.profiles().iter().map(|p| p.regions.len()).sum();
                 picked = plural(areas, "area");
                 hint = "Click a closed area of a sketch. Click it again to remove it.";
+                let pattern = |p: &&Profile| self.shown.sketches.get(&p.sketch).is_some_and(|d| d.outline.cells().is_some());
+                if let Some(p) = form.profiles().iter().find(pattern) {
+                    let has = |ink| p.regions.iter().any(|r| r.curves == [ink]);
+                    let mut parts = vec![("bars".to_string(), "Bars".to_string()), ("cells".into(), "Cells".into())];
+                    let now = match (has(BARS), has(CELLS)) {
+                        (true, true) => {
+                            parts.push(("both".into(), "Bars and cells".into()));
+                            "both"
+                        }
+                        (_, true) => "cells",
+                        _ => "bars",
+                    };
+                    choices.push(("use", "Use", now.to_string(), parts));
+                    picked = if form.profiles().len() == 1 { sketch_name(&self.design, p.sketch) } else { picked };
+                    hint = "Raise the bars, or cut the cells out.";
+                }
                 match form {
                     Form::Extrude { distance, back, taper, flip, through, .. } => {
                         if !through {
@@ -832,6 +1018,21 @@ impl Engine {
                         hint = "Click areas in two or more sketches, in order.";
                     }
                 }
+            }
+            Op::Voronoi { source, cells, .. } => {
+                let names = [("size", "Cell size", "mm"), ("bars", "Bar width", "mm"), ("edge", "Border", "mm"), ("round", "Rounding", "%"), ("even", "Evenness", ""), ("variation", "Variation", "")];
+                fields.extend(names.into_iter().zip(cells.formulas()).map(|((key, label, unit), f)| field(key, label, unit, f)));
+                let count = self.shown.sketches.get(&open.step).and_then(|d| d.outline.cells());
+                picked = match count.filter(|_| source.is_some()) {
+                    Some(n) => plural(n, "cell"),
+                    None => String::new(),
+                };
+                hint = match source {
+                    None => "Click a flat face or a closed area of a sketch. Curved faces are not possible yet.",
+                    Some(Pattern::Face { .. }) => "Click another flat face or an area of a sketch to move it there.",
+                    Some(Pattern::Kept { .. }) => "The face this was on is gone. Click another one, or an area of a sketch, to move it there.",
+                    Some(Pattern::Areas { .. }) => "Click more areas of the sketch, or one again to remove it.",
+                };
             }
             Op::Edges { edges, size, kind, .. } => {
                 fields.push(field("size", if *kind == Finish::Fillet { "Radius" } else { "Width" }, "mm", size));
@@ -934,15 +1135,19 @@ impl Engine {
                 .filter(|p| p.sketch == id)
                 .flat_map(|p| p.regions.iter().flat_map(|r| d.outline.find(r)))
                 .collect();
-            if form.is_some() {
-                for (n, r) in d.outline.regions.iter().enumerate() {
-                    let color = match () {
-                        _ if self.aim == Some(Aim::Area(id, n)) => [255, 180, 110, 150],
-                        _ if chosen.contains(&n) => [255, 150, 60, 70],
-                        _ => [96, 150, 230, 60],
-                    };
-                    fill(&mut f.marks, &d.plane, r, color);
-                }
+            let pattern = d.outline.cells().is_some();
+            // What a new pattern can go into.
+            let ground = matches!(op, Some(Op::Voronoi { .. })) && !pattern;
+            for (n, r) in d.outline.regions.iter().enumerate() {
+                let color = match self.aim {
+                    Some(Aim::Area(s, k)) if s == id && together(&d.outline, k, n) => [255, 180, 110, 150],
+                    _ if chosen.contains(&n) => [255, 150, 60, 70],
+                    _ if form.is_some() || ground => [96, 150, 230, 60],
+                    // It has no lines, so its bars are filled.
+                    _ if pattern && r.ink == Some(BARS) => [120, 170, 240, 170],
+                    _ => continue,
+                };
+                fill(&mut f.marks, &d.plane, r, color);
             }
             let mut ink = Ink { camera: &self.camera, size, plane: d.plane, out: &mut f.marks };
             let special: Vec<Id> = match form {
@@ -1004,12 +1209,8 @@ impl Engine {
 
     /// Tints one face of a body.
     pub(super) fn shade_face(&self, body: BodyId, face: u32, f: &mut Frame) {
-        let Some(i) = self.item(body) else { return };
-        for (t, _) in i.part.tris.iter().zip(&i.part.tri_face).filter(|(_, n)| **n == face) {
-            for v in t.map(|k| &i.part.vertices[k as usize]) {
-                let p = i.place.point((v.position + v.normal * 0.03).as_dvec3()).as_vec3();
-                f.sheets.push(GpuVertex { position: p, normal: Vec3::Z, color: [255, 150, 60, 110] });
-            }
+        if let Some(i) = self.item(body) {
+            inspecting::shade(&i.part, &i.place, face, [255, 150, 60, 110], self.section_plane(), f);
         }
     }
 }

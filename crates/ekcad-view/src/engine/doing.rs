@@ -3,7 +3,7 @@
 
 use super::casing::{CaseEdit, Thing};
 use super::features::{kind_of, level, sketch_name};
-use super::finishing::{Amount as Size, between, edge_spot, face_spot, point_spot};
+use super::inspecting::{Amount as Size, between, edge_spot, face_spot, gap, gap_from, point_spot};
 use super::helping::{Answer, Ended, Next, is_odd};
 use super::keying::changed;
 use super::objects::ObjectEdit;
@@ -15,12 +15,15 @@ use ekcad_core::design::Copies;
 use ekcad_core::feature::{Finish, Form, Join, Profile};
 use ekcad_core::formula::evaluate;
 use ekcad_core::geom::{EdgeRef, apart};
+use ekcad_core::patch::{Mark, UNEVEN};
+use ekcad_core::project::Source;
 use ekcad_core::keycap::Row as KeyRow;
 use ekcad_core::keyset::{Key, KeySet, MOST_KEYS};
 use ekcad_core::layouts;
 use ekcad_core::design::FileBytes;
 use ekcad_core::object::{Kind as Sort, Object, MAKERS, Maker, Setting, Value as Given};
-use ekcad_core::outline::Outline;
+use ekcad_core::outline::{BARS, CELLS, Outline};
+use ekcad_core::voronoi::{Cells, Source as Pattern};
 use ekcad_core::planar;
 use ekcad_core::sketch::{Form as Curve, Id, Link as Rule, ORIGIN, Sketch, X_AXIS, Y_AXIS, is_built_in};
 use glam::{DMat3, DQuat, DVec2};
@@ -29,6 +32,15 @@ use std::fmt::Write;
 
 type Made<T> = Result<T, String>;
 
+/// The settings of a pattern: in the design, for an AI, and what they are.
+const CELL_KEYS: [(&str, &str, &str); 6] = [
+    ("size", "cell_size", "from one cell to the next, 1 to 200"),
+    ("bars", "bar_width", "between the cells"),
+    ("edge", "border", "how wide it is"),
+    ("round", "rounding", "percent, 100 makes round holes"),
+    ("even", "evenness", "0 to 20, higher makes the cells more alike"),
+    ("variation", "variation", "another number places the cells differently"),
+];
 const MOST_SHAPES: usize = 60;
 const MOST_COPIES: usize = 200;
 /// Bodies that are listed one by one.
@@ -127,6 +139,7 @@ impl Engine {
             Wish::CombineBodies(w) => self.combine_bodies(w),
             Wish::SplitBody(w) => self.split_body(w),
             Wish::DrawSketch(w) => self.make_sketch(w),
+            Wish::DrawPattern(w) => self.make_pattern(w),
             Wish::MakeSolid(w) => self.make_solid(w),
             Wish::FinishBody(w) => self.finish_body(w),
             Wish::Measure(w) => self.tell_sizes(w).map(done),
@@ -339,6 +352,10 @@ impl Engine {
 
     fn areas(&self, step: StepId) -> String {
         let Some(d) = self.shown.sketches.get(&step) else { return "It has not been worked out.".into() };
+        if let Some(cells) = d.outline.cells() {
+            let sum = |ink| d.outline.regions.iter().filter(|r| r.ink == Some(ink)).map(|r| r.area).sum::<f64>();
+            return format!("bars: {} mm², all in one\ncells: {cells}, together {} mm²", tidy(sum(BARS)), tidy(sum(CELLS)));
+        }
         let (depth, shift) = (depths(&d.outline), self.middle_of(step));
         let one = |(i, r): (usize, &ekcad_core::outline::Region)| {
             let inside = if depth[i] > 0 { format!(", inside {} other", depth[i]) } else { String::new() };
@@ -358,6 +375,9 @@ impl Engine {
         let Some(Op::Sketch { on: On::Face { body, face, .. }, .. }) = self.design.step(step).map(|s| &s.op) else { return DVec2::ZERO };
         // Where the body was when the sketch was put on it, not where it is now.
         let (Some(b), Some(d)) = (self.shown.body(*body), self.shown.sketches.get(&step)) else { return DVec2::ZERO };
+        if face.mark.is_some() {
+            return middle_of_rims(&b.part, face, &b.place, &d.plane);
+        }
         face.find(&b.part.faces).map_or(DVec2::ZERO, |n| middle_of_face(&b.part, &b.place, n, &d.plane))
     }
 
@@ -400,6 +420,16 @@ impl Engine {
                 Op::Sketch { hidden, on, .. } => {
                     let count = self.shown.sketches.get(&s.id).map_or(0, |d| d.outline.regions.len());
                     let _ = writeln!(out, "Sketch s{} \"{}\", {}, {count} areas{}", s.id, sketch_name(&self.design, s.id), self.plane_line(on), if *hidden { ", hidden" } else { "" });
+                }
+                Op::Voronoi { name, hidden, source, .. } => {
+                    let on = match source {
+                        Some(Pattern::Face { body, .. }) => format!("on a face of {}", self.label(*body)),
+                        Some(Pattern::Areas { of }) => format!("in areas of s{}", of.sketch),
+                        Some(Pattern::Kept { .. }) => "where a face was that is gone".into(),
+                        None => "on nothing yet".into(),
+                    };
+                    let count = self.shown.sketches.get(&s.id).and_then(|d| d.outline.cells()).unwrap_or(0);
+                    let _ = writeln!(out, "Pattern s{} \"{name}\", {on}, {count} cells{}", s.id, if *hidden { ", hidden" } else { "" });
                 }
                 Op::Plane { name, .. } => _ = writeln!(out, "Plane s{} \"{name}\"", s.id),
                 _ => {}
@@ -525,6 +555,10 @@ impl Engine {
             }
             Op::ByColor { depth, .. } => put("depth", &tidy(*depth), ""),
             Op::Import { scale, .. } => put("scale", &tidy(*scale), ""),
+            Op::Voronoi { cells, .. } => {
+                CELL_KEYS.iter().zip(cells.formulas()).for_each(|((_, key, about), f)| put(key, f, about));
+                let _ = write!(out, "{}", self.areas(step));
+            }
             Op::Sketch { sketch, .. } => {
                 for (id, r) in sketch.rules.iter() {
                     if let Some(s) = r.size.as_ref().filter(|s| !s.driven) {
@@ -556,6 +590,7 @@ impl Engine {
                         facts.rows.iter().for_each(|(name, value)| _ = writeln!(out, "{name}: {value}"));
                         let _ = writeln!(out, "Only the person can choose another area, in the Maps mode.");
                     }
+                    op if molecules::is_ours(op) => out += &self.molecule_text(step, object),
                     Op::Head { .. } => {
                         let rows = self.shown.heads.get(&step).map(|f| f.rows.clone()).unwrap_or_default();
                         rows.iter().for_each(|(name, value)| _ = writeln!(out, "{name}: {value}"));
@@ -584,6 +619,7 @@ impl Engine {
             Sort::Text { longest, .. } => format!("up to {longest} letters"),
             Sort::Color { .. } => "a color".into(),
             Sort::Picture => "the full path of a PNG or JPG".into(),
+            Sort::Data => "only the person can choose it, in its own mode".into(),
             Sort::Font => "a font".into(),
         };
         let mut out = format!("{}; {kind}", s.name);
@@ -741,10 +777,12 @@ impl Engine {
             }
         }
         if only.is_none() {
-            let steps = self.design.active().iter().filter(|s| !s.suppressed && matches!(s.op, Op::Sketch { hidden: false, .. }));
+            let steps = self.design.active().iter().filter(|s| !s.suppressed && features::drawing_hidden(&s.op) == Some(false));
             for d in steps.filter_map(|s| self.shown.sketches.get(&s.id)) {
                 let mut ink = sketching::Ink { camera: &camera, size: view, plane: d.plane, out: &mut f.marks };
                 d.sketch.curves.iter().filter(|c| !is_built_in(c.0)).for_each(|(c, _)| ink.curve(&d.sketch, c, 2.0, [150, 190, 245, 230]));
+                let bars = d.outline.regions.iter().filter(|r| r.ink == Some(BARS) && d.outline.cells().is_some());
+                bars.for_each(|r| features::fill(&mut f.marks, &d.plane, r, [120, 170, 240, 170]));
             }
         }
         let png = self.gpu.picture(&self.scene(&camera, view, cut), &f, size)?;
@@ -764,7 +802,7 @@ impl Engine {
 
     /// Turns the view so that new bodies can be seen, if they are outside it.
     fn show_new(&mut self, ids: &[BodyId]) {
-        let quiet = self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() && self.keying.is_none() && self.casing.is_none() && self.heading.is_none() && self.mapping.is_none() && self.blocking.is_none() && self.lighting.is_none() && self.scripting.is_none();
+        let quiet = self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() && self.keying.is_none() && self.casing.is_none() && self.heading.is_none() && self.mapping.is_none() && self.molecules.is_none() && self.blocking.is_none() && self.lighting.is_none() && self.scripting.is_none();
         if !quiet || self.turning.is_some() {
             return;
         }
@@ -897,6 +935,12 @@ impl Engine {
         let wanted = plain(&w.kind);
         let maker = MAKERS.iter().find(|m| plain(m.key) == wanted || plain(m.name) == wanted).ok_or("There is no such object. list_objects has them.")?;
         let is_head = maker.key == ekcad_core::heads::MAKER;
+        if maker.key == ekcad_core::molecule::MAKER {
+            return Err("Only the person can choose a molecule, in the Molecule mode. After that, change_settings changes the model.".into());
+        }
+        if maker.key == ekcad_core::maps::MAKER {
+            return Err("Only the person can make a map, in the Maps mode. After that, change_settings changes the model.".into());
+        }
         if maker.place.is_empty() && !is_head {
             return Err(format!("Use the tool {} for this.", if maker.key == "keycaps" { "keycaps" } else { "keyboard_case" }));
         }
@@ -936,6 +980,9 @@ impl Engine {
         }
         let (next, picture) = self.with_settings(&new, settings)?;
         (new, file) = (next, picture.or(file));
+        if new.maker == ekcad_core::molecule::MAKER && new.values.get(ekcad_core::molecule::OFF) != old.values.get(ekcad_core::molecule::OFF) {
+            self.tidy_units(step, &mut new)?;
+        }
         if new == old && file.is_none() {
             return Ok(());
         }
@@ -954,6 +1001,7 @@ impl Engine {
             let s = s.ok_or_else(|| format!("{} has no setting {key}. list_objects with \"{}\" has them all.", maker.name, maker.key))?;
             let edit = match &s.kind {
                 Sort::Picture => ObjectEdit::Picture { key: s.key.clone(), path: whole_path(value.as_str().ok_or("A picture is the full path of a file.")?)? },
+                Sort::Data => return Err(format!("Only the person can choose another {}, in its own mode.", s.name.to_lowercase())),
                 _ => ObjectEdit::Set { key: s.key.clone(), value: self.given(s, value)? },
             };
             let (next, picture) = self.changed_object(&new, edit).ok_or_else(|| self.refused())?;
@@ -1073,6 +1121,10 @@ impl Engine {
                     _ => return Err(nothing(key)),
                 },
                 Op::ByColor { depth, .. } if key == "depth" => *depth = number()?,
+                Op::Voronoi { cells, .. } => {
+                    let k = CELL_KEYS.iter().find(|k| k.1 == key).ok_or_else(|| nothing(key))?.0;
+                    *cells.formula_mut(k).ok_or_else(|| nothing(key))? = text()?;
+                }
                 Op::Sketch { sketch, .. } => {
                     let id: Id = key.strip_prefix('d').and_then(|k| k.parse().ok()).ok_or_else(|| nothing(key))?;
                     sketch.set_formula(id, &text()?, &names)?;
@@ -1401,14 +1453,8 @@ impl Engine {
             FaceName::Number(n) if (*n as usize) < i.part.faces.len() => Ok(*n),
             FaceName::Number(n) => Err(format!("{} has no face {n}. get_details lists its faces.", self.label(id))),
             FaceName::Side(s) => {
-                let way = match plain(s).as_str() {
-                    "top" => DVec3::Z,
-                    "bottom" => DVec3::NEG_Z,
-                    "front" => DVec3::NEG_Y,
-                    "back" => DVec3::Y,
-                    "left" => DVec3::NEG_X,
-                    "right" => DVec3::X,
-                    n => return n.parse().map(FaceName::Number).map_err(|_| format!("{s} is not a side.")).and_then(|n| self.face_of(id, &n)),
+                let Some(way) = side_way(s) else {
+                    return plain(s).parse().map(FaceName::Number).map_err(|_| format!("{s} is not a side.")).and_then(|n| self.face_of(id, &n));
                 };
                 let far = |f: &ekcad_core::geom::Face| i.place.point(f.center.as_dvec3()).dot(way);
                 let faces = i.part.faces.iter().enumerate().filter(|(_, f)| f.flat && (i.place.rot * f.normal.as_dvec3()).dot(way) > 0.999);
@@ -1418,23 +1464,108 @@ impl Engine {
         }
     }
 
+    /// The flat face of a mesh that is seen from one side.
+    fn face_on_mesh(&self, i: &Item, side: &FaceName, at: Option<[f64; 3]>, uneven: Option<f64>) -> Made<FaceRef> {
+        let name = self.label(i.id);
+        let way = match side {
+            FaceName::Side(s) => side_way(s),
+            FaceName::Number(_) => None,
+        }
+        .ok_or_else(|| format!("{name} is a mesh, so its faces have no numbers. Give top, bottom, front, back, left or right, and at for a place."))?;
+        let uneven = uneven.unwrap_or(UNEVEN);
+        if !(0.001..=1.0).contains(&uneven) {
+            return Err("uneven is from 0.001 to 1 mm.".into());
+        }
+        let back = i.place.inverse();
+        let (tri, spot) = match at {
+            // As for solids, the one that is farthest out on that side.
+            None => i.part.outermost(back.rot * way).ok_or_else(|| format!("{name} has no flat face on that side. Give at for a place on it."))?,
+            Some(at) => {
+                let at = DVec3::from(at);
+                if !at.is_finite() {
+                    return Err("at is [x, y, z] in mm.".into());
+                }
+                let (low, high) = (i.bounds.min.as_dvec3(), i.bounds.max.as_dvec3());
+                // From just above the place, or from outside if that is in the body or below.
+                let outside = at + way * ((if way.max_element() > 0.5 { high } else { low } - at).dot(way).max(0.0) + 1.0);
+                let look = |from: DVec3| i.part.hit(back.point(from).as_vec3(), (back.rot * -way).as_vec3()).map(|h| (h, from));
+                let facing = |h: &((f32, Vec3, u32), DVec3)| (i.place.rot * h.0.1.as_dvec3()).dot(way) > 0.0;
+                let ((far, _, tri), from) = look(at + way * 0.5).filter(facing).or_else(|| look(outside)).ok_or_else(|| format!("{name} has nothing at that place."))?;
+                (tri, back.point(from - way * far as f64 * i.place.scale).as_vec3())
+            }
+        };
+        let mark = Mark::new(&i.part, spot, uneven / i.place.scale, None);
+        let patch = i.part.patch_at(tri, &mark).ok_or("No flat face can be made there.")?;
+        Ok(FaceRef::made(mark, &patch))
+    }
+
+    /// A flat face to draw on, which way is right on it, and its plane now.
+    fn flat_face(&self, f: &t::OnFace) -> Made<(BodyId, FaceRef, DVec3, Placement)> {
+        let id = self.one_body(&f.body)?;
+        self.unused(&[id])?;
+        let i = self.there(id)?;
+        let (mark, normal) = if i.part.is_solid() {
+            if f.at.is_some() || f.uneven.is_some() {
+                return Err("at and uneven are only for meshes. Give the number of the face from get_details.".into());
+            }
+            let n = self.face_of(id, &f.face)?;
+            let face = &i.part.faces[n as usize];
+            if !face.flat {
+                return Err("This face is not flat.".into());
+            }
+            (FaceRef::new(&i.part.faces, n), face.normal.as_dvec3())
+        } else {
+            let made = self.face_on_mesh(i, &f.face, f.at, f.uneven)?;
+            let patch = made.mark.as_ref().and_then(|m| i.part.patch(m, made.normal)).ok_or("This face cannot be drawn on.")?;
+            (made, patch.normal)
+        };
+        let right = i.place.rot.inverse() * level(i.place.rot * normal);
+        let last = plane_on(&i.part, &mark, right, &i.place).ok_or("This face cannot be drawn on.")?;
+        Ok((id, mark, right, last))
+    }
+
+    fn make_pattern(&mut self, w: t::DrawPattern) -> Made<Next> {
+        let source = match (&w.on_face, &w.sketch) {
+            (Some(f), None) => {
+                let (body, face, right, last) = self.flat_face(f)?;
+                Pattern::Face { body, face, right, last, areas: vec![] }
+            }
+            (None, Some(s)) => {
+                let of = self.sketch_id(s)?;
+                Pattern::Areas { of: self.profile(of, w.areas.as_ref())? }
+            }
+            _ => return Err("Give either on_face or a sketch to fill.".into()),
+        };
+        let mut cells = Cells::default();
+        for (new, old) in [&w.cell_size, &w.bar_width, &w.border, &w.rounding, &w.evenness, &w.variation].into_iter().zip(cells.formulas_mut()) {
+            if let Some(a) = new {
+                self.worth(a)?;
+                *old = formula(a);
+            }
+        }
+        let name = match name(&w.name) {
+            n if n.is_empty() => "Voronoi".into(),
+            n => n,
+        };
+        let mut step = 0;
+        self.change(|d, _| {
+            step = d.add(Op::Voronoi { name, hidden: false, source: Some(source), cells }, vec![]);
+            features::hide_used(d, step);
+        });
+        Ok(rebuilt(move |e| Ok(done(format!("Drew the pattern s{step}. Use it with make_solid.\n{}", e.areas(step))))))
+    }
+
     fn make_sketch(&mut self, w: t::DrawSketch) -> Made<Next> {
         let mut shift = DVec2::ZERO;
         let on = match &w.on_face {
             Some(f) => {
-                let id = self.one_body(&f.body)?;
-                self.unused(&[id])?;
-                let n = self.face_of(id, &f.face)?;
+                let (id, mark, right, last) = self.flat_face(f)?;
                 let i = self.there(id)?;
-                let face = &i.part.faces[n as usize];
-                if !face.flat {
-                    return Err("This face is not flat.".into());
-                }
-                let mark = FaceRef::new(&i.part.faces, n);
-                let right = i.place.rot.inverse() * level(i.place.rot * face.normal.as_dvec3());
-                let last = plane_on(&i.part, &mark, right, &i.place).ok_or("This face cannot be drawn on.")?;
                 // 0, 0 is the middle of the face, which is easier to know.
-                shift = middle_of_face(&i.part, &i.place, n as usize, &last);
+                shift = match mark.find(&i.part.faces).filter(|_| mark.mark.is_none()) {
+                    Some(n) => middle_of_face(&i.part, &i.place, n, &last),
+                    None => middle_of_rims(&i.part, &mark, &i.place, &last),
+                };
                 On::Face { body: id, face: mark, right, last }
             }
             None => On::Plane(flat(w.on.unwrap_or(Flat::Bed), self.number_or(&w.offset, 0.0)?)),
@@ -1454,11 +1585,14 @@ impl Engine {
             return Err("An outline with rounded corners can have 120 points. Use fewer, or leave corner_radius out.".into());
         }
         let names = self.design.parameters.clone();
+        let plane = match &on {
+            On::Plane(p) | On::Face { last: p, .. } | On::Work { last: p, .. } => *p,
+        };
         let mut sketch = Sketch::default();
-        if let Err(all) = sketch.attempt(&names, |k| w.shapes.iter().try_for_each(|s| self.draw_one(k, s, shift))) {
+        if let Err(all) = sketch.attempt(&names, |k| w.shapes.iter().try_for_each(|s| self.draw_one(k, s, shift, &plane))) {
             // Each one alone, to know which one does not work.
             for (n, s) in w.shapes.iter().enumerate() {
-                Sketch::default().attempt(&names, |k| self.draw_one(k, s, shift)).map_err(|e| format!("Shape {} does not work. {e}", n + 1))?;
+                Sketch::default().attempt(&names, |k| self.draw_one(k, s, shift, &plane)).map_err(|e| format!("Shape {} does not work. {e}", n + 1))?;
             }
             return Err(all);
         }
@@ -1478,7 +1612,7 @@ impl Engine {
         }))
     }
 
-    fn draw_one(&self, s: &mut Sketch, shape: &Drawn, shift: DVec2) -> Made<()> {
+    fn draw_one(&self, s: &mut Sketch, shape: &Drawn, shift: DVec2, plane: &Placement) -> Made<()> {
         let some = |v: f64, what: &str| if v > 0.0 { Ok(v) } else { Err(format!("{what} has to be above 0.")) };
         // The middle of the sketch is a point that never moves.
         let spot = |s: &mut Sketch, x: &Option<Amount>, y: &Option<Amount>| -> Made<Id> {
@@ -1582,6 +1716,27 @@ impl Engine {
                 let font = f.as_deref().map_or(Ok(ekcad_core::shape::FONTS[0].to_string()), font)?;
                 s.curve(Curve::Text { at, text: text.clone(), font, size });
             }
+            Drawn::Projected { body, face, at, uneven, edges, helper } => {
+                let id = self.one_body(body)?;
+                self.unused(&[id])?;
+                let i = self.there(id)?;
+                if (at.is_some() || uneven.is_some()) && (i.part.is_solid() || face.is_none()) {
+                    return Err("at and uneven are only for a face of a mesh.".into());
+                }
+                let numbered = |n: u32| (EdgeRef::new(&i.part.edges, n), i.part.edges[n as usize].clone());
+                let rims = match (face, edges) {
+                    (Some(f), None) if i.part.is_solid() => i.part.rims(&FaceRef::new(&i.part.faces, self.face_of(id, f)?)),
+                    (Some(f), None) => i.part.rims(&self.face_on_mesh(i, f, *at, *uneven)?),
+                    (None, Some(_)) if !i.part.is_solid() => return Err(format!("{} is a mesh, which has no edges by number. Give a face, such as \"top\".", self.label(id))),
+                    (None, Some(_)) => pick_edges(i, edges.as_ref())?.into_iter().map(numbered).collect(),
+                    _ => return Err("Give either face or edges of the body to project.".into()),
+                };
+                if rims.len() > 500 {
+                    return Err("These are more than 500 edges. Name the ones you need.".into());
+                }
+                let to = plane.inverse().then(&i.place);
+                rims.into_iter().for_each(|(edge, rim)| _ = s.project(&i.part, &Source { body: id, edge, rim }, &to, *helper));
+            }
         }
         Ok(())
     }
@@ -1594,9 +1749,32 @@ impl Engine {
         }
     }
 
+    /// A sketch or a pattern, which both have areas to use.
+    fn drawing_id(&self, name: &str) -> Made<StepId> {
+        let (step, _) = read_id(name)?;
+        match self.has_step(step)?.op {
+            Op::Voronoi { .. } => Ok(step),
+            _ => self.sketch_id(name),
+        }
+    }
+
     fn profile(&self, sketch: StepId, areas: Option<&t::Areas>) -> Made<Profile> {
         let d = self.shown.sketches.get(&sketch).ok_or("This sketch does not work yet.")?;
         let o = &d.outline;
+        if o.cells().is_some() {
+            let one = Outline::part_of_pattern;
+            let regions = match areas {
+                None => vec![one(false)],
+                Some(t::Areas::Named(n)) => match plain(n).as_str() {
+                    "bars" | "filled" => vec![one(false)],
+                    "cells" => vec![one(true)],
+                    "all" => vec![one(false), one(true)],
+                    _ => return Err("areas of a pattern is \"bars\", \"cells\" or \"all\".".into()),
+                },
+                Some(t::Areas::Numbers(_)) => return Err("The cells of a pattern have no numbers. areas is \"bars\", \"cells\" or \"all\".".into()),
+            };
+            return Ok(Profile { sketch, regions });
+        }
         if o.regions.is_empty() {
             return Err(format!("s{sketch} has no closed area."));
         }
@@ -1615,7 +1793,7 @@ impl Engine {
     }
 
     fn make_solid(&mut self, w: t::MakeSolid) -> Made<Next> {
-        let sketches = names_of(&w.sketch).into_iter().map(|s| self.sketch_id(s)).collect::<Made<Vec<_>>>()?;
+        let sketches = names_of(&w.sketch).into_iter().map(|s| self.drawing_id(s)).collect::<Made<Vec<_>>>()?;
         let areas = w.areas.as_ref().filter(|_| sketches.len() == 1);
         let profiles = sketches.iter().map(|s| self.profile(*s, areas)).collect::<Made<Vec<_>>>()?;
         let first = profiles.first().ok_or("Say which sketch.")?.sketch;
@@ -1628,9 +1806,9 @@ impl Engine {
         let target = match (&w.body, join) {
             (_, Join::New) => None,
             (Some(b), _) => Some(self.one_body(b)?),
-            (None, _) => match self.design.step(first).map(|s| &s.op) {
-                Some(Op::Sketch { on: On::Face { body, .. }, .. }) => Some(*body),
-                _ => return Err("Say which body it is joined with.".into()),
+            (None, _) => match features::body_under(&self.design, first) {
+                Some(body) => Some(body),
+                None => return Err("Say which body it is joined with.".into()),
             },
         };
         if let Some(b) = target {
@@ -1677,11 +1855,7 @@ impl Engine {
         self.change(|d, _| {
             let op = Op::Feature { form, join, target };
             step = d.add(op.clone(), vec![out]);
-            for n in d.step(step).map(|s| s.needs()).unwrap_or_default() {
-                if let Some(Op::Sketch { hidden, .. }) = d.step_mut(n).map(|s| &mut s.op) {
-                    *hidden = true;
-                }
-            }
+            features::hide_used(d, step);
         });
         let before = target.and_then(|b| self.item(b)).map(|i| i.part.volume());
         Ok(rebuilt(move |e| {
@@ -1713,8 +1887,8 @@ impl Engine {
     /// Whether a sketch is on a face of this body, or of what it was made from.
     /// Then it also says if something was added to that since.
     fn is_on(&self, sketch: StepId, body: BodyId) -> Option<bool> {
-        let Op::Sketch { on: On::Face { body: home, .. }, .. } = &self.design.step(sketch)?.op else { return None };
-        if body == *home {
+        let home = features::body_under(&self.design, sketch)?;
+        if body == home {
             return Some(false);
         }
         let step = self.design.step(body.0)?;
@@ -1751,11 +1925,11 @@ impl Engine {
     // ---- Checking ----
 
     fn tell_sizes(&self, w: t::Measure) -> Made<String> {
-        let spot = |s: &t::Spot| -> Made<(BodyId, finishing::Spot, bool)> {
+        let spot = |s: &t::Spot| -> Made<(BodyId, inspecting::Spot, bool)> {
             let id = self.one_body(&s.id)?;
             let i = self.there(id)?;
             Ok(match (&s.face, s.edge) {
-                (Some(f), _) => (id, face_spot(i, self.face_of(id, f)?), false),
+                (Some(f), _) => (id, face_spot(i, self.face_of(id, f)?, None), false),
                 (None, Some(n)) if (n as usize) < i.part.edges.len() => (id, edge_spot(i, n), false),
                 (None, Some(n)) => return Err(format!("{} has no edge {n}. get_details lists its edges.", self.label(id))),
                 _ => (id, point_spot(i.bounds.center().as_dvec3()), true),
@@ -1763,14 +1937,25 @@ impl Engine {
         };
         let row = |(l, v): (String, Size)| match v {
             Size::Mm(v) => format!("{l}: {} mm", tidy(v)),
+            Size::Mm2(v) => format!("{l}: {} mm²", tidy(v)),
             Size::Degrees(v) => format!("{l}: {}°", tidy(v)),
         };
         let a = spot(&w.from)?;
         let Some(b) = w.to.as_ref().map(spot).transpose()? else {
-            let sizes = between(&[a.1]).into_iter().map(row).collect::<Vec<_>>().join("\n");
+            let sizes = between(&[a.1], None).into_iter().map(row).collect::<Vec<_>>().join("\n");
             return if a.2 { self.tell_details(t::GetDetails { ids: Ids::One(w.from.id), faces_and_edges: false }) } else { Ok(sizes) };
         };
-        let mut out: Vec<String> = between(&[a.1, b.1]).into_iter().map(row).collect();
+        // From all of a body, not from its middle.
+        let near = match (a.2, b.2) {
+            (true, false) => gap_from(self.there(a.0)?, &b.1),
+            (false, true) => gap_from(self.there(b.0)?, &a.1),
+            _ => gap(&a.1, &b.1),
+        };
+        let mut out: Vec<String> = between(&[a.1, b.1], near).into_iter().map(row).collect();
+        if a.2 != b.2 {
+            let whole = self.label(if a.2 { a.0 } else { b.0 });
+            out = out.into_iter().map(|l| if l.starts_with("To the ") { l.replacen("To the", &format!("Middle of {whole} to the"), 1) } else { l.replace("Between the points", "Between their middles") }).collect();
+        }
         if a.2 && b.2 {
             out = out.into_iter().map(|l| l.replace("Between the points", "Between their middles")).collect();
             let (i, j) = (self.there(a.0)?, self.there(b.0)?);
@@ -2289,8 +2474,9 @@ impl Engine {
         let left = |id: StepId| self.shown.bodies.iter().any(|b| b.id.0 == id && !bodies.contains(&b.id));
         let empty: Vec<StepId> = self.design.steps.iter().filter(|s| has_places(&s.op) && bodies.iter().any(|b| b.0 == s.id) && !left(s.id)).map(|s| s.id).collect();
         let mut new = self.design.clone();
-        empty.iter().for_each(|id| new.remove_step(*id));
         new.note_planes(|id| spots.get(&id).copied());
+        new.note_patterns(|id| self.filled(id));
+        empty.iter().for_each(|id| new.remove_step(*id));
         bodies.iter().for_each(|b| new.remove_body(*b));
         steps.iter().for_each(|s| new.remove_step(*s));
         Ok(new)
@@ -2542,6 +2728,26 @@ fn middle_of_face(part: &ekcad_core::geom::Part, place: &Placement, face: usize,
     if low.x > high.x { DVec2::ZERO } else { ((low + high) * 500.0).round() / 1000.0 }
 }
 
+/// The same for a face made on a mesh.
+fn middle_of_rims(part: &ekcad_core::geom::Part, face: &FaceRef, place: &Placement, plane: &Placement) -> DVec2 {
+    let all = part.rims(face);
+    let points = all.iter().flat_map(|r| &r.1.points).map(|p| on_plane(plane, place.point(p.as_dvec3())));
+    let (low, high) = points.fold((DVec2::MAX, DVec2::MIN), |(l, h), p| (l.min(p), h.max(p)));
+    if low.x > high.x { DVec2::ZERO } else { ((low + high) * 500.0).round() / 1000.0 }
+}
+
+fn side_way(name: &str) -> Option<DVec3> {
+    Some(match plain(name).as_str() {
+        "top" => DVec3::Z,
+        "bottom" => DVec3::NEG_Z,
+        "front" => DVec3::NEG_Y,
+        "back" => DVec3::Y,
+        "left" => DVec3::NEG_X,
+        "right" => DVec3::X,
+        _ => return None,
+    })
+}
+
 /// How many other areas each area is inside of.
 fn depths(o: &Outline) -> Vec<usize> {
     let outsides: Vec<planar::Loops> = (0..o.regions.len())
@@ -2577,7 +2783,7 @@ fn way_name(n: DVec3) -> String {
 /// The faces and edges of a body with their numbers.
 fn places(i: &Item) -> String {
     if i.part.faces.is_empty() {
-        return "It is a mesh, without faces or edges to use.\n".into();
+        return "It is a mesh, so its faces and edges have no numbers. draw_sketch can still draw on its flat sides, by name, and at any place with at.\n".into();
     }
     let mut out = String::from("Faces, by number, with their middles:\n");
     for (number, f) in i.part.faces.iter().enumerate().take(MOST_PLACES) {

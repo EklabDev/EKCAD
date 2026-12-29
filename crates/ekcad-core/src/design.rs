@@ -1,6 +1,7 @@
 //! The design: an ordered timeline of steps. Each step makes one or two bodies,
 //! possibly from bodies made earlier. Everything else is worked out from this.
 
+use crate::voronoi::{Cells, Source as Pattern};
 use crate::bring::Format;
 use crate::case::Case;
 use crate::heads::Head;
@@ -59,6 +60,9 @@ pub enum Op {
     },
     /// A flat drawing. It makes no body, so it has no outs.
     Sketch { name: String, hidden: bool, on: On, sketch: Sketch },
+    /// Cells with bars between them, on a face or in areas of a sketch. It is a
+    /// drawing too, so it makes no body.
+    Voronoi { name: String, hidden: bool, source: Option<Pattern>, cells: Cells },
     /// Makes a solid from sketches, on its own or joined with a body.
     Feature { form: Form, join: Join, target: Option<BodyId> },
     /// Rounds or bevels edges.
@@ -246,6 +250,11 @@ impl Op {
                 let (body, step) = on.refs();
                 ([input].into_iter().chain(body).chain(edge).collect(), step.into_iter().collect())
             }
+            Op::Voronoi { source, .. } => match source {
+                Some(Pattern::Face { body, .. }) => (vec![body], vec![]),
+                Some(Pattern::Areas { of }) => (vec![], vec![&mut of.sketch]),
+                Some(Pattern::Kept { .. }) | None => (vec![], vec![]),
+            },
             Op::Sketch { on, sketch, .. } => {
                 let mut bodies: Vec<_> = sketch.follows.0.iter_mut().map(|f| &mut f.1.body).collect();
                 let (body, step) = on.refs();
@@ -293,6 +302,7 @@ impl Op {
     pub fn formulas(&self) -> Vec<&String> {
         match self {
             Op::Feature { form, .. } => form.formulas(),
+            Op::Voronoi { cells, .. } => cells.formulas(),
             Op::Edges { size, .. } => vec![size],
             Op::Shell { thickness, .. } => vec![thickness],
             Op::Plane { plane, .. } => vec![&plane.offset, &plane.angle],
@@ -307,6 +317,7 @@ impl Op {
             Op::Sketch { sketch, .. } => sketch.rules.0.iter_mut().filter_map(|r| Some(&mut r.1.size.as_mut()?.formula)).collect(),
             Op::Feature { form: Form::Extrude { distance, back, taper, .. }, .. } => vec![distance, back, taper],
             Op::Feature { form: Form::Revolve { angle, .. }, .. } => vec![angle],
+            Op::Voronoi { cells, .. } => cells.formulas_mut(),
             Op::Edges { size, .. } => vec![size],
             Op::Shell { thickness, .. } => vec![thickness],
             Op::Plane { plane, .. } => vec![&mut plane.offset, &mut plane.angle],
@@ -432,7 +443,7 @@ impl Step {
     /// Bodies this step uses up.
     pub fn inputs(&self) -> Vec<BodyId> {
         match &self.op {
-            Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Head { .. } | Op::Map { .. } | Op::Blocks { .. } | Op::Sketch { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Scad { .. } | Op::Kept { .. } => vec![],
+            Op::Shape { .. } | Op::Object { .. } | Op::Keys { .. } | Op::Case { .. } | Op::Head { .. } | Op::Map { .. } | Op::Blocks { .. } | Op::Sketch { .. } | Op::Voronoi { .. } | Op::Plane { .. } | Op::Sign { .. } | Op::Mechanism { .. } | Op::Pair { .. } | Op::Track { .. } | Op::Import { .. } | Op::Scad { .. } | Op::Kept { .. } => vec![],
             Op::Combine { inputs, .. } => inputs.clone(),
             Op::Split { input, .. } | Op::Sculpt { input, .. } | Op::ByColor { input, .. } | Op::Pieces { input } => vec![*input],
             op => op.passes().into_iter().collect(),
@@ -533,6 +544,7 @@ impl Design {
             }
             return;
         }
+        let kept = self.leave_patterns(|b| b.0 == id);
         let mut orphans = Vec::new();
         for s in &mut self.steps {
             let step = s.id;
@@ -565,9 +577,10 @@ impl Design {
                     }
                 }
                 Op::Sketch { sketch, .. } => {
-                    // The drawing stays where it was.
-                    sketch.follows.0.retain(|f| f.1.body.0 != id);
+                    // The drawing stays where it was, and can be changed from now on.
+                    sketch.leave(|b| b.0 == id);
                 }
+                Op::Voronoi { .. } => {}
                 Op::Plane { plane, .. } => {
                     if matches!(&plane.hinge, Hinge::Edge(s) if s.body.0 == id) {
                         plane.hinge = Hinge::X;
@@ -595,6 +608,33 @@ impl Design {
             }
         }
         orphans.into_iter().for_each(|o| self.remove_step(o));
+        self.drop_unused(kept);
+    }
+
+    /// Patterns on a face that goes away keep what they fill now, for what was
+    /// made from them. If that is not known, another face has to be picked.
+    fn leave_patterns(&mut self, gone: impl Fn(BodyId) -> bool) -> Vec<StepId> {
+        let mut kept = vec![];
+        for s in &mut self.steps {
+            if let Op::Voronoi { source, .. } = &mut s.op
+                && let Some(Pattern::Face { body, last, areas, .. }) = source
+                && gone(*body)
+            {
+                *source = Some(Pattern::Kept { areas: std::mem::take(areas), plane: *last });
+                kept.push(s.id);
+            }
+        }
+        kept
+    }
+
+    /// Without its face there is nothing left to fill, unless something else was
+    /// made from it.
+    fn drop_unused(&mut self, patterns: Vec<StepId>) {
+        for p in patterns {
+            if !self.steps.iter().any(|s| s.needs().contains(&p)) {
+                self.remove_step(p);
+            }
+        }
     }
 
     /// Deletes a body together with everything that only existed to make it.
@@ -604,7 +644,8 @@ impl Design {
             out.removed = true;
         }
         if step.outs.iter().any(|o| !o.removed) {
-            return;
+            let kept = self.leave_patterns(|b| b == id);
+            return self.drop_unused(kept);
         }
         let (inputs, needs) = (step.inputs(), step.needs());
         self.remove_step(id.0);
@@ -613,9 +654,13 @@ impl Design {
                 self.remove_body(i);
             }
         }
-        for n in needs {
-            let hidden = matches!(self.step(n).map(|s| &s.op), Some(Op::Sketch { hidden: true, .. }));
+        let mut needs: Vec<StepId> = needs.into_iter().collect();
+        while let Some(n) = needs.pop() {
+            let hidden = matches!(self.step(n).map(|s| &s.op), Some(Op::Sketch { hidden: true, .. } | Op::Voronoi { hidden: true, .. }));
             if hidden && !self.steps.iter().any(|s| s.needs().contains(&n)) {
+                if let Some(s) = self.step(n).filter(|s| matches!(s.op, Op::Voronoi { .. })) {
+                    needs.extend(s.needs());
+                }
                 self.remove_step(n);
             }
         }
@@ -644,6 +689,17 @@ impl Design {
                 && let Some(p) = spot(id)
             {
                 *last = p;
+            }
+        }
+    }
+
+    /// Remembers what every pattern on a face fills now, in case that goes away.
+    pub fn note_patterns(&mut self, now: impl Fn(StepId) -> Option<(Vec<crate::outline::Loops>, Placement)>) {
+        for s in &mut self.steps {
+            if let Op::Voronoi { source: Some(Pattern::Face { last, areas, .. }), .. } = &mut s.op
+                && let Some((a, p)) = now(s.id)
+            {
+                (*areas, *last) = (a, p);
             }
         }
     }
@@ -767,7 +823,7 @@ impl Design {
     /// Like `extract`, but only fit to be put back into this same design.
     pub fn extract_part(&self, bodies: &[BodyId]) -> Self {
         self.take(bodies, |s| {
-            let sketches = if let Op::Feature { .. } | Op::Sign { .. } | Op::Copies { how: Copies::Path { .. }, .. } = s.op { s.needs() } else { HashSet::new() };
+            let sketches = if let Op::Voronoi { source: Some(Pattern::Areas { .. }), .. } | Op::Feature { .. } | Op::Sign { .. } | Op::Copies { how: Copies::Path { .. }, .. } = s.op { s.needs() } else { HashSet::new() };
             s.inputs().iter().map(|b| b.0).chain(sketches).collect()
         })
     }
@@ -813,7 +869,9 @@ impl Design {
         for s in steps.iter_mut().filter(|s| s.outs.len() > 1) {
             for (i, o) in s.outs.iter_mut().enumerate() {
                 let id = BodyId(s.id, i as u8);
-                let used = self.steps.iter().any(|t| wanted.contains(&t.id) && t.inputs().contains(&id));
+                // A pattern needs the half it is on.
+                let fills = |t: &Step| matches!(&t.op, Op::Voronoi { source: Some(s), .. } if s.body() == Some(id));
+                let used = self.steps.iter().any(|t| wanted.contains(&t.id) && (t.inputs().contains(&id) || fills(t)));
                 o.removed |= !bodies.contains(&id) && !used;
             }
         }

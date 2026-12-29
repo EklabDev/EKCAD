@@ -166,6 +166,8 @@ export function SignTools({ state, sign, catalog, onImport }: { state: State; si
 }
 
 function ArtFields({ art, state, catalog }: { art: Art; state: State; catalog: Catalog }) {
+  // A pattern has areas, but no line.
+  const lines = state.sketches.filter((k) => k.kind === "sketch");
   const s = art.source;
   let own: ReactNode = null;
   if (s.type === "text") {
@@ -191,12 +193,12 @@ function ArtFields({ art, state, catalog }: { art: Art; state: State; catalog: C
           {text.text.includes("\n") && <NumberField label="Line distance" unit="×" value={text.leading} onChange={(leading) => leading > 0 && set({ leading })} />}
         </div>
         {text.along === null && <Slider label="Bend" unit="°" min={-360} max={360} step={5} value={text.bend} onChange={(bend) => set({ bend }, "bend")} />}
-        {state.sketches.length > 0 && (
+        {lines.length > 0 && (
           <label className="choice">
             Follow a line
             <select value={text.along ?? ""} onChange={(e) => set({ along: e.target.value ? Number(e.target.value) : null })}>
               <option value="">No</option>
-              {state.sketches.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
+              {lines.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
             </select>
           </label>
         )}

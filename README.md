@@ -32,7 +32,7 @@ cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 ## Release
 
 1. Set the new version in `src-tauri/tauri.conf.json` and the four `Cargo.toml` files of the crates, commit and push. A version with a dash, such as `1.2.0-rc-1`, becomes a pre-release.
-2. Run EKLab's `release-tauri.sh EKCAD` on a Mac that has the Developer ID certificate. It tests, builds, signs and notarizes the app, makes the tag, and puts a DMG on its release page.
+2. Run `scripts/release.sh` on a Mac that has the Developer ID certificate. It tests, builds, signs and notarizes the app, makes the tag, and puts a DMG on its release page.
 
 Pushing a tag builds nothing. As a spare way, [GitHub Actions](.github/workflows/release.yml) can build a tag when started by hand: `gh workflow run release.yml --ref 1.2.0`. That app is not notarized, so macOS blocks its first start until you click "Open Anyway".
 
@@ -49,7 +49,7 @@ If an included part changed, run `python3 scripts/licenses.py` after a release b
 | `vendor/cadrum` | cadrum 0.9.3, with uneven stretching added (`transform_stretch`) |
 | `ui` | Panels and toolbars (React) |
 | `licenses` | Licenses of the included parts, shown in the app and kept in the DMG |
-| `scripts` | Makes the list of included licenses |
+| `scripts` | Makes the list of included licenses, and releases the app |
 
 Raise `RECIPE` in `crates/ekcad-core/src/eval.rs` whenever the same step starts to give a different shape. Otherwise existing files keep showing their old saved result.
 
@@ -63,9 +63,11 @@ The AI app starts `EKCAD.app/Contents/MacOS/ekcad --mcp`, which reaches the open
 
 The tools, with everything an AI reads about them, are in `crates/ekcad-view/src/tools.rs`. What they do is in `engine/doing.rs`, and how a call is run, undone and asked about is in `engine/helping.rs`. To try them without a window or an AI, run `cargo run --release -p ekcad-ai --example headless -- FOLDER` and talk MCP to `--example helper -- FOLDER`.
 
-## Maps and the internet
+## Maps, molecules and the internet
 
-Maps is the only mode that uses the internet, and only after you agreed in the app. It asks OpenStreetMap for pictures of the map, Nominatim for places, an Overpass server for streets and buildings, and Mapterhorn or Terrain Tiles for heights. All of them can be changed under "Servers". They see your internet address and what you ask for. Models made from the data have to name "© OpenStreetMap contributors", which is why it is on the underside.
+Only Maps and Molecule use the internet, and each only after you agreed to it in the app. Maps asks OpenStreetMap for pictures of the map, Nominatim for places, an Overpass server for streets and buildings, and Mapterhorn or Terrain Tiles for heights. All of them can be changed under "Servers". They see your internet address and what you ask for. Models made from the data have to name "© OpenStreetMap contributors", which is why it is on the underside.
+
+Molecule asks the Protein Data Bank (rcsb.org) for proteins and DNA, and PubChem for small molecules. They see your internet address and what you search for or choose. A file you already have opens without the internet.
 
 What was agreed and the servers are in `Maps.json`, and answers in `Map cache`, both next to the presets. How the servers are asked, and how often, is in `crates/ekcad-view/src/fetch.rs`.
 

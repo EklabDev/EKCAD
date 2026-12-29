@@ -11,9 +11,11 @@ export type Join = "new" | "add" | "cut" | "intersect";
 export type Tool =
   | "select" | "line" | "rectangle" | "rectangleAround" | "circle" | "arc" | "polygon" | "slot" | "spline" | "text" | "point"
   | "dimension" | "trim" | "extend" | "round" | "offset"
-  | "freehand" | "control" | "addPoint" | "mirror" | "ring" | "rows" | "paste";
+  | "freehand" | "control" | "addPoint" | "mirror" | "ring" | "rows" | "paste" | "project";
 export type ToolSettings = { radius: string; distance: string; sides: number; text: string; font: string; size: number;
-  smooth: number; count: number; angle: string; count2: number; gap: string; gap2: string };
+  smooth: number; count: number; angle: string; count2: number; gap: string; gap2: string; helper: boolean };
+/** What counts as a flat face on a mesh, in millimeters. Without a reach it goes as far as it is flat. */
+export type Rough = { uneven: number; reach: number | null };
 /** What can be done while a sketch is open. */
 export type Draw =
   | { do: "tool"; tool: Tool }
@@ -24,7 +26,7 @@ export type Draw =
   | { do: "editSize"; id: number | null }
   | { do: "setSize"; id: number; formula: string }
   | { do: "moveLabel"; id: number; by: [number, number] }
-  | { do: "enter" | "escape" | "delete" | "construction" | "look" | "copy" | "cut" | "paste" }
+  | { do: "enter" | "escape" | "delete" | "construction" | "look" | "copy" | "cut" | "paste" | "unlink" }
   | { do: "symmetry"; x: boolean; y: boolean; turns: number }
   | { do: "symmetryLine" | "symmetryCenter" | "symmetrize" }
   | { do: "import" | "picture"; path: string }
@@ -71,6 +73,8 @@ export type SettingKind =
   | { type: "text"; longest: number; lines: boolean }
   | { type: "color"; pieces: string[] }
   | { type: "picture" }
+  /** Something that a mode of its own puts there. */
+  | { type: "data" }
   | { type: "font" };
 export type Setting = { key: string; name: string; group: string; kind: SettingKind; value: Value | null; start: Value | null; result: string | null; problem: string | null };
 /** Something made from settings. Only those that matter now are here. */
@@ -310,6 +314,36 @@ export type MapEdit =
   | { do: "style"; action: ObjectEdit }
   | { do: "rename"; name: string }
   | { do: "servers"; servers: Servers };
+/** Proteins, DNA and RNA are entries. Small molecules are compounds. */
+export type Shelf = "entries" | "compounds";
+export type Hit = { shelf: Shelf; id: string; title: string; note: string; atoms: number | null };
+/** A chain or a ligand. It is shown or left out as a whole. */
+export type MoleculeUnit = { key: string; shown: string; kind: "protein" | "nucleic" | "ligand" | "ion" | "sugar" | "small"; atoms: number; on: boolean };
+/** The molecule that is open. */
+export type MoleculeState = {
+  step: number | null;
+  name: string;
+  style: ObjectState | null;
+  facts: { rows: [name: string, value: string][]; credits: string[]; units: MoleculeUnit[] };
+  found: Hit[];
+  nothing: boolean;
+  busy: string | null;
+  agreed: boolean;
+  /** The names of the servers that are asked. */
+  servers: [files: string, search: string, about: string, compounds: string];
+  /** Where the open one is from, if that is known. */
+  source: Shelf | null;
+};
+export type MoleculeEdit =
+  | { do: "open"; step: number | null }
+  | { do: "close" | "agree" | "cancel" | "all" }
+  | { do: "search"; shelf: Shelf; text: string }
+  | { do: "get"; shelf: Shelf; id: string }
+  | { do: "file"; path: string }
+  | { do: "unit"; key: string; on: boolean }
+  | { do: "only"; key: string }
+  | { do: "style"; action: ObjectEdit }
+  | { do: "rename"; name: string };
 export type Hand = "place" | "remove" | "paint" | "swap" | "pick";
 export type BlockState = {
   step: number | null;
@@ -686,6 +720,7 @@ export type Command =
   | { type: "case"; action: CaseEdit; gesture: number }
   | { type: "head"; action: HeadEdit; gesture: number }
   | { type: "map"; action: MapEdit; gesture: number }
+  | { type: "molecule"; action: MoleculeEdit; gesture: number }
   | { type: "blocks"; action: BlockEdit; gesture: number }
   | { type: "light"; action: LightEdit; gesture: number }
   | { type: "scad"; action: ScadEdit; gesture: number }
@@ -707,6 +742,8 @@ export type Command =
   | { type: "open" | "save"; path: string }
   | { type: "export"; path: string; open: boolean; selected: boolean }
   | { type: "mode"; mode: Mode }
+  | { type: "rough"; rough: Rough }
+  | { type: "ruler"; action: RulerEdit }
   | { type: "grid"; step: number }
   | { type: "turn"; yaw: number; pitch: number }
   | { type: "cover"; width: number }
@@ -775,7 +812,8 @@ export type MaskEdit = "clear" | "invert" | "soften" | "grow" | "shrink" | "othe
 export type Filament = { name: string; color: [number, number, number]; loaded: boolean; /** Half of the light is left after this many mm, if it was measured. */ light?: number };
 export type Output = { quality: "draft" | "normal" | "fine"; triangles: number | null; bed: [number, number, number]; thin: number };
 export type Checked = { id: BodyId; name: string; triangles: number; size: [number, number, number]; closed: boolean; fits: boolean; thin: number };
-export type Amount = { mm: number } | { degrees: number };
+export type RulerEdit = { do: "switch"; on: boolean } | { do: "type"; key: string; text: string; done: boolean } | { do: "done" } | { do: "cancel" };
+export type Amount = { mm: number } | { mm2: number } | { degrees: number };
 export type Row = {
   id: BodyId;
   name: string;
@@ -826,6 +864,8 @@ export type SketchState = {
   left: number;
   areas: number;
   picked: number;
+  /** How many picked things follow a body. */
+  linked: number;
   options: string[];
   chosen: boolean;
   canPaste: boolean;
@@ -895,7 +935,23 @@ export type State = {
   paint: number;
   masked: boolean;
   section: { axis: number; at: number; flip: boolean; range: [number, number] } | null;
-  measured: { rows: [label: string, amount: Amount][]; spots: number } | null;
+  ruler: {
+    on: boolean;
+    box: {
+      /** The middle of what was moved, in points of the view, and how far it reaches. */
+      at: [number, number];
+      reach: number;
+      /** The width of the view that panels do not cover. */
+      room: number;
+      moving: boolean;
+      title: string;
+      note: string | null;
+      fields: { key: string; label: string; unit: "mm" | "deg"; value: number }[];
+      main: string;
+      problem: string | null;
+    } | null;
+  };
+  measured: { rows: [label: string, amount: Amount][]; spots: number; /** What was clicked, in words. */ items: string[]; note: string | null } | null;
   check: Checked[] | null;
   mode: Mode;
   grid: number;
@@ -903,6 +959,10 @@ export type State = {
   /** The last right-click in the 3D view. */
   menu: { at: [number, number]; count: number } | null;
   customPlane: boolean;
+  rough: Rough;
+  /** The face under the pointer on a mesh. */
+  surface: { area: number; triangles: number; uneven: number } | null;
+  hasMeshes: boolean;
   plane: number | null;
   planes: { id: number; name: string; hidden: boolean }[];
   canPaste: boolean;
@@ -922,6 +982,7 @@ export type State = {
   case: CaseState | null;
   head: HeadState | null;
   map: MapState | null;
+  molecule: MoleculeState | null;
   blocks: BlockState | null;
   light: LightState | null;
   scad: ScadState | null;
@@ -929,7 +990,7 @@ export type State = {
   running: boolean;
   /** Goes up when another design takes the place of this one. */
   family: number;
-  sketches: { id: number; name: string; hidden: boolean }[];
+  sketches: { id: number; kind: "sketch" | "voronoi"; name: string; hidden: boolean }[];
   parameters: [name: string, formula: string, value: string][];
 };
 export type Catalog = { shapes: [kind: string, name: string][]; fonts: string[]; colors: Color[]; objects: [key: string, name: string, about: string, place: string][]; keyboards: [sizes: [string, string][], languages: [string, string][]]; shelf: Ready[]; blocks: BlockPicture[] };
@@ -953,12 +1014,14 @@ export const casing = (action: CaseEdit, gesture = 0) => send({ type: "case", ac
 export const head = (action: HeadEdit, gesture = 0) => send({ type: "head", action, gesture });
 /** The same for the map that is open. */
 export const map = (action: MapEdit, gesture = 0) => send({ type: "map", action, gesture });
+/** The same for the molecule that is open. */
+export const molecule = (action: MoleculeEdit, gesture = 0) => send({ type: "molecule", action, gesture });
 /** The same for the blocks that are open. */
 export const blocks = (action: BlockEdit, gesture = 0) => send({ type: "blocks", action, gesture });
 /** A picture of a piece of the map. */
 export const mapTile = (z: number, x: number, y: number) => invoke<string | null>("map_tile", { z, x, y });
-/** Opens one of the pages about the maps in the browser. */
-export const showPage = (page: "copyright" | "fix" | "tiles" | "search" | "map" | "heights") => invoke("show_page", { page });
+/** Opens one of the pages about the maps or the molecules in the browser. */
+export const showPage = (page: "copyright" | "fix" | "tiles" | "search" | "map" | "heights" | "proteins" | "compounds") => invoke("show_page", { page });
 /** The same for the lithophane or card that is open. */
 export const light = (action: LightEdit, gesture = 0) => send({ type: "light", action, gesture });
 /** The same for the SCAD file that is open. */

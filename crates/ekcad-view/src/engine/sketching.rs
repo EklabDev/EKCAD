@@ -39,6 +39,8 @@ pub enum Pen {
     Ring,
     Rows,
     Paste,
+    /// Brings edges of bodies onto the plane.
+    Project,
 }
 
 /// Tools that first ask what to work on.
@@ -63,6 +65,8 @@ pub struct Settings {
     pub count2: usize,
     pub gap: String,
     pub gap2: String,
+    /// Edges are brought in as helper lines.
+    pub helper: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -80,6 +84,7 @@ impl Default for Settings {
             count2: 1,
             gap: text("10"),
             gap2: text("10"),
+            helper: false,
         }
     }
 }
@@ -108,6 +113,8 @@ pub struct SketchState {
     left: usize,
     areas: usize,
     picked: usize,
+    /// How many picked things follow a body.
+    linked: usize,
     /// Constraints that fit what is picked.
     options: Vec<&'static str>,
     /// Whether all picked curves are construction lines. Null without curves.
@@ -149,9 +156,13 @@ pub(super) struct Sketching {
     pub plane: Placement,
     pub sketch: Sketch,
     camera: Camera,
+    /// What a click would bring in, for that tool.
+    pub aim: Option<super::projecting::Aimed>,
+    /// Curves that follow a body.
+    linked: HashSet<Id>,
     undo: Vec<Sketch>,
     redo: Vec<Sketch>,
-    tool: Pen,
+    pub tool: Pen,
     settings: Settings,
     /// Places clicked so far for the thing being drawn.
     spots: Vec<Spot>,
@@ -188,7 +199,9 @@ struct Pull {
 const FREE: Rgba = [120, 178, 255, 255];
 const SETTLED: Rgba = [236, 238, 242, 255];
 const HELPER: Rgba = [150, 156, 170, 255];
-const HOT: Rgba = [255, 196, 140, 255];
+pub(super) const HOT: Rgba = [255, 196, 140, 255];
+/// Stays with a body.
+const LINKED: Rgba = [196, 160, 255, 255];
 const SIZE_COLOR: Rgba = [140, 190, 150, 255];
 
 /// Thick lines and dots that always face the viewer.
@@ -223,7 +236,7 @@ impl Ink<'_> {
         let up = self.camera.slide(Vec2::NEG_Y, 1.0, 1.0).normalize() * mm;
         self.quad([p - right - up, p + right - up, p + right + up, p - right + up], color);
     }
-    fn dashes(&mut self, points: &[Vec3], width: f32, color: Rgba) {
+    pub fn dashes(&mut self, points: &[Vec3], width: f32, color: Rgba) {
         let mut on = 0f32;
         for w in points.windows(2) {
             let mm = self.camera.mm_per_point(w[0], self.size);
@@ -379,6 +392,8 @@ impl Sketching {
             plane,
             sketch,
             camera,
+            aim: None,
+            linked: HashSet::new(),
             undo: vec![],
             redo: vec![],
             tool: Pen::Select,
@@ -409,6 +424,7 @@ impl Sketching {
         }
         self.outline = Outline::new(&self.sketch);
         let s = &self.sketch;
+        self.linked = s.curves.iter().map(|c| c.0).filter(|c| s.is_linked(*c)).collect();
         let there = |id: &Id| s.points.get(*id).is_some() || s.curves.get(*id).is_some() || s.rules.get(*id).is_some();
         self.picked.retain(there);
         self.hot = self.hot.filter(there);
@@ -557,7 +573,7 @@ impl Sketching {
 
     /// Any curve that can be bent, close to the pointer.
     fn free_curve(&self, mm: f64) -> Option<Id> {
-        let list = self.sketch.curves.iter().filter(|(id, c)| !is_built_in(*id) && !c.form.is_round() && !matches!(c.form, Form::Text { .. }));
+        let list = self.sketch.curves.iter().filter(|(id, c)| !is_built_in(*id) && !c.form.is_round() && !matches!(c.form, Form::Text { .. } | Form::Cast { .. }));
         let near = list.map(|(id, _)| (distance(&self.sketch, id, self.at).0, id)).min_by(|a, b| a.0.total_cmp(&b.0))?;
         (near.0 < 9.0 * mm).then_some(near.1)
     }
@@ -808,6 +824,9 @@ impl Sketching {
             },
             Pen::Mirror | Pen::Ring => self.place_copies(names)?,
             Pen::Rows => {}
+            // The second click of a double-click would take it out again.
+            Pen::Project if again => {}
+            Pen::Project => self.bring_in(names)?,
             Pen::Paste => {
                 if let Some((cutting, anchor)) = self.paste.take() {
                     let by = self.spot.at - anchor;
@@ -858,6 +877,47 @@ impl Sketching {
                     self.complete(names)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn projects(&self) -> bool {
+        self.tool == Pen::Project
+    }
+
+    /// Draws the edges that are aimed at. If all of them are there, they go.
+    fn bring_in(&mut self, names: &Names) -> Result<(), String> {
+        let aim = self.aim.clone().ok_or("Click an edge or a face of a body that was made before this sketch.")?;
+        if aim.too_many {
+            return Err("This face has more than 500 edges. Click the ones you need.".into());
+        }
+        let helper = self.settings.helper;
+        // What was a helper can still become a line.
+        let plain = |id: &Id| self.sketch.curves.get(*id).is_none_or(|k| helper || !k.construction);
+        let old = self.sketch.brought(&aim.part, &aim.sources, &aim.to).filter(|l| l.iter().all(plain));
+        if let Some(list) = old.as_ref().filter(|l| !l.is_empty()) {
+            return self.edit(names, |s| {
+                s.delete(list);
+                Ok(())
+            });
+        }
+        let look = |s: &Sketch| {
+            let linked = aim.casts.iter().filter(|c| s.drawn_as(c).is_some_and(|id| s.is_linked(id))).count();
+            (s.curves.clone(), s.points.0.len(), linked)
+        };
+        let before = look(&self.sketch);
+        if old.is_none() {
+            self.edit(names, |s| {
+                aim.sources.iter().for_each(|from| _ = s.project(&aim.part, from, &aim.to, helper));
+                Ok(())
+            })?;
+        }
+        let free = |c: &ekcad_core::project::Cast| c.line().len() > 1 && self.sketch.drawn_as(c).is_some_and(|id| !self.sketch.is_linked(id));
+        if aim.casts.iter().any(free) {
+            return Err("A line you drew is already there and is held by its own constraints, so it does not follow the body. Delete it and click again.".into());
+        }
+        if before == look(&self.sketch) {
+            return Err("This is drawn already, and belongs to other edges as well. To take it out, select the lines and delete them.".into());
         }
         Ok(())
     }
@@ -1132,6 +1192,7 @@ fn sign(link: &Link) -> (&'static str, bool) {
         Link::Equal(..) => ("=", true),
         Link::Concentric(..) => ("◎", true),
         Link::Fixed(..) => ("⚓︎", true),
+        Link::Held(..) => ("⌖", false),
         Link::Midpoint(..) => ("△", true),
         Link::Symmetric(..) => ("⋈", false),
         Link::Turned(..) => ("↻", false),
@@ -1150,7 +1211,7 @@ impl Engine {
         self.finish_open();
         self.state.mode = Mode::Select;
         self.state.warning = None;
-        self.hot_face = None;
+        (self.hot_face, self.spread) = (None, None);
         self.selection.clear();
         let before = self.snapshot();
         let name = {
@@ -1196,7 +1257,11 @@ impl Engine {
                 && self.design.out(id).is_some_and(|o| !o.hidden && !o.removed)
         };
         let bodies = self.shown.bodies.iter().filter(|b| there(b.id));
-        bodies.flat_map(|b| traces(b.id, &b.part, &b.place, plane)).collect()
+        let own = match self.design.step(step).map(|s| &s.op) {
+            Some(Op::Sketch { on: On::Face { body, face, .. }, .. }) => Some((*body, face)),
+            _ => None,
+        };
+        bodies.flat_map(|b| traces(b.id, &b.part, &b.place, plane, own.filter(|o| o.0 == b.id).map(|o| o.1))).collect()
     }
 
     fn catch_up(&self, sketch: &mut Sketch, plane: &Placement) {
@@ -1290,6 +1355,7 @@ impl Engine {
         let s = self.sketching.as_mut().ok_or("The sketch was closed before the drawing was read.")?;
         s.stop();
         s.tool = Pen::Select;
+        (s.aim, self.spread) = (None, None);
         let mut added = vec![];
         s.edit(&names, |k| {
             added = ekcad_core::import::add_to(k, import)?;
@@ -1308,7 +1374,8 @@ impl Engine {
         let result: Result<(), String> = match action {
             Draw::Tool { tool } => {
                 s.stop();
-                (s.chosen, s.paste) = (false, None);
+                (s.chosen, s.paste, s.aim) = (false, None, None);
+                self.spread = None;
                 s.stroke.clear();
                 if picks(tool) {
                     // What is picked already is what will be copied.
@@ -1345,6 +1412,7 @@ impl Engine {
                 } else if s.tool != Pen::Select {
                     (s.chosen, s.paste) = (false, None);
                     s.tool = Pen::Select;
+                    (s.aim, self.spread) = (None, None);
                     s.picked.clear();
                 } else {
                     s.picked.clear();
@@ -1378,6 +1446,13 @@ impl Engine {
                     let list: Vec<Id> = picked.into_iter().filter(|id| !is_built_in(*id) && k.curves.get(*id).is_some()).collect();
                     let on = !list.iter().all(|id| k.curves.get(*id).unwrap().construction);
                     list.iter().for_each(|id| k.curves.get_mut(*id).unwrap().construction = on);
+                    Ok(())
+                })
+            }
+            Draw::Unlink => {
+                let picked = s.picked.clone();
+                s.edit(&names, |k| {
+                    k.unlink(&picked);
                     Ok(())
                 })
             }
@@ -1567,7 +1642,8 @@ impl Engine {
         let mm = self.camera.mm_per_point(plane.point(DVec3::new(s.at.x, s.at.y, 0.0)).as_vec3(), size) as f64;
         if s.tool != Pen::Select {
             s.stop();
-            (s.tool, s.editing, s.paste) = (Pen::Select, None, None);
+            (s.tool, s.editing, s.paste, s.aim) = (Pen::Select, None, None, None);
+            self.spread = None;
             s.stroke.clear();
         }
         match s.under(mm) {
@@ -1580,6 +1656,9 @@ impl Engine {
     pub(super) fn sketch_point(&mut self, phase: Phase, at: Vec2, button: u8) -> bool {
         let names = self.names();
         let (grid, size) = (self.state.grid, self.view_size());
+        if self.sketching.as_ref().is_some_and(|s| s.projects()) && phase != Phase::Up {
+            self.find_aim(at);
+        }
         let Some(plane) = self.sketching.as_ref().map(|s| s.plane) else { return false };
         let place = self.on_plane(&plane, at);
         let Some(s) = &mut self.sketching else { return false };
@@ -1601,6 +1680,9 @@ impl Engine {
             }
             Phase::Move if s.drag.is_some() => {
                 s.drag(at, grid, &names);
+                if s.drag.as_ref().is_some_and(|d| d.moved && s.linked.contains(&d.id)) {
+                    self.state.notice = Some("This follows a body. Unlink it to move it.".into());
+                }
                 true
             }
             Phase::Move if !s.stroke.is_empty() => {
@@ -1630,7 +1712,8 @@ impl Engine {
                 true
             }
             Phase::Leave => {
-                s.hot = None;
+                (s.hot, s.aim) = (None, None);
+                self.spread = None;
                 true
             }
             _ => {
@@ -1764,6 +1847,7 @@ impl Engine {
             (Pen::Rows, _) if s.chosen => "Set the numbers on the left, then press Return.",
             (Pen::Mirror | Pen::Ring | Pen::Rows, _) => "Click or box-select the curves to copy, then press Return.",
             (Pen::Paste, _) => "Click where it goes.",
+            (Pen::Project, _) => "Click an edge or a face of a body. Click again to take it out.",
             (Pen::Offset, _) => "Move to the side you want, then click.",
             _ => "",
         };
@@ -1775,6 +1859,7 @@ impl Engine {
             left: s.freedom.left,
             areas: s.outline.regions.len(),
             picked: s.picked.len(),
+            linked: s.picked.iter().filter(|c| sketch.is_linked(**c)).count(),
             options: sketch.options(&s.picked).into_iter().map(|o| o.0).collect(),
             construction: (!curves.is_empty()).then(|| curves.iter().all(|c| *c)),
             editing: s.editing.and_then(|id| Some((id, sketch.rules.get(id)?.size.as_ref()?.formula.clone()))),
@@ -1866,6 +1951,7 @@ impl Engine {
                 _ if picked => ORANGE,
                 _ if s.hot == Some(id) => HOT,
                 _ if c.construction => HELPER,
+                _ if s.linked.contains(&id) => LINKED,
                 _ if settled(id) => SETTLED,
                 _ => FREE,
             };
@@ -1916,7 +2002,7 @@ impl Engine {
             let c = [from, DVec2::new(s.at.x, from.y), s.at, DVec2::new(from.x, s.at.y), from].map(|p| ink.world(p));
             ink.path(&c, 1.2, ORANGE);
         }
-        if !matches!(s.tool, Pen::Select | Pen::Dimension | Pen::Trim | Pen::Extend | Pen::Round | Pen::Offset | Pen::AddPoint | Pen::Mirror | Pen::Rows)
+        if !matches!(s.tool, Pen::Select | Pen::Dimension | Pen::Trim | Pen::Extend | Pen::Round | Pen::Offset | Pen::AddPoint | Pen::Mirror | Pen::Rows | Pen::Project)
             && (s.tool != Pen::Ring || s.chosen)
         {
             let at = ink.world(s.spot.at);
@@ -1938,6 +2024,8 @@ pub enum Draw {
     Constrain { key: String },
     Delete,
     Construction,
+    /// Lets the picked things go from the body they follow.
+    Unlink,
     Pick { id: Id },
     EditSize { id: Option<Id> },
     SetSize { id: Id, formula: String },

@@ -26,6 +26,10 @@ pub struct Board {
     pub holes: Vec<Hole>,
     pub switches: Vec<BoardSwitch>,
     pub parts: Vec<BoardPart>,
+    /// Parts so low that they are only in the way of what lies on the board.
+    /// None if the file does not tell them.
+    #[serde(default)]
+    pub low: Option<Vec<BoardPart>>,
     /// False if switches were only recognised by their holes.
     pub sure: bool,
 }
@@ -131,7 +135,7 @@ impl Board {
         for s in &mut self.switches {
             (s.at, s.turn, s.raw_turn, s.bar) = (flip(s.at), -s.turn, -s.raw_turn, s.bar.map(|b| -b));
         }
-        for p in &mut self.parts {
+        for p in self.parts.iter_mut().chain(self.low.iter_mut().flatten()) {
             (p.at, p.turn) = (flip(p.at), -p.turn);
             p.plug.iter_mut().for_each(|g| (g.at, g.way) = (flip(g.at), flip(g.way)));
         }
@@ -902,7 +906,7 @@ pub fn from_gerbers(files: Vec<(String, String)>) -> Result<Board, String> {
             _ => None,
         })
         .collect();
-    Ok(Board { name: fab.name, outline, thickness: fab.thickness.unwrap_or(1.6), holes, switches, parts, sure: false })
+    Ok(Board { name: fab.name, outline, thickness: fab.thickness.unwrap_or(1.6), holes, switches, parts, low: None, sure: false })
 }
 
 /// The label of a controller that only its pins show.
@@ -1375,8 +1379,9 @@ fn switch_of(f: &Footprint, text: &str) -> Option<(BoardSwitch, bool, bool)> {
     Some((BoardSwitch { name: s.name, at, turn: s.turn, raw_turn, size: s.size, kind, hotswap, on: true, stabilizer, bar: None }, sure, behind))
 }
 
-/// What a footprint is and how high it stands, by its name.
-fn part_kind(f: &Footprint) -> Option<(PartKind, f64)> {
+/// What a footprint is and how high it stands, by its name, and whether it
+/// is so low that only something on the board itself touches it.
+fn part_kind(f: &Footprint) -> Option<(PartKind, f64, bool)> {
     let (plain, words) = (f.plain(), f.words());
     let has = |w: &[&str]| w.iter().any(|w| plain.contains(w));
     let word = |w: &[&str]| w.iter().any(|w| words.iter().any(|v| v == w));
@@ -1394,25 +1399,25 @@ fn part_kind(f: &Footprint) -> Option<(PartKind, f64)> {
     ];
     if has(&MODULES) || (has(&["pico"]) && !has(&small)) || (f.label.to_lowercase().split(':').next().is_some_and(|l| l.contains("mcu")) && f.pads.len() >= 14 && through >= 14) {
         // The module lies flat on the board: 1 mm, and its plug.
-        return Some((PartKind::Controller, 4.5));
+        return Some((PartKind::Controller, 4.5, false));
     }
     if f.pads.is_empty() || has(&["testpoint", "fiducial", "jumper", "mousebite", "nettie", "logo", "tooling"]) || word(&["stab", "stabilizer"]) {
         return None;
     }
     if has(&["usb", "typec31", "typec"]) || word(&["hro"]) {
         let usual = if has(&["micro"]) { 2.9 } else if has(&["mini"]) { 4.0 } else if has(&["usba"]) { 7.0 } else { 3.3 };
-        return Some((PartKind::Usb, high(usual)));
+        return Some((PartKind::Usb, high(usual), false));
     }
     if has(&["battery", "jstph", "cr2032", "18650", "lipo"]) || word(&["bat", "batt"]) {
-        return Some((PartKind::Battery, high(6.0)));
+        return Some((PartKind::Battery, high(6.0), false));
     }
     if has(&["slide", "spdt", "dpdt", "dp3t", "msk12", "ss12", "mss12", "toggle", "powerswitch"]) {
-        return Some((PartKind::Switch, high(3.5)));
+        return Some((PartKind::Switch, high(3.5), false));
     }
     if has(&["reset", "button", "tactile", "swpush", "spst", "skqg", "skrk", "evqp"]) || word(&["tact", "rst"]) || f.reference.to_uppercase().starts_with("RESET") {
-        return Some((PartKind::Button, high(if through > 0 { 5.0 } else { 2.5 })));
+        return Some((PartKind::Button, high(if through > 0 { 5.0 } else { 2.5 }), false));
     }
-    // Low parts are in nobody's way.
+    // Low parts are in the way of nothing else.
     let first = words.iter().find(|w| !w.is_empty()).map_or("", |w| w.as_str());
     let sort = |names: &[&str], letters: &[&str]| names.contains(&first) || letters.contains(&first) || letters.contains(&f.reference.trim_end_matches(|c: char| c.is_ascii_digit()));
     if sort(&["diode"], &["d"]) && !has(&["led"]) {
@@ -1425,20 +1430,21 @@ fn part_kind(f: &Footprint) -> Option<(PartKind, f64)> {
         } else if through > 0 {
             2.0
         } else {
-            return None;
+            return Some((PartKind::Other, high(1.2), true));
         };
-        return Some((PartKind::Other, high(usual)));
+        return Some((PartKind::Other, high(usual), false));
     }
     if sort(&["resistor", "capacitor", "inductor", "fuse", "led"], &["r", "c", "cp", "l", "f", "led"]) {
         let usual = if has(&["radial"]) { 11.0 } else if has(&["ledd"]) { 6.0 } else if has(&["disc"]) { 5.0 } else if through > 0 { 2.5 } else { 1.0 };
-        return Some((PartKind::Other, high(usual))).filter(|p| p.1 > 2.0);
+        return Some((PartKind::Other, high(usual), high(usual) <= 2.0));
     }
     let usual = if has(&["pinheader", "pinsocket"]) { 8.5 } else if has(&["encoder"]) { 7.0 } else if through > 0 { 5.0 } else { 2.0 };
-    Some((PartKind::Other, high(usual)))
+    Some((PartKind::Other, high(usual), false))
 }
 
-fn part_of(f: &Footprint) -> Option<BoardPart> {
-    let (what, high) = part_kind(f)?;
+/// The part of a footprint, and whether it is a low one.
+fn part_of(f: &Footprint) -> Option<(BoardPart, bool)> {
+    let (what, high, low) = part_kind(f)?;
     let pads = f.pad_box();
     let [a, b] = bounds(&f.space).or_else(|| bounds(&f.lines)).or(pads)?;
     let middle = (a + b) / 2.0;
@@ -1473,7 +1479,7 @@ fn part_of(f: &Footprint) -> Option<BoardPart> {
         let turned = (DVec2::from_angle(f.turn.to_radians()).rotate(way) * 1e9).round() / 1e9;
         Plug { at: f.global(at), way: turned }
     });
-    Some(BoardPart { name: f.reference.clone(), what, label: f.label.clone(), at: f.global(middle), size: b - a, turn: f.turn, back: f.back, high, plug })
+    Some((BoardPart { name: f.reference.clone(), what, label: f.label.clone(), at: f.global(middle), size: b - a, turn: f.turn, back: f.back, high, plug }, low))
 }
 
 pub fn from_kicad(text: &str) -> Result<Board, String> {
@@ -1553,7 +1559,7 @@ pub fn from_kicad(text: &str) -> Result<Board, String> {
     }
     covered(&holes, &out.switches, &mut used);
 
-    let mut kinds = vec![];
+    let (mut kinds, mut small) = (vec![], vec![]);
     for f in &footprints {
         let words = f.words();
         let bar = words.iter().any(|w| w == "stab" || w.starts_with("stabilizer"));
@@ -1562,7 +1568,11 @@ pub fn from_kicad(text: &str) -> Result<Board, String> {
         let alone = f.pads.len() == 1 && f.holes.len() == 1;
         kinds.push(if bar { None } else if screw || alone { Some(HoleKind::Mount) } else { Some(HoleKind::Other) });
         if (!screw || f.has_pins()) && !alone && !bar {
-            out.parts.extend(part);
+            match part {
+                Some((p, true)) => small.push(p),
+                Some((p, false)) => out.parts.push(p),
+                None => {}
+            }
         }
     }
     for (i, h) in all.iter().enumerate().filter(|(i, _)| !used[*i]) {
@@ -1585,10 +1595,11 @@ pub fn from_kicad(text: &str) -> Result<Board, String> {
     if out.outline.is_empty() && out.switches.is_empty() && out.holes.is_empty() && out.parts.is_empty() {
         return Err("This board is empty. Draw it in KiCad first, or choose another file.".into());
     }
+    out.low = Some(small);
     // Everything here is seen from the side with the caps.
     if behind * 2 > out.switches.len() {
         out.mirror();
-        out.parts.iter_mut().for_each(|p| p.back = !p.back);
+        out.parts.iter_mut().chain(out.low.iter_mut().flatten()).for_each(|p| p.back = !p.back);
         for s in &mut out.switches {
             (s.raw_turn, s.bar) = (s.raw_turn.rem_euclid(360.0), s.bar.map(|b| b.rem_euclid(360.0)));
         }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { type AiQuestion, type AiRequest, type AiState, aiSetup, send } from "./engine";
-import { Dialog } from "./fields";
+import { Dialog, toClipboard } from "./fields";
 
 const changes = (n: number) => (n === 1 ? "1 change" : `${n} changes`);
 
@@ -106,8 +106,8 @@ function Copy({ label, text }: { label: string; text: string }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    ref.current!.select();
-    await navigator.clipboard.writeText(text).catch(() => document.execCommand("copy"));
+    if (!(await toClipboard(text))) return;
+    ref.current?.select();
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
