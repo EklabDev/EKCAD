@@ -57,6 +57,7 @@ pub mod sign;
 pub mod simplify;
 pub mod sketch;
 pub mod solve;
+pub mod stabilizer;
 pub mod storage_box;
 pub mod teeth;
 pub mod terrain;

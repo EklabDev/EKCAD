@@ -222,7 +222,7 @@ export function CasePanel({ state, c, catalog }: { state: State; c: CaseState; c
     <>
       <section className="report">
         {row?.problem && <p className="warning first">{row.problem}</p>}
-        <table className="gears">
+        <table className="gears facts">
           <tbody>{c.facts.rows.map(([name, value]) => <tr key={name}><td>{name}</td><td>{value}</td></tr>)}</tbody>
         </table>
         {row?.note && <p className="hint">{row.note}</p>}

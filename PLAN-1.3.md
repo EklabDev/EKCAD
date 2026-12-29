@@ -10,10 +10,11 @@ Written on 2026-12-28 from your list. It adds to [REQUIREMENTS.md](REQUIREMENTS.
 | 18. Inspect and ruler | Select edges and faces to read sizes, and moves that wait for your numbers | Two faces give their distance or angle, and a drag shows how far it went from the start and can be corrected |
 | 19. Voronoi | A Voronoi pattern on a flat face or a closed sketch area | A pattern on a face is extruded as bars, or cut out as cells |
 | 20. Molecule | Molecules from the Protein Data Bank as models | A structure is found by its ID and becomes one closed body with a loop for a chain |
+| 21. Stabilizers | Printable stabilizers for long keys, in a case or by themselves | A case shows housings, sliders and wires in place under its long keys, and lays the parts out for printing with a guide to bend the wires |
 
 Stage 17 comes first because Inspect and Voronoi use its mesh faces too.
 
-**State:** all four stages are built and tested. Searching and fetching molecules was only tested against a copy of the servers on the same computer, not yet against the real ones. Known limits:
+**State:** stages 17 to 21 are built and tested. The stabilizers were checked by calculation only, none has been printed yet. Section 8 has its limits. Searching and fetching molecules was only tested against a copy of the servers on the same computer, not yet against the real ones. Known limits:
 
 - The outline of a whole body, seen from one direction, cannot be projected. Only its edges and faces can.
 - A hole that is added to a face later is not projected by itself. Click the face again.
@@ -106,11 +107,40 @@ This grows out of Measure, in the same place and with the same key (M).
 | MO-8 | Small molecules by name, from PubChem | Should |
 | MO-9 | A smooth surface style | Should |
 
-## 8. Files
+## 8. Stabilizers
+
+Holders that keep long keys level: for each key two housings, two sliders and a steel wire. They belong to the Keyboard plugin. The wire is bought or bent on a printed guide, because plastic is far too soft for it.
+
+| ID | Requirement | Priority |
+|---|---|---|
+| ST-1 | A switch in the case, "Make the stabilizers too", makes them for every long key with an MX switch. Off at first | Must |
+| ST-2 | Three ways to hold them: clipped into the plate, or on the board with screws or with clips. In a case, the choice under Stabilizers decides between plate and screws | Must |
+| ST-3 | Put together, they are in place under the caps, with their wires. Side by side, there are housings, sliders and a bending guide, but no wires | Must |
+| ST-4 | An object of its own, "Stabilizers", makes them for a typed list of key lengths, without a case | Must |
+| ST-5 | A fit test to print first, with three sliders of different room | Must |
+| ST-6 | Room, cross, clips and wire can be adjusted, with presets for filament and resin printers | Must |
+| ST-7 | The app says how many parts, screws and wires are needed, and how long each wire is cut | Must |
+| ST-8 | The openings in the case fit these housings, also in thick plates | Must |
+| ST-9 | Warn where a housing, wire or screw touches a part, a post, a switch or another stabilizer | Must |
+| ST-10 | Nothing needs supports on a filament printer | Should |
+| ST-11 | Choc and Alps switches, and keys shorter than 2U | After 1.3 |
+
+Known limits:
+
+- **Not yet tried in print.** Fit and movement were only calculated. Grip, strength, wear, noise and the force to snap the wire in are not known. Print the fit test before a whole set.
+- The bending guide has not been tried either. Spring steel needs pliers, a hardened M2 screw and eye protection, and it is not known whether the plastic holds the screw.
+- Thin walls and the cross are close to what a 0.4 mm nozzle can print, so "Check the print" may mark them.
+- Clips for the board exist only in the object, not in the case. They bend across their layers and may break in PLA.
+- Housings on the board need larger openings in the plate than bought ones. A case made here has them. For another plate, use the kind that clips into the plate.
+- If the board has no holes for stabilizers, they can only be clipped into the plate. Without a plate there is nothing to hold them.
+- The room and the cross can be corrected by printing only the sliders again. Another wire, snap or clip needs new housings.
+- They are meshes, so they cannot be exported as STEP.
+
+## 9. Files
 
 Version 14, once for all of 1.3. Designs from 1.2 open in 1.3, but 1.2 cannot open designs saved in 1.3.
 
-## 9. Decisions
+## 10. Decisions
 
 These are my choices where your list left it open. Tell me if you want one changed.
 

@@ -284,6 +284,7 @@ const ICONS: Record<string, string> = {
   keys: "M3 6h18v12H3zM6 9h2v2H6zM11 9h2v2h-2zM16 9h2v2h-2zM7 14.500h10",
   "object-clicker": "M4 11h16v9H4zM8 11l1.500-6h5L16 11M8 14v.01",
   "object-fitStrip": "M2 9h20v9H2zM6 11.500v4M4 13.500h4M12 11.500v4M10 13.500h4M18 11.500v4M16 13.500h4",
+  "object-stabilizer": "M3 10h6v7H3zM15 10h6v7h-6zM6 10V4M4 6h4M18 10V4M16 6h4M6 14v6.500h12V14",
   part: "M4 7h16v13H4zM8 7V4h8v3M4 12h16",
 };
 export function Icon({ name }: { name: string }) {

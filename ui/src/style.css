@@ -125,7 +125,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: roun
 .timeline [data-problem="true"] { background: #5a2320; border-color: #e2574c; }
 .timeline [data-note="true"] { border-color: #d9a441; }
 .timeline li[data-target="true"] { box-shadow: -2px 0 0 var(--accent); }
-.timeline .about { flex: 1; min-width: 0; color: var(--quiet); font-size: 12px; max-height: 3em; overflow: hidden; }
+.timeline .about { flex: 1; min-width: 0; color: var(--quiet); font-size: 12px; max-height: 3em; overflow-y: auto; scrollbar-width: thin; }
 .timeline .tools { display: flex; gap: 6px; white-space: nowrap; }
 
 dialog { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; width: 380px; }

@@ -423,3 +423,62 @@ fn an_outline_is_not_drawn_for_two_boards() {
     assert!(c.outline.is_none() && app.last.sketch.is_none() && app.last.steps.len() == 1);
     assert!(app.last.warning.as_ref().is_some_and(|w| w.contains("Two boards")), "{:?}", app.last.warning);
 }
+
+/// Stabilizers come with a switch, and have names, colors and a way back.
+#[test]
+fn a_case_with_its_stabilizers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(dir.path());
+    app.act(Command::Keys { action: KeyEdit::Open { step: None }, gesture: 0 });
+    let s = app.act(Command::Keys { action: KeyEdit::Ready { plan: Plan { size: "60".into(), iso: false, language: "us".into(), stepped: false } }, gesture: 0 });
+    let step = act(&mut app, CaseEdit::Around { step: s.keys.unwrap().step.unwrap() }).step;
+    let mine = |app: &App| app.last.bodies.iter().filter(|b| b.id.0 == step).map(|b| (b.name.clone(), b.color)).collect::<Vec<_>>();
+    let names = |app: &App| mine(app).into_iter().map(|b| b.0).collect::<Vec<_>>();
+    let shown = |c: &CaseState, key: &str| c.style.settings.iter().any(|s| s.setting.key == key);
+    set(&mut app, "split", "never".into());
+    let bare = names(&app);
+    assert_eq!(bare, ["Case", "Plate"]);
+
+    let c = act(&mut app, CaseEdit::PlaceCaps { flat: false });
+    assert!(shown(&c, "stabParts") && !shown(&c, "stabRoom") && !shown(&c, "stabColor"));
+    let c = set(&mut app, "stabParts", Value::On(true));
+    assert!(shown(&c, "stabRoom") && shown(&c, "stabCross") && shown(&c, "stabWire") && shown(&c, "stabColor"));
+    assert_eq!(names(&app), ["Case", "Plate", "Housings", "Sliders", "Wires"]);
+    assert!(app.last.steps.iter().all(|s| s.problem.is_none()) && c.facts.clashes.is_empty(), "{:?} {:?}", app.last.steps, c.facts.clashes);
+    assert_eq!(row(&c, "Stabilizers"), "5 keys, 10 housings, 10 sliders");
+    assert_eq!(row(&c, "Wire, 1.6 mm"), "4 × 44.9 mm, 1 × 121.1 mm");
+    app.shot("case-stabilizers");
+
+    // The color of the setting takes the place of what they were painted with.
+    let of = |app: &App, name: &str| mine(app).into_iter().find(|b| b.0 == name).unwrap().1;
+    app.act(Command::Case { action: CaseEdit::Close, gesture: 0 });
+    app.select(&[8, 28, 29, 30].map(|i| ekcad_core::design::BodyId(step, i)));
+    app.act(Command::SetColor { color: 6 });
+    act(&mut app, CaseEdit::Open { step });
+    let all = ["Plate", "Housings", "Sliders", "Wires"];
+    assert_eq!(all.map(|n| of(&app, n)), [Some(6); 4]);
+    set(&mut app, "stabColor", Value::Color(3));
+    assert_eq!(all.map(|n| of(&app, n)), [Some(6), None, None, Some(6)]);
+
+    let c = set(&mut app, "show", "apart".into());
+    assert_eq!(names(&app), ["Case", "Plate", "Housings", "Sliders", "Bending guide"]);
+    assert!(c.facts.clashes.is_empty(), "{:?}", c.facts.clashes);
+    app.shot("case-stabilizers-flat");
+    // The kind that needs holes in the board is not made without them.
+    set(&mut app, "stabs", "board".into());
+    assert_eq!(names(&app), bare);
+    let note = app.last.steps.iter().find(|s| s.id == step).unwrap().note.clone();
+    assert!(note.as_ref().is_some_and(|n| n.contains("No parts are made for them.")), "{note:?}");
+
+    for want in [vec!["Case", "Plate", "Housings", "Sliders", "Bending guide"], vec!["Case", "Plate", "Housings", "Sliders", "Wires"]] {
+        app.act(Command::Undo);
+        assert_eq!(names(&app), want);
+    }
+    app.act(Command::Undo);
+    assert_eq!(all.map(|n| of(&app, n)), [Some(6); 4]);
+    app.act(Command::Undo);
+    app.act(Command::Undo);
+    assert_eq!(names(&app), bare);
+    assert!(app.act(Command::Redo).case.is_some());
+    assert_eq!(names(&app), ["Case", "Plate", "Housings", "Sliders", "Wires"]);
+}

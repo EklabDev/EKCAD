@@ -403,7 +403,7 @@ export function Properties(p: Props & { color: number; setColor: (c: number) => 
         {single && d?.cut && <CutFields cut={d.cut} onChange={(cut) => send({ type: "setCut", step: single[0], cut })} />}
       </section>
 
-      {d?.object && <ObjectPanel key={`object ${d.object.step}`} object={d.object} catalog={catalog} />}
+      {d?.object && <ObjectPanel key={`object ${d.object.step}`} object={d.object} catalog={catalog} note={state.steps.find((s) => s.id === d.object?.step)?.note} />}
       {single && d?.sculpt && <SculptInfo info={d.sculpt} />}
       {single && d?.import && <ImportInfo step={single[0]} name={d.import[0]} scale={d.import[1]} />}
       {ids.length > 1 && <LineUp count={ids.length} />}
