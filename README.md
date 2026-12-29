@@ -31,10 +31,10 @@ cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 
 ## Release
 
-1. Set the new version in `src-tauri/tauri.conf.json` and the four `Cargo.toml` files of the crates, and commit.
-2. Tag it and push the tag: `git tag 1.1 && git push origin 1.1`. A version with a dash, such as `1.2.0-rc-1`, becomes a pre-release.
+1. Set the new version in `src-tauri/tauri.conf.json` and the four `Cargo.toml` files of the crates, commit and push. A version with a dash, such as `1.2.0-rc-1`, becomes a pre-release.
+2. Run EKLab's `release-tauri.sh EKCAD` on a Mac that has the Developer ID certificate. It tests, builds, signs and notarizes the app, makes the tag, and puts a DMG on its release page.
 
-[GitHub Actions](.github/workflows/release.yml) then tests and builds the app and puts a DMG on the tag's release page. It stops if the tag and the version differ. The app is not notarized, so macOS blocks the first start until you click "Open Anyway" in System Settings > Privacy & Security.
+Pushing a tag builds nothing. As a spare way, [GitHub Actions](.github/workflows/release.yml) can build a tag when started by hand: `gh workflow run release.yml --ref 1.2.0`. That app is not notarized, so macOS blocks its first start until you click "Open Anyway".
 
 If an included part changed, run `python3 scripts/licenses.py` after a release build and commit `licenses/`. The release stops if that list is out of date.
 
