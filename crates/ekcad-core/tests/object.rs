@@ -1,8 +1,11 @@
 //! Objects made from settings: what every maker must get right, and the
 //! storage box in particular.
+use ekcad_core::blocks::{Block, Blocks, Form};
+use ekcad_core::chem::Chem;
 use ekcad_core::design::{BodyId, Design, FileBytes, Op, Out, stamp};
 use ekcad_core::eval::{Evaluated, Evaluator};
 use ekcad_core::file;
+use ekcad_core::molecule::{DATA, MAKER as MOLECULE, first_look};
 use ekcad_core::object::{Kind, MAKERS, Object, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -56,7 +59,7 @@ fn every_maker_describes_itself_well() {
         assert_eq!(own.len(), m.settings.len(), "{}: two settings with one key", m.key);
         for (i, s) in m.settings.iter().enumerate() {
             assert!(s.start.as_ref().is_none_or(|v| s.takes(v)), "{}.{} starts with something wrong", m.key, s.key);
-            assert_eq!(s.start.is_none(), s.kind == Kind::Picture);
+            assert_eq!(s.start.is_none(), matches!(s.kind, Kind::Picture | Kind::Data));
             if let (Kind::Number { .. }, Some(Value::Text(t))) = (&s.kind, &s.start) {
                 s.number(t, &vec![]).unwrap();
             }
@@ -85,7 +88,7 @@ fn every_setting_has_a_key_of_its_own() {
 #[test]
 fn every_maker_makes_what_it_says() {
     // A case needs a board, a lithophane a picture, and heads and maps are steps of their own. They have their own tests.
-    for m in MAKERS.iter().filter(|m| !["keyboardCase", "lithophane", "head", "map"].contains(&m.key)) {
+    for m in MAKERS.iter().filter(|m| !["keyboardCase", "lithophane", "head", "map", "molecule"].contains(&m.key)) {
         let start = Object::new(m.key).unwrap();
         let mut all = vec![start.clone()];
         all.extend(m.presets.iter().map(|p| {
@@ -252,4 +255,85 @@ fn bodies_come_and_go_with_the_settings() {
     object.maker = "somethingNew".into();
     let e = Evaluator::default().run(&d);
     assert!(e.problems[&id].contains("This version of EKCAD"));
+}
+
+/// Three atoms in a bow.
+fn molecule() -> Design {
+    let mut sdf = String::from("Bow\n  TEST    3D\n\n  3  2  0     0  0  0  0  0  0999 V2000\n");
+    for (x, y, e) in [(0.0, 0.0, "O"), (1.4, 0.0, "C"), (2.1, 1.2, "C")] {
+        sdf += &format!("{x:>10.4}{y:>10.4}{:>10.4} {e:<3} 0  0  0  0  0  0  0  0  0  0  0  0\n", 0.0);
+    }
+    let chem = Chem::parse((sdf + "  1  2  1  0\n  2  3  1  0\nM  END\n$$$$\n").as_bytes()).unwrap();
+    let bytes = chem.bytes();
+    let mut o = Object::new(MOLECULE).unwrap();
+    o.apply(&first_look(&chem));
+    o.set(DATA, Value::Picture { name: "Bow".into(), stamp: stamp(&bytes) }).unwrap();
+    let mut d = Design::default();
+    let step = d.add(Op::Object { object: o }, vec![Out::default()]);
+    d.step_mut(step).unwrap().file = Some(FileBytes(Arc::new(bytes)));
+    d
+}
+
+#[test]
+fn round_shapes_stay_round_in_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("round.ekcad");
+    let block = Block { at: [0; 3], form: Form::named("roundedge").unwrap(), turn: 0, color: 1 };
+    let mut blocks = Design::default();
+    blocks.add(Op::Blocks { blocks: Blocks { list: vec![block], ..Default::default() } }, vec![Out::default()]);
+    for (name, mut d) in [("molecule", molecule()), ("blocks", blocks)] {
+        for color in [None, Some(4)] {
+            d.steps[0].outs[0].color = color;
+            let mut ev = Evaluator::default();
+            let before = ev.run(&d);
+            assert!(before.problems.is_empty(), "{:?}", before.problems);
+            file::save(&path, &d, &ev.last).unwrap();
+            let (back, last) = file::load(&path).unwrap();
+            assert_eq!(last.len(), 1);
+            let after = Evaluator::with(last).run(&back);
+            let look = |e: &Evaluated| e.bodies[0].part.vertices.iter().map(|v| (v.position, v.normal, v.color)).collect::<Vec<_>>();
+            assert!(look(&before) == look(&after), "{name} looks different");
+        }
+    }
+}
+
+#[test]
+fn only_a_few_molecules_are_kept() {
+    let mut d = molecule();
+    let id = d.steps[0].id;
+    let mut ev = Evaluator::default();
+    let mut size = |ev: &mut Evaluator, n: usize| {
+        let Op::Object { object } = &mut d.step_mut(id).unwrap().op else { panic!() };
+        object.set("size", text(&format!("{}", 40 + n))).unwrap();
+        let e = ev.run(&d);
+        assert!(e.problems.is_empty(), "{:?}", e.problems);
+        Arc::downgrade(&e.bodies[0].part)
+    };
+    let made: Vec<_> = (0..12).map(|n| size(&mut ev, n)).collect();
+    let kept: Vec<_> = made.iter().map(|w| w.strong_count() > 0).collect();
+    // The one that is there, and the newest before it, so that undo is quick.
+    assert_eq!(kept, (0..12).map(|n| n >= 6).collect::<Vec<_>>());
+    assert!(made[10].ptr_eq(&size(&mut ev, 10)));
+    // One that is gone is made again.
+    assert!(!made[0].ptr_eq(&size(&mut ev, 0)));
+}
+
+#[test]
+fn molecules_that_were_deleted_are_let_go() {
+    let mut ev = Evaluator::default();
+    let made: Vec<_> = (0..12).map(|n| {
+        let mut d = molecule();
+        let mut step = d.steps.remove(0);
+        step.id = 100 + n;
+        let Op::Object { object } = &mut step.op else { panic!() };
+        object.set("size", text(&format!("{}", 40 + n))).unwrap();
+        d.steps.push(step);
+        let e = ev.run(&d);
+        assert!(e.problems.is_empty(), "{:?}", e.problems);
+        let part = Arc::downgrade(&e.bodies[0].part);
+        d.steps.clear();
+        ev.run(&d);
+        part
+    }).collect();
+    assert_eq!(made.iter().map(|w| w.strong_count() > 0).collect::<Vec<_>>(), (0..12).map(|n| n >= 7).collect::<Vec<_>>());
 }

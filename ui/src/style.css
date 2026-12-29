@@ -672,3 +672,23 @@ dialog .switch small { display: block; margin-top: 2px; color: var(--quiet); fon
 .dial .number { margin: 0; }
 .dial input[type="range"] { width: 100%; margin: 3px 0 0; accent-color: var(--accent); }
 .dials + .reset { margin-top: 12px; }
+
+/* Molecules: what was found, and the chains and ligands of the one that is open. */
+.shelves button { padding-inline: 4px; font-size: 12px; }
+.stack.below { margin-top: 10px; }
+.hits, .units ul { list-style: none; margin: 0; padding: 0; }
+.hits { display: grid; gap: 6px; margin-top: 10px; max-height: 340px; overflow-y: auto; scrollbar-width: thin; }
+.hits button { width: 100%; text-align: left; font-size: 12px; overflow-wrap: anywhere; }
+.hits small, .units small { display: block; color: var(--quiet); }
+.units small { padding-left: 19px; }
+.tally { display: flex; justify-content: space-between; align-items: center; color: var(--quiet); }
+.tally button, .units button { padding: 1px 8px; font-size: 12px; white-space: nowrap; }
+.units { max-height: 320px; margin-top: 8px; overflow-y: auto; scrollbar-width: thin; }
+.units h3 { margin: 8px 0 2px; }
+.units li { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 6px; padding: 4px 6px 4px 0; }
+.units label { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.units label span { min-width: 0; }
+.units input { flex: none; width: 13px; margin: 3px 0 0; accent-color: var(--accent); }
+.consent { user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; }
+.consent p:first-child { margin-top: 0; }
+.consent ul { padding-left: 18px; }

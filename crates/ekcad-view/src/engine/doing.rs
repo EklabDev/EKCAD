@@ -590,6 +590,7 @@ impl Engine {
                         facts.rows.iter().for_each(|(name, value)| _ = writeln!(out, "{name}: {value}"));
                         let _ = writeln!(out, "Only the person can choose another area, in the Maps mode.");
                     }
+                    op if molecules::is_ours(op) => out += &self.molecule_text(step, object),
                     Op::Head { .. } => {
                         let rows = self.shown.heads.get(&step).map(|f| f.rows.clone()).unwrap_or_default();
                         rows.iter().for_each(|(name, value)| _ = writeln!(out, "{name}: {value}"));
@@ -618,6 +619,7 @@ impl Engine {
             Sort::Text { longest, .. } => format!("up to {longest} letters"),
             Sort::Color { .. } => "a color".into(),
             Sort::Picture => "the full path of a PNG or JPG".into(),
+            Sort::Data => "only the person can choose it, in its own mode".into(),
             Sort::Font => "a font".into(),
         };
         let mut out = format!("{}; {kind}", s.name);
@@ -800,7 +802,7 @@ impl Engine {
 
     /// Turns the view so that new bodies can be seen, if they are outside it.
     fn show_new(&mut self, ids: &[BodyId]) {
-        let quiet = self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() && self.keying.is_none() && self.casing.is_none() && self.heading.is_none() && self.mapping.is_none() && self.blocking.is_none() && self.lighting.is_none() && self.scripting.is_none();
+        let quiet = self.signing.is_none() && self.moving.is_none() && self.tracking.is_none() && self.keying.is_none() && self.casing.is_none() && self.heading.is_none() && self.mapping.is_none() && self.molecules.is_none() && self.blocking.is_none() && self.lighting.is_none() && self.scripting.is_none();
         if !quiet || self.turning.is_some() {
             return;
         }
@@ -933,6 +935,12 @@ impl Engine {
         let wanted = plain(&w.kind);
         let maker = MAKERS.iter().find(|m| plain(m.key) == wanted || plain(m.name) == wanted).ok_or("There is no such object. list_objects has them.")?;
         let is_head = maker.key == ekcad_core::heads::MAKER;
+        if maker.key == ekcad_core::molecule::MAKER {
+            return Err("Only the person can choose a molecule, in the Molecule mode. After that, change_settings changes the model.".into());
+        }
+        if maker.key == ekcad_core::maps::MAKER {
+            return Err("Only the person can make a map, in the Maps mode. After that, change_settings changes the model.".into());
+        }
         if maker.place.is_empty() && !is_head {
             return Err(format!("Use the tool {} for this.", if maker.key == "keycaps" { "keycaps" } else { "keyboard_case" }));
         }
@@ -972,6 +980,9 @@ impl Engine {
         }
         let (next, picture) = self.with_settings(&new, settings)?;
         (new, file) = (next, picture.or(file));
+        if new.maker == ekcad_core::molecule::MAKER && new.values.get(ekcad_core::molecule::OFF) != old.values.get(ekcad_core::molecule::OFF) {
+            self.tidy_units(step, &mut new)?;
+        }
         if new == old && file.is_none() {
             return Ok(());
         }
@@ -990,6 +1001,7 @@ impl Engine {
             let s = s.ok_or_else(|| format!("{} has no setting {key}. list_objects with \"{}\" has them all.", maker.name, maker.key))?;
             let edit = match &s.kind {
                 Sort::Picture => ObjectEdit::Picture { key: s.key.clone(), path: whole_path(value.as_str().ok_or("A picture is the full path of a file.")?)? },
+                Sort::Data => return Err(format!("Only the person can choose another {}, in its own mode.", s.name.to_lowercase())),
                 _ => ObjectEdit::Set { key: s.key.clone(), value: self.given(s, value)? },
             };
             let (next, picture) = self.changed_object(&new, edit).ok_or_else(|| self.refused())?;

@@ -277,6 +277,7 @@ const ICONS: Record<string, string> = {
   magnet: "M6 4v8a6 6 0 0012 0V4h-4v8a2 2 0 01-4 0V4zM6 8h4M14 8h4",
   ring: "M9 7a5 5 0 100 10 5 5 0 000-10M9 10.500a1.500 1.500 0 100 3 1.500 1.500 0 000-3M14 12h7",
   "object-lithophane": "M3 4h18v16H3zM6 17l4-6 3 4 2-2.500 3 4.500zM16 8v.01",
+  "object-molecule": "M7 11a4 4 0 100 8 4 4 0 000-8M16.500 4a3 3 0 100 6 3 3 0 000-6M18 15a2 2 0 100 4 2 2 0 000-4M9.900 12.200l4.300-3.300M11 15.500l5 1.100",
   scad: "M8 5C5 5 7 11 4 12c3 1 1 7 4 7M16 5c3 0 1 6 4 7-3 1-1 7-4 7M10.500 15l3-6",
   "object-lithoCard": "M3 8h18v8H3zM7.500 8v4M12 8v4M16.500 8v4M12 2v3M6 3l1 2M18 3l-1 2",
   "object-storageBox": "M4 9h16v11H4zM12 9v11M4 14.500h16M3 5h18v4H3z",

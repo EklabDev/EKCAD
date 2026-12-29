@@ -8,7 +8,7 @@ use crate::worker::{self, Checked, Control, Done, Importing, Job, Loading, STOPP
 use ekcad_core::pairs::{Pair, PairKind};
 use ekcad_core::brush::{Brush, Falloff, Grab, Image, MaskEdit, Symmetry, Tool, dab_all};
 use ekcad_core::color::{Filament, PALETTE, painted, rgba};
-use ekcad_core::design::{BodyId, Design, Layer, On, Op, Out, StepId};
+use ekcad_core::design::{BodyId, Design, Layer, On, Op, Out, Step, StepId};
 use ekcad_core::eval::{Evaluated, plane_on, source_of, world_bounds};
 use ekcad_core::geom::{Combine, Cut, FaceRef, Geom, Part, Placed, Placement};
 use ekcad_core::mesh::{Aabb, GpuVertex, Hit, Rgba, SculptMesh, UndoStep};
@@ -35,6 +35,7 @@ mod helping;
 mod keying;
 mod lighting;
 mod looking;
+mod molecules;
 mod moving;
 mod objects;
 mod ruling;
@@ -64,6 +65,8 @@ pub use lighting::{Inks, LightEdit, LightState, Lit, Pictures};
 pub use scripting::{Code, ScadEdit, ScadFile, ScadSetting, ScadState, Typed};
 use scripting::{Scripting, Scripts};
 use lighting::Lighting;
+pub use molecules::{MoleculeEdit, MoleculeState};
+use molecules::Molecules;
 pub use moving::{Bench, Hold, MechEdit, MechState, Now, Track};
 pub use crate::worker::Output;
 pub use surfaces::{Rough, Surface};
@@ -88,7 +91,7 @@ use tracking::Tracking;
 const UNDO_STEPS: usize = 100;
 /// Sculpted versions are large, so undo keeps fewer of them.
 const UNDO_SCULPTS: usize = 8;
-/// The results of SCAD files that undo keeps, in bytes.
+/// The results of SCAD files and the molecules that undo keeps, in bytes.
 const UNDO_BYTES: usize = 500_000_000;
 const AUTOSAVE: Duration = Duration::from_secs(3);
 /// While sculpting, a recovery copy is made at most this often.
@@ -226,6 +229,8 @@ pub enum Command {
     Head { action: HeadEdit, gesture: u64 },
     /// Models of places.
     Map { action: MapEdit, gesture: u64 },
+    /// Models of proteins, DNA and small molecules.
+    Molecule { action: MoleculeEdit, gesture: u64 },
     /// Building with blocks.
     Blocks { action: BlockEdit, gesture: u64 },
     /// Lithophanes and the card for their filaments.
@@ -304,6 +309,8 @@ pub enum Command {
     Ran(scripting::Told),
     #[serde(skip)]
     Mapped(mapping::Mapped),
+    #[serde(skip)]
+    Molecular(molecules::Told),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -486,6 +493,7 @@ pub struct State {
     pub case: Option<CaseState>,
     pub head: Option<HeadState>,
     pub map: Option<MapState>,
+    pub molecule: Option<MoleculeState>,
     pub blocks: Option<BlockState>,
     /// Pictures of the map, which the interface asks for separately.
     #[serde(skip)]
@@ -684,6 +692,10 @@ pub struct Engine {
     casing: Option<Casing>,
     heading: Option<Heading>,
     mapping: Option<Mapping>,
+    molecules: Option<Molecules>,
+    known: molecules::Shared,
+    /// Asks the servers for molecules.
+    shelves: Arc<crate::library::Library>,
     blocking: Option<Blocking>,
     atlas: Arc<crate::fetch::Fetcher>,
     lighting: Option<Lighting>,
@@ -835,6 +847,9 @@ impl Engine {
             casing: None,
             heading: None,
             mapping: None,
+            molecules: None,
+            known: Default::default(),
+            shelves: Arc::new(crate::library::Library::new(&folder)),
             blocking: None,
             atlas: Arc::new(crate::fetch::Fetcher::new(&folder)),
             folder,
@@ -903,6 +918,7 @@ impl Engine {
             self.tick();
             self.tick_scad();
             self.tick_map();
+            self.tick_molecule();
             self.tick_sculpts();
             self.tick_help();
             self.check_ruling();
@@ -961,6 +977,7 @@ impl Engine {
                 self.casing.iter_mut().for_each(|s| s.follow = true);
                 self.heading.iter_mut().for_each(|s| s.follow = true);
                 self.mapping.iter_mut().for_each(|s| s.follow = true);
+                self.molecules.iter_mut().for_each(|s| s.follow = true);
                 self.blocking.iter_mut().for_each(|s| s.follow = true);
                 self.lighting.iter_mut().for_each(|s| s.follow = true);
                 self.scripting.iter_mut().for_each(|s| s.follow = true);
@@ -1115,6 +1132,11 @@ impl Engine {
                 self.only("map");
                 self.map_with(action, gesture);
             }
+            C::Molecule { action, .. } if self.molecules.is_none() && !matches!(action, MoleculeEdit::Open { .. }) => {}
+            C::Molecule { action, gesture } => {
+                self.only("molecule");
+                self.molecule_with(action, gesture);
+            }
             C::Light { action, .. } if self.lighting.is_none() && !matches!(action, LightEdit::Open { .. } | LightEdit::Card { .. }) => {}
             C::Light { action, gesture } => {
                 self.only("light");
@@ -1127,6 +1149,7 @@ impl Engine {
             }
             C::Ran(told) => self.told_scad(told),
             C::Mapped(found) => self.mapped(found),
+            C::Molecular(told) => self.molecular(told),
             // The picture then shows what another filament does.
             C::Filaments { .. } if self.lighting.is_some() => self.edit(command),
             C::Make { action } => {
@@ -1392,6 +1415,7 @@ impl Engine {
                     self.open_step(step)
                 }
                 Some(op) if lighting::is_ours(op) => self.open_light(Some(step)),
+                Some(op) if molecules::is_ours(op) => self.open_molecule(Some(step)),
                 // It is changed in the panel for whatever is selected.
                 Some(Op::Pair { .. } | Op::Object { .. }) => {
                     self.selection = (0..=u8::MAX).map(|i| BodyId(step, i)).filter(|b| self.design.out(*b).is_some_and(|o| !o.removed)).collect();
@@ -1448,7 +1472,12 @@ impl Engine {
         let before = self.snapshot();
         let was = serde_json::to_string(&self.design).unwrap_or_default();
         edit(&mut self.design, &mut self.selection);
-        if was == serde_json::to_string(&self.design).unwrap_or_default() {
+        // The bytes of a file are not in the text. Good ones may take the place of damaged ones.
+        let same = |(a, b): (&Step, &Step)| match (&a.file, &b.file) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0) || a.0 == b.0,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if was == serde_json::to_string(&self.design).unwrap_or_default() && before.design.steps.iter().zip(&self.design.steps).all(same) {
             return;
         }
         self.bring_slots(&before.design);
@@ -1542,9 +1571,9 @@ impl Engine {
         self.close_modes(mode);
     }
     fn close_modes(&mut self, but: &str) {
-        let all: [(&str, fn(&mut Self)); 10] = [
+        let all: [(&str, fn(&mut Self)); 11] = [
             ("sign", Self::close_sign), ("mechanism", Self::close_mechanism), ("track", Self::close_track), ("keys", Self::close_keys), ("case", Self::close_case),
-            ("head", Self::close_head), ("map", Self::close_map), ("blocks", Self::close_blocks), ("light", Self::close_light), ("scad", Self::close_scad),
+            ("head", Self::close_head), ("map", Self::close_map), ("molecule", Self::close_molecule), ("blocks", Self::close_blocks), ("light", Self::close_light), ("scad", Self::close_scad),
         ];
         all.into_iter().filter(|m| m.0 != but).for_each(|m| m.1(self));
     }
@@ -1565,7 +1594,7 @@ impl Engine {
                 sculpts.extend(s.design.steps.iter().filter_map(|s| s.layer.as_ref().map(|l| Arc::as_ptr(&l.0))));
             }
             if let Entry::Design(s) = e {
-                let files = s.design.steps.iter().filter(|s| s.script().is_some()).filter_map(|s| s.file.as_ref());
+                let files = s.design.steps.iter().filter(|s| s.script().is_some() || molecules::is_ours(&s.op)).filter_map(|s| s.file.as_ref());
                 bytes += files.filter(|f| results.insert(Arc::as_ptr(&f.0))).map(|f| f.0.len()).sum::<usize>();
             }
             if let Entry::Mesh(m) = e {
@@ -1671,6 +1700,7 @@ impl Engine {
         self.casing = None;
         self.heading = None;
         self.mapping = None;
+        self.molecules = None;
         self.blocking = None;
         self.lighting = None;
         self.scripting = None;
@@ -1839,6 +1869,7 @@ impl Engine {
                 self.case_made();
                 self.head_made();
                 self.map_made();
+                self.molecule_made();
                 self.blocks_made();
                 self.light_made();
                 self.scad_made();
@@ -2398,7 +2429,7 @@ impl Engine {
         if let Some(step) = self.head_step().or(self.after_sculpt.as_ref().map(|a| a.0)) {
             return self.of_head(step, i.id);
         }
-        if let Some(step) = self.keys_step().or(self.light_step()).or(self.scad_step()).or(self.map_step()).or(self.blocks_step()) {
+        if let Some(step) = self.keys_step().or(self.light_step()).or(self.scad_step()).or(self.map_step()).or(self.molecule_step()).or(self.blocks_step()) {
             return i.id.0 == step;
         }
         // Beside a map or blocks that are only begun, nothing else belongs.
@@ -2454,7 +2485,7 @@ impl Engine {
                     self.press_head(at)
                 } else if self.blocking.is_some() {
                     self.press_blocks(at, alt)
-                } else if self.casing.is_some() || self.mapping.is_some() || self.lighting.is_some() || self.scripting.is_some() {
+                } else if self.casing.is_some() || self.mapping.is_some() || self.molecules.is_some() || self.lighting.is_some() || self.scripting.is_some() {
                     Some(Drag::Orbit { click: false })
                 } else if self.shaping() {
                     self.press_feature(at)
@@ -2761,7 +2792,7 @@ impl Engine {
         if self.heading.is_some() {
             return self.hover_mark(at);
         }
-        if self.keying.is_some() || self.casing.is_some() || self.mapping.is_some() || self.lighting.is_some() || self.scripting.is_some() {
+        if self.keying.is_some() || self.casing.is_some() || self.mapping.is_some() || self.molecules.is_some() || self.lighting.is_some() || self.scripting.is_some() {
             return;
         }
         if self.open.is_some() {
@@ -2986,6 +3017,7 @@ impl Engine {
         self.casing.iter_mut().for_each(|s| s.follow = false);
         self.heading.iter_mut().for_each(|s| s.follow = false);
         self.mapping.iter_mut().for_each(|s| s.follow = false);
+        self.molecules.iter_mut().for_each(|s| s.follow = false);
         self.blocking.iter_mut().for_each(|s| s.follow = false);
         self.lighting.iter_mut().for_each(|s| s.follow = false);
         self.scripting.iter_mut().for_each(|s| s.follow = false);
@@ -3002,6 +3034,7 @@ impl Engine {
     fn fit_opened(&mut self) {
         self.head_made();
         self.map_made();
+        self.molecule_made();
         if self.blocking.as_ref().is_some_and(|b| b.follow) && self.blocks_step().is_some() {
             self.fit_again();
         }
@@ -3048,6 +3081,7 @@ impl Engine {
             case: self.case_state(),
             head: self.head_state(),
             map: self.map_state(),
+            molecule: self.molecule_state(),
             blocks: self.block_state(),
             atlas: crate::fetch::Atlas(Some(self.atlas.clone())),
             light: self.light_state(),
@@ -3144,7 +3178,7 @@ impl Engine {
                 // Its bodies have names of their own.
                 Op::Mechanism { .. } => "Mechanism".into(),
                 Op::Track { .. } => "Track".into(),
-                Op::Object { object } => object.name().into(),
+                Op::Object { object } if object.maker != ekcad_core::molecule::MAKER => object.name().into(),
                 Op::Keys { keys } => keys.name.clone(),
                 Op::Case { case } => case.name.clone(),
                 Op::Head { head } => head.name.clone(),
@@ -3189,7 +3223,7 @@ impl Engine {
                     d.pair = Some(PairState { step, pair: *pair, facts });
                 }
                 Some(Op::Scad { .. }) => d.made_by = Some("code".into()),
-                Some(op) if lighting::is_ours(op) => d.made_by = Some(op.object().map_or("", |o| o.name()).to_lowercase()),
+                Some(op) if lighting::is_ours(op) || molecules::is_ours(op) => d.made_by = Some(op.object().map_or("", |o| o.name()).to_lowercase()),
                 Some(Op::Object { object }) => d.object = Some(self.object_state(step, object)),
                 _ => {}
             }
@@ -3339,6 +3373,7 @@ impl Engine {
             && self.casing.is_none()
             && self.heading.is_none()
             && self.mapping.is_none()
+            && self.molecules.is_none()
             && self.blocking.is_none()
             && self.lighting.is_none()
             && self.scripting.is_none()

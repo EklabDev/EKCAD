@@ -165,7 +165,7 @@ function Agree({ servers }: { servers: Servers }) {
     <div className="flat asks">
       <div className="agree">
         <h2>Maps come from the internet</h2>
-        <p>Everything else in EKCAD stays on this Mac. For maps, EKCAD has to ask these servers. They see your internet address, what you search for and which area you look at.</p>
+        <p>Only Maps and Molecule use the internet, and each of them asks you first. For maps, EKCAD has to ask these servers. They see your internet address, what you search for and which area you look at.</p>
         <ul>
           <li>{host(servers.tiles)}: pictures of the map</li>
           <li>{host(servers.search)}: finding places by name</li>

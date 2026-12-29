@@ -43,8 +43,7 @@ impl Default for Servers {
 impl Servers {
     pub fn check(&self) -> Result<(), String> {
         for (name, url, tile) in [("the map", &self.map, false), ("finding places", &self.search, false), ("pictures of the map", &self.tiles, true), ("heights", &self.heights, true), ("other heights", &self.other_heights, true)] {
-            let rest = url.strip_prefix("https://").or(url.strip_prefix("http://"));
-            if rest.is_none_or(|r| r.is_empty()) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            if !is_address(url) {
                 return Err(format!("The address for {name} has to start with https:// and have no spaces."));
             }
             if tile && !["{z}", "{x}", "{y}"].iter().all(|k| url.contains(k)) {
@@ -66,11 +65,138 @@ struct Kept {
 const HEIGHTS_BY: &str = "Heights: © Mapterhorn and its sources, mapterhorn.com/attribution. Partly produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved";
 const OTHER_HEIGHTS_BY: &str = "Heights: Terrain Tiles on AWS, with data from ArcticDEM, Geoscience Australia, data.gv.at, the Canadian open government, EU-DEM (Copernicus), ETOPO1 (NOAA), INEGI, LINZ, Kartverket, the UK Environment Agency, and 3DEP, GMTED2010 and SRTM courtesy of the U.S. Geological Survey. All credits: github.com/tilezen/joerd/blob/master/docs/attribution.md";
 
-const DAY: u64 = 86_400;
+pub(crate) const DAY: u64 = 86_400;
 /// The least time between two searches, for all of EKCAD together.
 const PAUSE: Duration = Duration::from_millis(1100);
 /// How long a server that said it is busy is left alone.
-const REST: Duration = Duration::from_secs(31);
+pub(crate) const REST: Duration = Duration::from_secs(31);
+
+pub(crate) fn is_address(url: &str) -> bool {
+    let rest = url.strip_prefix("https://").or(url.strip_prefix("http://"));
+    rest.is_some_and(|r| !r.is_empty()) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Servers want to know which program asks. A test says that it is one.
+pub(crate) fn agent() -> String {
+    std::env::var("EKCAD_AGENT").unwrap_or_else(|_| format!("EKCAD/{} (desktop app for 3D models)", env!("CARGO_PKG_VERSION")))
+}
+
+/// The name of the server in an address.
+pub(crate) fn host(url: &str) -> &str {
+    url.split('/').nth(2).unwrap_or("the server")
+}
+
+/// A folder that keeps answers for a while, so that the same is not asked twice.
+pub(crate) struct Store(pub PathBuf);
+impl Store {
+    fn place_of(&self, key: &str) -> PathBuf {
+        self.0.join(format!("{:016x}", stamp(key.as_bytes())))
+    }
+    /// An answer from before, and when it came.
+    pub fn known(&self, key: &str, days: u64) -> Option<(Vec<u8>, SystemTime)> {
+        let path = self.place_of(key);
+        let when = path.metadata().ok()?.modified().ok()?;
+        let age = SystemTime::now().duration_since(when).unwrap_or_default();
+        (age.as_secs() < days * DAY).then(|| Some((std::fs::read(path).ok()?, when))).flatten()
+    }
+    pub fn remember(&self, key: &str, bytes: &[u8]) {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let path = self.place_of(key);
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        // Two may write the same at once, and one could be interrupted.
+        let partial = path.with_extension(format!("{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed)));
+        if std::fs::write(&partial, bytes).and_then(|()| std::fs::rename(&partial, &path)).is_err() {
+            let _ = std::fs::remove_file(partial);
+        }
+    }
+    /// Lets go of what nobody has asked for in a long time.
+    pub fn tidy(&self) {
+        let Ok(list) = std::fs::read_dir(&self.0) else { return };
+        for f in list.flatten() {
+            let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
+            if age.is_some_and(|a| a.as_secs() > 60 * DAY) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
+}
+
+/// Why `curl` has no answer. What to say about it depends on who asked.
+#[derive(Debug)]
+pub(crate) enum Silence {
+    Stopped,
+    /// 404 or 204: there is nothing like that.
+    Missing(u32),
+    /// 403 or 406: the server does not want to answer.
+    Refused(u32),
+    Busy,
+    /// It cannot be reached, or takes too long.
+    Away,
+    TooLarge,
+    /// Any other number that is not a good one.
+    Status(u32),
+    /// The network could not be used at all.
+    Network(String),
+    /// What `curl` said about it.
+    Other(String),
+}
+
+/// Asks one question. Whether the person has agreed to that is for the caller to know,
+/// and also whether to `follow` a server that points to another address.
+pub(crate) fn curl(agent: &str, url: &str, form: Option<&str>, follow: bool, most: u64, seconds: u64, stop: &AtomicBool) -> Result<Vec<u8>, Silence> {
+    if stop.load(Relaxed) {
+        return Err(Silence::Stopped);
+    }
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let failed = |e: std::io::Error| Silence::Network(e.to_string());
+    let out = std::env::temp_dir().join(format!("ekcad-map-{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed)));
+    let mut c = Command::new("/usr/bin/curl");
+    // First of all: no settings of the person's own.
+    c.args(["--disable", "--silent", "--show-error", "--compressed", "--proto", "=https,http", "--connect-timeout", "15"]);
+    if follow {
+        c.args(["--location", "--max-redirs", "3", "--proto-redir", "=https,http"]);
+    }
+    c.args(["--max-time", &seconds.to_string(), "--max-filesize", &most.to_string(), "--user-agent", agent, "--write-out", "%{http_code}"]);
+    c.arg("--output").arg(&out);
+    if form.is_some() {
+        c.args(["--data-urlencode", "data@-"]);
+    }
+    c.args(["--globoff", "--url", url]);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(failed)?;
+    if let (Some(mut pipe), Some(f)) = (child.stdin.take(), form) {
+        let _ = pipe.write_all(f.as_bytes());
+    }
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break true,
+            Ok(None) if stop.load(Relaxed) => break false,
+            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+            Err(_) => break false,
+        }
+    };
+    if !ended {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&out);
+        return Err(Silence::Stopped);
+    }
+    let told = child.wait_with_output();
+    // Without a stated length, only now it is known how much there is.
+    let bytes = if out.metadata().is_ok_and(|m| m.len() > most) { None } else { std::fs::read(&out).ok() };
+    let _ = std::fs::remove_file(&out);
+    let told = told.map_err(failed)?;
+    match (told.status.code(), String::from_utf8_lossy(&told.stdout).trim().parse::<u32>().unwrap_or(0)) {
+        (Some(0), 200) => bytes.ok_or(Silence::TooLarge),
+        (Some(0), code @ (404 | 204)) => Err(Silence::Missing(code)),
+        (Some(0), code @ (403 | 406)) => Err(Silence::Refused(code)),
+        (Some(0), 429 | 502 | 503 | 504) => Err(Silence::Busy),
+        (Some(0), code) => Err(Silence::Status(code)),
+        (Some(6 | 7 | 28 | 35), _) => Err(Silence::Away),
+        (Some(63), _) => Err(Silence::TooLarge),
+        _ => Err(Silence::Other(String::from_utf8_lossy(&told.stderr).trim().into())),
+    }
+}
 
 /// Why there is no answer.
 #[derive(Debug)]
@@ -87,6 +213,7 @@ type Got<T> = Result<T, Trouble>;
 
 pub struct Fetcher {
     folder: PathBuf,
+    store: Store,
     kept: Mutex<Kept>,
     agent: String,
     /// When the last search went out. Whoever holds it is the only one to search.
@@ -109,9 +236,7 @@ pub struct Place {
 impl Fetcher {
     pub fn new(folder: &Path) -> Self {
         let kept = std::fs::read(folder.join("Maps.json")).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok()).filter(|k| k.servers.check().is_ok()).unwrap_or_default();
-        // Servers want to know which program asks. A test says that it is one.
-        let agent = std::env::var("EKCAD_AGENT").unwrap_or_else(|_| format!("EKCAD/{} (desktop app for 3D models)", env!("CARGO_PKG_VERSION")));
-        Self { folder: folder.into(), kept: Mutex::new(kept), agent, searched: Mutex::new(None), asking: Mutex::new(None), refused: Mutex::default() }
+        Self { folder: folder.into(), store: Store(folder.join("Map cache")), kept: Mutex::new(kept), agent: agent(), searched: Mutex::new(None), asking: Mutex::new(None), refused: Mutex::default() }
     }
     fn kept(&self) -> Kept {
         self.kept.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -139,35 +264,19 @@ impl Fetcher {
 
     // ---- What was asked before ----
 
+    #[cfg(test)]
     fn place_of(&self, key: &str) -> PathBuf {
-        self.folder.join("Map cache").join(format!("{:016x}", stamp(key.as_bytes())))
+        self.store.place_of(key)
     }
-    /// An answer from before, and when it came.
     fn known(&self, key: &str, days: u64) -> Option<(Vec<u8>, SystemTime)> {
-        let path = self.place_of(key);
-        let when = path.metadata().ok()?.modified().ok()?;
-        let age = SystemTime::now().duration_since(when).unwrap_or_default();
-        (age.as_secs() < days * DAY).then(|| Some((std::fs::read(path).ok()?, when))).flatten()
+        self.store.known(key, days)
     }
     fn remember(&self, key: &str, bytes: &[u8]) {
-        static COUNT: AtomicU64 = AtomicU64::new(0);
-        let path = self.place_of(key);
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        // Two may write the same at once, and one could be interrupted.
-        let partial = path.with_extension(format!("{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed)));
-        if std::fs::write(&partial, bytes).and_then(|()| std::fs::rename(&partial, &path)).is_err() {
-            let _ = std::fs::remove_file(partial);
-        }
+        self.store.remember(key, bytes)
     }
     /// Lets go of what nobody has asked for in a long time.
     pub fn tidy(&self) {
-        let Ok(list) = std::fs::read_dir(self.folder.join("Map cache")) else { return };
-        for f in list.flatten() {
-            let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
-            if age.is_some_and(|a| a.as_secs() > 60 * DAY) {
-                let _ = std::fs::remove_file(f.path());
-            }
-        }
+        self.store.tidy()
     }
 
     // ---- Asking ----
@@ -177,56 +286,19 @@ impl Fetcher {
         if !self.agreed() {
             return Err(Trouble::Other("Maps are not switched on yet.".into()));
         }
-        if stop.load(Relaxed) {
-            return Err(Trouble::Stopped);
-        }
-        static COUNT: AtomicU64 = AtomicU64::new(0);
-        let failed = |e: std::io::Error| Trouble::Other(format!("The network could not be used: {e}"));
-        let out = std::env::temp_dir().join(format!("ekcad-map-{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed)));
-        let mut c = Command::new("/usr/bin/curl");
-        // First of all: no settings of the person's own.
-        c.args(["--disable", "--silent", "--show-error", "--compressed", "--location", "--max-redirs", "3", "--proto", "=https,http", "--proto-redir", "=https,http", "--connect-timeout", "15"]);
-        c.args(["--max-time", &seconds.to_string(), "--max-filesize", &most.to_string(), "--user-agent", &self.agent, "--write-out", "%{http_code}"]);
-        c.arg("--output").arg(&out);
-        if form.is_some() {
-            c.args(["--data-urlencode", "data@-"]);
-        }
-        c.args(["--globoff", "--url", url]);
-        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = c.spawn().map_err(failed)?;
-        if let (Some(mut pipe), Some(f)) = (child.stdin.take(), form) {
-            let _ = pipe.write_all(f.as_bytes());
-        }
-        let ended = loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break true,
-                Ok(None) if stop.load(Relaxed) => break false,
-                Ok(None) => std::thread::sleep(Duration::from_millis(15)),
-                Err(_) => break false,
-            }
-        };
-        if !ended {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = std::fs::remove_file(&out);
-            return Err(Trouble::Stopped);
-        }
-        let told = child.wait_with_output();
-        // Without a stated length, only now it is known how much there is.
-        let bytes = if out.metadata().is_ok_and(|m| m.len() > most) { None } else { std::fs::read(&out).ok() };
-        let _ = std::fs::remove_file(&out);
-        let told = told.map_err(failed)?;
-        let host = url.split('/').nth(2).unwrap_or("the server").to_string();
-        match (told.status.code(), String::from_utf8_lossy(&told.stdout).trim().parse::<u32>().unwrap_or(0)) {
-            (Some(0), 200) => bytes.ok_or(Trouble::Other(format!("{host} sent more than fits. Choose a smaller area."))),
-            (Some(0), 404 | 403 | 204) if form.is_none() => Err(Trouble::Missing),
-            (Some(0), 429 | 502 | 503 | 504) => Err(Trouble::Busy),
-            (Some(0), 406 | 403) => Err(Trouble::Other(format!("{host} does not want to be asked by EKCAD. Another server can be set below the map."))),
-            (Some(0), code) => Err(Trouble::Other(format!("{host} answered with error {code}."))),
-            (Some(6 | 7 | 28 | 35), _) => Err(Trouble::Away(format!("{host} cannot be reached. Are you online?"))),
-            (Some(63), _) => Err(Trouble::Other(format!("{host} sent more than fits. Choose a smaller area."))),
-            _ => Err(Trouble::Other(format!("{host} could not be asked: {}", String::from_utf8_lossy(&told.stderr).trim()))),
-        }
+        let host = host(url);
+        curl(&self.agent, url, form, true, most, seconds, stop).map_err(|s| match s {
+            Silence::Stopped => Trouble::Stopped,
+            // Some servers for pictures refuse what they do not have.
+            Silence::Missing(_) | Silence::Refused(403) if form.is_none() => Trouble::Missing,
+            Silence::Refused(_) => Trouble::Other(format!("{host} does not want to be asked by EKCAD. Another server can be set below the map.")),
+            Silence::Busy => Trouble::Busy,
+            Silence::Away => Trouble::Away(format!("{host} cannot be reached. Are you online?")),
+            Silence::TooLarge => Trouble::Other(format!("{host} sent more than fits. Choose a smaller area.")),
+            Silence::Missing(code) | Silence::Status(code) => Trouble::Other(format!("{host} answered with error {code}.")),
+            Silence::Network(e) => Trouble::Other(format!("The network could not be used: {e}")),
+            Silence::Other(e) => Trouble::Other(format!("{host} could not be asked: {e}")),
+        })
     }
 
     /// One picture of the map, as it is.
@@ -431,7 +503,7 @@ fn tile_url(url: &str, (z, x, y): Tile) -> String {
     url.replace("{z}", &z.to_string()).replace("{x}", &x.to_string()).replace("{y}", &y.to_string())
 }
 
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 

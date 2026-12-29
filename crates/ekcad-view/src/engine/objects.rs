@@ -71,7 +71,10 @@ impl Engine {
         let turned = matches!(&action, ObjectEdit::Set { key, .. } if key == "turn");
         let another = matches!(&action, ObjectEdit::Picture { .. }) && object.picture().is_some();
         let done = match action {
+            // Data comes from its own mode, and never from a setting or a picture.
+            ObjectEdit::Set { key, .. } if new.maker().is_some_and(|m| m.settings.iter().any(|s| s.key == key && s.kind == Kind::Data)) => Err("This can only be chosen in its own mode.".into()),
             ObjectEdit::Set { key, value } => new.set(&key, value),
+            ObjectEdit::Picture { key, .. } if new.maker().is_none_or(|m| !m.settings.iter().any(|s| s.key == key && s.kind == Kind::Picture)) => Err("There is no such picture.".into()),
             ObjectEdit::Picture { key, path } => read_picture(&path).and_then(|(value, bytes)| {
                 file = Some(FileBytes(Arc::new(bytes)));
                 new.set(&key, value)
@@ -128,9 +131,11 @@ impl Engine {
             // A color that is chosen here counts, even if the body was painted before.
             let changed = |s: &&Setting| object.values.get(&s.key) != new.values.get(&s.key);
             let colors: Vec<_> = new.shown().filter(changed).filter_map(|s| if let Kind::Color { pieces } = &s.kind { Some(pieces) } else { None }).collect();
+            // The same for whether there is one color or many.
+            let other_colors = new.maker == ekcad_core::molecule::MAKER && object.values.get("colorBy") != new.values.get("colorBy");
             *object = new;
             s.file = file.or(s.file.take());
-            if whole_set && !colors.is_empty() {
+            if other_colors || whole_set && !colors.is_empty() {
                 for o in &mut s.outs {
                     o.color = None;
                     o.faces.clear();

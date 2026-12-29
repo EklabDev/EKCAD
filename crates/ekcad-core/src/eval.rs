@@ -90,6 +90,8 @@ pub struct Evaluator {
     cache: HashMap<u64, Made>,
     /// The heads in it, the newest last. Each one takes tens of megabytes.
     heads: Vec<u64>,
+    /// The same for molecules, which can be as large.
+    molecules: Vec<u64>,
     /// The last good result of each step, for when it fails.
     pub last: HashMap<StepId, Made>,
     /// The newest good state of each sketch.
@@ -103,6 +105,8 @@ const KEEP: usize = 400;
 /// How many heads are kept that are not in the design any more. Their shapes are kept elsewhere
 /// too, so going back to one is quick.
 const KEEP_HEADS: usize = 3;
+/// The same for molecules. An older one is built again.
+const KEEP_MOLECULES: usize = 5;
 
 impl Evaluator {
     pub fn with(last: HashMap<StepId, Made>) -> Self {
@@ -267,6 +271,10 @@ impl Evaluator {
                         self.heads.retain(|k| *k != key);
                         self.heads.push(key);
                     }
+                    if matches!(&step.op, Op::Object { object } if object.maker == crate::molecule::MAKER) {
+                        self.molecules.retain(|k| *k != key);
+                        self.molecules.push(key);
+                    }
                     self.last.insert(step.id, m.clone());
                     m
                 }
@@ -328,12 +336,17 @@ impl Evaluator {
         }
         self.drawings.retain(|id, _| design.step(*id).is_some());
         self.planes.retain(|id, _| design.step(*id).is_some());
-        let current: Vec<u64> = self.last.values().map(|m| m.key).collect();
-        let old: Vec<u64> = self.heads.iter().copied().filter(|k| !current.contains(k)).collect();
-        for k in &old[..old.len().saturating_sub(KEEP_HEADS)] {
-            self.cache.remove(k);
-            self.heads.retain(|h| h != k);
+        // What a deleted step made last is not in use, though it is still known.
+        let used: Vec<u64> = design.steps.iter().filter_map(|s| self.last.get(&s.id)).map(|m| m.key).collect();
+        for (list, most) in [(&mut self.heads, KEEP_HEADS), (&mut self.molecules, KEEP_MOLECULES)] {
+            let old: Vec<u64> = list.iter().copied().filter(|k| !used.contains(k)).collect();
+            for k in &old[..old.len().saturating_sub(most)] {
+                self.cache.remove(k);
+                self.last.retain(|_, m| m.key != *k);
+                list.retain(|l| l != k);
+            }
         }
+        let current: Vec<u64> = self.last.values().map(|m| m.key).collect();
         if self.cache.len() > KEEP {
             self.cache.retain(|k, _| current.contains(k));
         }
@@ -826,6 +839,8 @@ fn make_object(step: &Step, object: &crate::object::Object, values: &[f64], fila
     let given = object.given(values, step.file.as_ref().map(|f| f.0.as_slice()))?.with(filaments);
     let (parts, notes) = (given.maker.build)(&given)?;
     let parts = parts.into_iter().enumerate().map(|(i, p)| match step.outs.get(i) {
+        // It stays round.
+        Some(o) if object.maker == crate::molecule::MAKER => Ok(Arc::new(if let Some(c) = o.color { p.recolored(c) } else { p })),
         Some(o) => p.painted(o.color, &o.faces).map(Arc::new),
         None => Ok(Arc::new(p)),
     });

@@ -13,7 +13,7 @@ Written on 2026-12-28 from your list. It adds to [REQUIREMENTS.md](REQUIREMENTS.
 
 Stage 17 comes first because Inspect and Voronoi use its mesh faces too.
 
-**State:** stages 17, 18 and 19 are built and tested. Known limits:
+**State:** all four stages are built and tested. Searching and fetching molecules was only tested against a copy of the servers on the same computer, not yet against the real ones. Known limits:
 
 - The outline of a whole body, seen from one direction, cannot be projected. Only its edges and faces can.
 - A hole that is added to a face later is not projected by itself. Click the face again.
@@ -22,6 +22,10 @@ Stage 17 comes first because Inspect and Voronoi use its mesh faces too.
 - Inspect cannot select the edges of a mesh face by themselves, only the face, its area and the length around it.
 - A Voronoi pattern of more than 150 cells is extruded as a mesh, because an exact solid would take too long. Edges of a mesh cannot be rounded. A pattern has at most 2,000 cells.
 - If the body under a pattern is deleted while the pattern is turned off or the timeline is moved back before it, solids made from the pattern stay, but the pattern asks for another face.
+- A molecule is built as the file lists its atoms. If the complete molecule only arises from copies turned by symmetry, those copies are not added.
+- Balls and sticks take up to 6,000 atoms, spheres 8,000. Larger molecules are shown as a ribbon or a surface.
+- Struts hold loose parts together and are not part of the molecule. A note says how many there are.
+- The surface style reports places that are too thin, but does not thicken them.
 
 ## 2. Faces on imported meshes
 

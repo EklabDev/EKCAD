@@ -73,6 +73,8 @@ export type SettingKind =
   | { type: "text"; longest: number; lines: boolean }
   | { type: "color"; pieces: string[] }
   | { type: "picture" }
+  /** Something that a mode of its own puts there. */
+  | { type: "data" }
   | { type: "font" };
 export type Setting = { key: string; name: string; group: string; kind: SettingKind; value: Value | null; start: Value | null; result: string | null; problem: string | null };
 /** Something made from settings. Only those that matter now are here. */
@@ -312,6 +314,36 @@ export type MapEdit =
   | { do: "style"; action: ObjectEdit }
   | { do: "rename"; name: string }
   | { do: "servers"; servers: Servers };
+/** Proteins, DNA and RNA are entries. Small molecules are compounds. */
+export type Shelf = "entries" | "compounds";
+export type Hit = { shelf: Shelf; id: string; title: string; note: string; atoms: number | null };
+/** A chain or a ligand. It is shown or left out as a whole. */
+export type MoleculeUnit = { key: string; shown: string; kind: "protein" | "nucleic" | "ligand" | "ion" | "sugar" | "small"; atoms: number; on: boolean };
+/** The molecule that is open. */
+export type MoleculeState = {
+  step: number | null;
+  name: string;
+  style: ObjectState | null;
+  facts: { rows: [name: string, value: string][]; credits: string[]; units: MoleculeUnit[] };
+  found: Hit[];
+  nothing: boolean;
+  busy: string | null;
+  agreed: boolean;
+  /** The names of the servers that are asked. */
+  servers: [files: string, search: string, about: string, compounds: string];
+  /** Where the open one is from, if that is known. */
+  source: Shelf | null;
+};
+export type MoleculeEdit =
+  | { do: "open"; step: number | null }
+  | { do: "close" | "agree" | "cancel" | "all" }
+  | { do: "search"; shelf: Shelf; text: string }
+  | { do: "get"; shelf: Shelf; id: string }
+  | { do: "file"; path: string }
+  | { do: "unit"; key: string; on: boolean }
+  | { do: "only"; key: string }
+  | { do: "style"; action: ObjectEdit }
+  | { do: "rename"; name: string };
 export type Hand = "place" | "remove" | "paint" | "swap" | "pick";
 export type BlockState = {
   step: number | null;
@@ -688,6 +720,7 @@ export type Command =
   | { type: "case"; action: CaseEdit; gesture: number }
   | { type: "head"; action: HeadEdit; gesture: number }
   | { type: "map"; action: MapEdit; gesture: number }
+  | { type: "molecule"; action: MoleculeEdit; gesture: number }
   | { type: "blocks"; action: BlockEdit; gesture: number }
   | { type: "light"; action: LightEdit; gesture: number }
   | { type: "scad"; action: ScadEdit; gesture: number }
@@ -949,6 +982,7 @@ export type State = {
   case: CaseState | null;
   head: HeadState | null;
   map: MapState | null;
+  molecule: MoleculeState | null;
   blocks: BlockState | null;
   light: LightState | null;
   scad: ScadState | null;
@@ -980,12 +1014,14 @@ export const casing = (action: CaseEdit, gesture = 0) => send({ type: "case", ac
 export const head = (action: HeadEdit, gesture = 0) => send({ type: "head", action, gesture });
 /** The same for the map that is open. */
 export const map = (action: MapEdit, gesture = 0) => send({ type: "map", action, gesture });
+/** The same for the molecule that is open. */
+export const molecule = (action: MoleculeEdit, gesture = 0) => send({ type: "molecule", action, gesture });
 /** The same for the blocks that are open. */
 export const blocks = (action: BlockEdit, gesture = 0) => send({ type: "blocks", action, gesture });
 /** A picture of a piece of the map. */
 export const mapTile = (z: number, x: number, y: number) => invoke<string | null>("map_tile", { z, x, y });
-/** Opens one of the pages about the maps in the browser. */
-export const showPage = (page: "copyright" | "fix" | "tiles" | "search" | "map" | "heights") => invoke("show_page", { page });
+/** Opens one of the pages about the maps or the molecules in the browser. */
+export const showPage = (page: "copyright" | "fix" | "tiles" | "search" | "map" | "heights" | "proteins" | "compounds") => invoke("show_page", { page });
 /** The same for the lithophane or card that is open. */
 export const light = (action: LightEdit, gesture = 0) => send({ type: "light", action, gesture });
 /** The same for the SCAD file that is open. */

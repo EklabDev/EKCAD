@@ -62,7 +62,7 @@ fn map_tile(engine: tauri::State<Engine>, z: u32, x: u32, y: u32) -> Option<Stri
     atlas.tile(z, x, y)
 }
 
-/// Opens one of the pages about the maps in the browser. The page cannot ask for others.
+/// Opens one of the pages about the maps or the molecules in the browser. The page cannot ask for others.
 #[tauri::command]
 fn show_page(page: &str) -> Result<(), String> {
     let url = match page {
@@ -72,6 +72,8 @@ fn show_page(page: &str) -> Result<(), String> {
         "search" => "https://operations.osmfoundation.org/policies/nominatim/",
         "map" => "https://overpass.private.coffee/",
         "heights" => "https://mapterhorn.com/attribution",
+        "proteins" => "https://www.rcsb.org/pages/policies",
+        "compounds" => "https://pubchem.ncbi.nlm.nih.gov/docs/about",
         _ => return Err("There is no such page.".into()),
     };
     std::process::Command::new("open").arg(url).status().map(|_| ()).map_err(|e| e.to_string())

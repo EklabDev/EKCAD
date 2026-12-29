@@ -63,9 +63,11 @@ The AI app starts `EKCAD.app/Contents/MacOS/ekcad --mcp`, which reaches the open
 
 The tools, with everything an AI reads about them, are in `crates/ekcad-view/src/tools.rs`. What they do is in `engine/doing.rs`, and how a call is run, undone and asked about is in `engine/helping.rs`. To try them without a window or an AI, run `cargo run --release -p ekcad-ai --example headless -- FOLDER` and talk MCP to `--example helper -- FOLDER`.
 
-## Maps and the internet
+## Maps, molecules and the internet
 
-Maps is the only mode that uses the internet, and only after you agreed in the app. It asks OpenStreetMap for pictures of the map, Nominatim for places, an Overpass server for streets and buildings, and Mapterhorn or Terrain Tiles for heights. All of them can be changed under "Servers". They see your internet address and what you ask for. Models made from the data have to name "© OpenStreetMap contributors", which is why it is on the underside.
+Only Maps and Molecule use the internet, and each only after you agreed to it in the app. Maps asks OpenStreetMap for pictures of the map, Nominatim for places, an Overpass server for streets and buildings, and Mapterhorn or Terrain Tiles for heights. All of them can be changed under "Servers". They see your internet address and what you ask for. Models made from the data have to name "© OpenStreetMap contributors", which is why it is on the underside.
+
+Molecule asks the Protein Data Bank (rcsb.org) for proteins and DNA, and PubChem for small molecules. They see your internet address and what you search for or choose. A file you already have opens without the internet.
 
 What was agreed and the servers are in `Maps.json`, and answers in `Map cache`, both next to the presets. How the servers are asked, and how often, is in `crates/ekcad-view/src/fetch.rs`.
 

@@ -6,6 +6,7 @@ pub mod camera;
 pub mod engine;
 pub mod fetch;
 pub mod gpu;
+pub mod library;
 mod handles;
 pub mod link;
 mod runner;
