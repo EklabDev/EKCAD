@@ -1817,7 +1817,7 @@ impl Engine {
 
     fn save_part(&mut self, name: String) {
         let Some(path) = self.part_path(name.trim()) else {
-            self.state.warning = Some(format!("Choose another name. It cannot be empty, start with a dot, or contain {}.", ekcad_core::system::NOT_IN_NAMES_TEXT));
+            self.state.warning = Some(ekcad_core::system::OTHER_NAME.into());
             return;
         };
         if path.exists() {

@@ -48,8 +48,12 @@ pub fn own_program(name: &str) -> PathBuf {
 
 /// Signs that a file cannot have in its name.
 pub const NOT_IN_NAMES: &[char] = if cfg!(windows) { &['/', ':', '\\', '"', '?', '*', '<', '>', '|'] } else { &['/', ':'] };
-/// The same for a sentence.
-pub const NOT_IN_NAMES_TEXT: &str = if cfg!(windows) { "/ : \\ \" ? * < > or |" } else { "/ or :" };
+/// Said when a file cannot have the wanted name.
+pub const OTHER_NAME: &str = if cfg!(windows) {
+    "Choose another name. It cannot be empty, start with a dot, or contain / : \\ \" ? * < > or |, and Windows keeps a few names such as Con and Aux for itself."
+} else {
+    "Choose another name. It cannot be empty, start with a dot, or contain / or :."
+};
 
 /// Whether a file can have this name, with an ending behind it.
 pub fn can_be_file(name: &str) -> bool {
@@ -66,19 +70,20 @@ fn is_device(name: &str) -> bool {
 /// The folders for everything: the home folder and the usual ones in it. On
 /// Windows those can be elsewhere, such as in OneDrive.
 pub fn broad_folders() -> Vec<PathBuf> {
-    let mut all: Vec<PathBuf> = std::env::home_dir().into_iter().flat_map(|h| ["", "Downloads", "Desktop", "Documents"].map(|n| h.join(n))).collect();
+    let mut all: Vec<PathBuf> = std::env::home_dir().into_iter().flat_map(|h| ["", "Downloads", "Desktop", "Documents"].map(|n| h.join(n))).chain(std::env::home_dir().map(|h| h.join("Documents/OpenSCAD"))).collect();
     #[cfg(windows)]
     all.extend([dirs::download_dir(), dirs::desktop_dir(), dirs::document_dir()].into_iter().flatten());
-    all.extend(documents().into_iter().map(|d| d.join("OpenSCAD")));
+    all.extend(documents().map(|d| d.join("OpenSCAD")));
     all
 }
 
-/// Where documents are, the usual place first.
-pub fn documents() -> Vec<PathBuf> {
-    let mut all: Vec<PathBuf> = std::env::home_dir().map(|h| h.join("Documents")).into_iter().collect();
+/// Where documents are. OpenSCAD looks for its libraries there.
+pub fn documents() -> Option<PathBuf> {
     #[cfg(windows)]
-    all.extend(dirs::document_dir().filter(|d| !all.contains(d)));
-    all
+    if let Some(moved) = dirs::document_dir() {
+        return Some(moved);
+    }
+    std::env::home_dir().map(|h| h.join("Documents"))
 }
 
 /// Opens a page in the browser.

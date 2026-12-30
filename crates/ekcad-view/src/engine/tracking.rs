@@ -824,7 +824,7 @@ impl Engine {
 
     fn write_track(&mut self, folder: &str, name: &str, what: &impl Serialize, replace: bool) -> bool {
         let Some(path) = self.track_path(folder, name) else {
-            self.state.warning = Some(format!("Choose another name. It cannot be empty, start with a dot, or contain {}.", ekcad_core::system::NOT_IN_NAMES_TEXT));
+            self.state.warning = Some(ekcad_core::system::OTHER_NAME.into());
             return false;
         };
         if path.exists() && !replace {

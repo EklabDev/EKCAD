@@ -375,7 +375,7 @@ function OwnPieces({ t }: { t: TrackState }) {
 function DropButton({ what, onDrop }: { what: string; onDrop: () => void }) {
   const [sure, setSure] = useState(false);
   return (
-    <button title={`Remove ${what} from your library`} onBlur={() => setSure(false)} onClick={() => (sure ? onDrop() : setSure(true))}>
+    <button data-keep title={`Remove ${what} from your library`} onBlur={() => setSure(false)} onClick={() => (sure ? onDrop() : setSure(true))}>
       {sure ? "Really remove?" : "Remove"}
     </button>
   );

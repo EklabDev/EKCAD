@@ -392,7 +392,9 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
     const at = e.target;
     // On a PC these keep the keyboard after they were used, but nothing is typed there.
     const noText = PC && ((at instanceof HTMLInputElement && ["range", "checkbox", "radio", "color"].includes(at.type)) || (at instanceof HTMLSelectElement && command(e)));
-    const typing = !noText && (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement || at instanceof HTMLSelectElement);
+    // Their own keys still move them.
+    const forIt = !command(e) && at instanceof HTMLInputElement && (at.type === "range" || at.type === "radio" ? /^(arrow|home|end|page)/i.test(e.key) || (at.type === "radio" && e.key === " ") : at.type === "checkbox" && e.key === " ");
+    const typing = (!noText || forIt) && (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement || at instanceof HTMLSelectElement);
     if (ask || menu || document.querySelector("dialog[open]") || otherKey(e) || e.altKey) return;
     // The usual way to redo on a PC.
     const combo = PC && pressed(e) === "cmd+y" ? KEYS.redo : pressed(e);

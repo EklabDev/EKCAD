@@ -32,8 +32,8 @@ export function quietBrowser() {
   });
   window.addEventListener("keyup", (e) => e.key === "Alt" && e.preventDefault());
   window.addEventListener("click", (e) => {
-    // Without a count it came from the keyboard, which then has to stay.
+    // Some buttons ask again until they lose the keyboard. Without a count it came from the keyboard, which then has to stay.
     const at = document.activeElement;
-    if (e.detail > 0 && at instanceof HTMLElement && at.contains(e.target as Node) && at.matches("button, input[type=range], input[type=checkbox], input[type=radio]")) at.blur();
+    if (e.detail > 0 && at instanceof HTMLElement && at.contains(e.target as Node) && !at.matches("[data-keep]") && at.matches("button, input[type=range], input[type=checkbox], input[type=radio]")) at.blur();
   });
 }

@@ -218,7 +218,7 @@ impl Engine {
 
     fn save_preset(&mut self, maker: &str, name: &str, values: &Values) {
         let Some(path) = self.preset_path(maker, name) else {
-            self.state.warning = Some(format!("Choose another name. It cannot be empty, start with a dot, or contain {}.", ekcad_core::system::NOT_IN_NAMES_TEXT));
+            self.state.warning = Some(ekcad_core::system::OTHER_NAME.into());
             return;
         };
         if path.exists() {
