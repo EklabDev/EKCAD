@@ -1,3 +1,4 @@
+import { ALT } from "./system";
 import { useEffect } from "react";
 import { type Catalog, type Falloff, type MaskEdit, send, type State } from "./engine";
 import { Check, NumberField, Slider, Swatches } from "./fields";
@@ -27,7 +28,7 @@ export const COLORING: [key: string, name: string, about: string][] = [
   ["pick", "Pick color", "Click: takes the color from the surface"],
 ];
 export const MASKING: [key: string, name: string, about: string][] = [
-  ["mask", "Brush", "Protects what you brush over. Hold Option to free it."],
+  ["mask", "Brush", `Protects what you brush over. Hold ${ALT} to free it.`],
   ["maskFace", "Whole face", "Click: protects everything up to the next edges. Hold Shift to free it."],
 ];
 export const MASKS: [edit: MaskEdit, name: string, about: string][] = [
@@ -82,7 +83,7 @@ export function SculptTools({ state, catalog, brush, set, symmetry, setSymmetry 
             {brush.detail && <p className="hint">Adds triangles after each stroke. The smaller the brush, the finer.</p>}
           </>
         )}
-        <p className="hint">Hold Shift to smooth, Option to push in. Drag empty space or right-drag to turn the view.</p>
+        <p className="hint">Hold Shift to smooth, {ALT} to push in. Drag empty space or right-drag to turn the view.</p>
       </section>
       <section>
         <h2>Color</h2>

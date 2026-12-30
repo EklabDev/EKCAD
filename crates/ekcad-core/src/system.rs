@@ -46,6 +46,41 @@ pub fn own_program(name: &str) -> PathBuf {
     std::env::var_os("SystemRoot").map_or(PathBuf::from(r"C:\Windows"), PathBuf::from).join(name)
 }
 
+/// Signs that a file cannot have in its name.
+pub const NOT_IN_NAMES: &[char] = if cfg!(windows) { &['/', ':', '\\', '"', '?', '*', '<', '>', '|'] } else { &['/', ':'] };
+/// The same for a sentence.
+pub const NOT_IN_NAMES_TEXT: &str = if cfg!(windows) { "/ : \\ \" ? * < > or |" } else { "/ or :" };
+
+/// Whether a file can have this name, with an ending behind it.
+pub fn can_be_file(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(NOT_IN_NAMES) && name.len() < 100 && !(cfg!(windows) && is_device(name))
+}
+
+/// Windows has kept these names since the days of DOS, with any ending.
+fn is_device(name: &str) -> bool {
+    let name = name.split('.').next().unwrap_or_default().trim().to_ascii_uppercase();
+    let numbered = |of: &str| name.strip_prefix(of).is_some_and(|n| n.len() == 1 && n.bytes().all(|b| b.is_ascii_digit()));
+    ["CON", "PRN", "AUX", "NUL"].contains(&name.as_str()) || numbered("COM") || numbered("LPT")
+}
+
+/// The folders for everything: the home folder and the usual ones in it. On
+/// Windows those can be elsewhere, such as in OneDrive.
+pub fn broad_folders() -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::env::home_dir().into_iter().flat_map(|h| ["", "Downloads", "Desktop", "Documents"].map(|n| h.join(n))).collect();
+    #[cfg(windows)]
+    all.extend([dirs::download_dir(), dirs::desktop_dir(), dirs::document_dir()].into_iter().flatten());
+    all.extend(documents().into_iter().map(|d| d.join("OpenSCAD")));
+    all
+}
+
+/// Where documents are, the usual place first.
+pub fn documents() -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::env::home_dir().map(|h| h.join("Documents")).into_iter().collect();
+    #[cfg(windows)]
+    all.extend(dirs::document_dir().filter(|d| !all.contains(d)));
+    all
+}
+
 /// Opens a page in the browser.
 pub fn show_page(url: &str) -> std::io::Result<()> {
     #[cfg(windows)]
@@ -80,6 +115,13 @@ pub fn open_in_bambu(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_windows_keeps_are_known() {
+        assert!(["con", "NUL.old", "com1", "LPT9"].iter().all(|n| is_device(n)));
+        assert!(["Cone", "COM", "COM10", "Lid"].iter().all(|n| !is_device(n)));
+        assert!(can_be_file("Lid 2") && !can_be_file("a/b") && !can_be_file(".x") && !can_be_file(""));
+    }
 
     #[test]
     fn long_windows_paths_are_told_the_usual_way() {

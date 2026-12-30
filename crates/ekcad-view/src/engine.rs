@@ -941,7 +941,7 @@ impl Engine {
         match command {
             C::Area { window, origin, size, scale } => {
                 let px = |v: [f32; 2]| (Vec2::from(v) * scale).round().as_uvec2();
-                let window = px(window);
+                let window = crate::gpu::exact(px(window));
                 let origin = px(origin).min(window);
                 self.scale = scale;
                 self.gpu.set_area(Area { window, origin, size: px(size).min(window - origin) });
@@ -1812,13 +1812,12 @@ impl Engine {
     }
 
     fn part_path(&self, name: &str) -> Option<PathBuf> {
-        let ok = !name.is_empty() && !name.starts_with('.') && !name.contains(['/', ':']) && name.len() < 100;
-        ok.then(|| self.folder.join("Parts").join(format!("{name}.ekcad")))
+        ekcad_core::system::can_be_file(name).then(|| self.folder.join("Parts").join(format!("{name}.ekcad")))
     }
 
     fn save_part(&mut self, name: String) {
         let Some(path) = self.part_path(name.trim()) else {
-            self.state.warning = Some("Choose another name. It cannot be empty, start with a dot, or contain / or :.".into());
+            self.state.warning = Some(format!("Choose another name. It cannot be empty, start with a dot, or contain {}.", ekcad_core::system::NOT_IN_NAMES_TEXT));
             return;
         };
         if path.exists() {

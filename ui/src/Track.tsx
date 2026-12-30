@@ -1,3 +1,4 @@
+import { RETURN } from "./system";
 import { type ReactNode, useEffect, useState } from "react";
 import {
   type Catalog, type Connector, type Course, gestureFor, type Loops, type Len, type OwnTrack, type PathPoint, rail, type Section, type State, type TrackFields, type TrackForm, type TrackKind, type TrackPiece, type TrackPort, type TrackState,
@@ -296,10 +297,10 @@ function Ride({ t, own }: { t: TrackState; own: OwnTrack }) {
       {chips<number | null>("Lean at its end", [["Auto", null], ...LEANS.map((v): [string, number] => [v === 0 ? "0°" : v < 0 ? `R ${-v}°` : `L ${v}°`, v])], lean, setLean)}
       {t.blocked && <p className="warning below">{t.blocked}</p>}
       <div className="pair split">
-        <button className="primary" disabled={t.blocked !== null} title="Return" onClick={build}>Build</button>
+        <button className="primary" disabled={t.blocked !== null} title={RETURN} onClick={build}>Build</button>
         <button disabled={last === null} title="Delete" onClick={() => rail({ do: "remove", pieces: [last!] })}>Take down</button>
       </div>
-      <p className="hint">{t.end ? `Starts at ${t.slope}°, where the last piece ends.` : "The first piece starts level."} Arrow keys choose, Return builds.</p>
+      <p className="hint">{t.end ? `Starts at ${t.slope}°, where the last piece ends.` : "The first piece starts level."} Arrow keys choose, {RETURN} builds.</p>
       <p className="label">Whole elements, from level track</p>
       <Tools list={[station, loop, corkscrew, helix]} own={own} />
     </>

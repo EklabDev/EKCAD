@@ -801,8 +801,7 @@ impl Engine {
 
     fn track_path(&self, folder: &str, name: &str) -> Option<PathBuf> {
         let name = name.trim();
-        let ok = !name.is_empty() && !name.starts_with('.') && !name.contains(['/', ':']) && name.len() < 100;
-        ok.then(|| self.folder.join(folder).join(format!("{name}.json")))
+        ekcad_core::system::can_be_file(name).then(|| self.folder.join(folder).join(format!("{name}.json")))
     }
 
     fn list_tracks(&mut self) {
@@ -825,7 +824,7 @@ impl Engine {
 
     fn write_track(&mut self, folder: &str, name: &str, what: &impl Serialize, replace: bool) -> bool {
         let Some(path) = self.track_path(folder, name) else {
-            self.state.warning = Some("Choose another name. It cannot be empty, start with a dot, or contain / or :.".into());
+            self.state.warning = Some(format!("Choose another name. It cannot be empty, start with a dot, or contain {}.", ekcad_core::system::NOT_IN_NAMES_TEXT));
             return false;
         };
         if path.exists() && !replace {

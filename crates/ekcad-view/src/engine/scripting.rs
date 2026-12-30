@@ -358,8 +358,8 @@ impl Scripts {
 
 /// Whether a folder is for everything, so that a yes for all of it would be too much.
 fn is_broad(root: &Path) -> bool {
-    let home = std::env::home_dir().and_then(|h| system::real(&h).ok()).unwrap_or_default();
-    let known = ["", "Downloads", "Desktop", "Documents", "Documents/OpenSCAD"].iter().any(|n| root == home.join(n));
+    // A folder can be told as itself or as what a link leads to.
+    let known = system::broad_folders().iter().any(|f| root == f || system::real(f).is_ok_and(|r| root == r));
     known || root.components().count() < if cfg!(windows) { 4 } else { 3 } || root.parent() == Some(Path::new("/Volumes")) || root == Path::new("/private/tmp")
 }
 
@@ -1037,9 +1037,11 @@ impl Engine {
 
     fn extract_scad(&mut self, to: &Path) {
         let Some((step, script)) = self.script() else { return };
-        let name: String = script.name.chars().map(|c| if "/:\\".contains(c) { '-' } else { c }).collect();
+        let name: String = script.name.chars().map(|c| if c == '\\' || system::NOT_IN_NAMES.contains(&c) { '-' } else { c }).collect();
         let name = name.trim_start_matches('.').trim();
-        let root = to.join(if name.is_empty() { "SCAD" } else { name });
+        // Windows leaves these out at the end.
+        let name = if cfg!(windows) { name.trim_end_matches(['.', ' ']) } else { name };
+        let root = to.join(if name.is_empty() || (cfg!(windows) && !system::can_be_file(name)) { "SCAD" } else { name });
         let files: Vec<_> = step.kept_files().filter(|f| !f.0.starts_with(LIBRARY)).collect();
         let result = if root.exists() {
             Err(format!("There already is {} in this folder. Choose another one.", file_name(&root)))

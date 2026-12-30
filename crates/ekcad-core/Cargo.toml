@@ -21,6 +21,10 @@ rayon.workspace = true
 cadrum = { version = "0.9", default-features = false }
 zip = { version = "7", default-features = false, features = ["deflate"] }
 
+[target.'cfg(windows)'.dependencies]
+# The real places of the Documents, Desktop and Downloads folders.
+dirs = "6"
+
 [dev-dependencies]
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }

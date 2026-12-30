@@ -213,8 +213,12 @@ fn serve(stream: UnixStream, key: &str, to: &Sender<Command>, closed: Arc<Atomic
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             // Nothing more comes after the line, except the end.
             Err(RecvTimeoutError::Timeout) => {
-                if let Ok(0) = stream.read(&mut [0; 64]) {
-                    gone.store(true, Relaxed);
+                match stream.read(&mut [0; 64]) {
+                    Ok(0) => gone.store(true, Relaxed),
+                    Ok(_) => {}
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+                    // On Windows, a program that was stopped ends its connections this way.
+                    Err(_) => gone.store(true, Relaxed),
                 }
             }
         }

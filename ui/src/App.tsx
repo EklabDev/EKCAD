@@ -389,7 +389,10 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   // The listener is set up once, so it reads the newest values from here.
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
-    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
+    const at = e.target;
+    // On a PC these keep the keyboard after they were used, but nothing is typed there.
+    const noText = PC && ((at instanceof HTMLInputElement && ["range", "checkbox", "radio", "color"].includes(at.type)) || (at instanceof HTMLSelectElement && command(e)));
+    const typing = !noText && (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement || at instanceof HTMLSelectElement);
     if (ask || menu || document.querySelector("dialog[open]") || otherKey(e) || e.altKey) return;
     // The usual way to redo on a PC.
     const combo = PC && pressed(e) === "cmd+y" ? KEYS.redo : pressed(e);

@@ -155,10 +155,10 @@ start_windows() {
   for ((tries = 0; tries < 30; tries++)); do
     sleep 2
     run=$(gh run list --workflow "$windows" --event workflow_dispatch --limit 20 --json databaseId,displayTitle \
-      --jq "[.[] | select(.displayTitle | endswith(\" $id\"))][0].databaseId // empty")
+      --jq "[.[] | select(.displayTitle | endswith(\" $id\"))][0].databaseId // empty") || run=''
     [[ -z $run ]] || return 0
   done
-  die "the build for Windows did not start"
+  die "the build for Windows was not found. If it still runs, stop it with: gh run cancel"
 }
 
 finish_windows() {

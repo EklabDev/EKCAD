@@ -127,7 +127,7 @@ impl Runner {
 /// Where OpenSCAD looks for libraries.
 pub fn libraries(program: Option<&Path>) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = std::env::var_os("OPENSCADPATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    all.extend(std::env::home_dir().map(|h| h.join("Documents/OpenSCAD/libraries")));
+    all.extend(ekcad_core::system::documents().into_iter().map(|d| d.join("OpenSCAD/libraries")));
     all.extend(program.and_then(|p| Some(if cfg!(windows) { p.parent()?.join("libraries") } else { p.parent()?.parent()?.join("Resources/libraries") })));
     all.retain(|p| p.is_absolute());
     // A link can be told as itself or as what it leads to.
