@@ -1,3 +1,4 @@
+import { RETURN } from "./system";
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type RulerEdit, send, type State } from "./engine";
 import { kept, show, unit } from "./settings";
@@ -89,7 +90,7 @@ export function RulerCard({ box }: { box: Box }) {
             Put back
           </button>
           <span className="space" />
-          <button className="primary" title="Keep it here (Return)" onMouseDown={stay} onClick={() => apply(pending, true)}>Set</button>
+          <button className="primary" title={`Keep it here (${RETURN})`} onMouseDown={stay} onClick={() => apply(pending, true)}>Set</button>
         </div>
       )}
     </div>

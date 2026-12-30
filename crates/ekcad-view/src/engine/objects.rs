@@ -198,7 +198,7 @@ impl Engine {
     // ---- The user's own presets ----
 
     fn preset_path(&self, maker: &str, name: &str) -> Option<PathBuf> {
-        let ok = |n: &str| !n.is_empty() && !n.starts_with('.') && !n.contains(['/', ':']) && n.len() < 100;
+        let ok = ekcad_core::system::can_be_file;
         (ok(maker) && ok(name)).then(|| self.folder.join("Presets").join(maker).join(format!("{name}.json")))
     }
 
@@ -218,7 +218,7 @@ impl Engine {
 
     fn save_preset(&mut self, maker: &str, name: &str, values: &Values) {
         let Some(path) = self.preset_path(maker, name) else {
-            self.state.warning = Some("Choose another name. It cannot be empty, start with a dot, or contain / or :.".into());
+            self.state.warning = Some(ekcad_core::system::OTHER_NAME.into());
             return;
         };
         if path.exists() {

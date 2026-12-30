@@ -6,6 +6,7 @@ use super::*;
 use crate::runner::{Ask, Found, News, Ran, Run, Runner, is_at, libraries, path_of};
 use ekcad_core::design::{FileBytes, Step, stamp};
 use ekcad_core::scad::{Field, LIBRARY, Message, STARTER, Script, Val, lines_as, plain_lines, ups, write_values};
+use ekcad_core::system;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::path::Path;
@@ -357,9 +358,9 @@ impl Scripts {
 
 /// Whether a folder is for everything, so that a yes for all of it would be too much.
 fn is_broad(root: &Path) -> bool {
-    let home = std::env::home_dir().and_then(|h| h.canonicalize().ok()).unwrap_or_default();
-    let known = ["", "Downloads", "Desktop", "Documents", "Documents/OpenSCAD"].iter().any(|n| root == home.join(n));
-    known || root.components().count() < 3 || root.parent() == Some(Path::new("/Volumes")) || root == Path::new("/private/tmp")
+    // A folder can be told as itself or as what a link leads to.
+    let known = system::broad_folders().iter().any(|f| root == f || system::real(f).is_ok_and(|r| root == r));
+    known || root.components().count() < if cfg!(windows) { 4 } else { 3 } || root.parent() == Some(Path::new("/Volumes")) || root == Path::new("/private/tmp")
 }
 
 /// What a yes is for: the folder, or only the file in it.
@@ -374,14 +375,14 @@ fn folder_of(s: &Script) -> Option<PathBuf> {
         Some(rest) => std::env::home_dir()?.join(rest),
         None => PathBuf::from(root),
     };
-    let root = root.canonicalize().ok()?;
+    let root = system::real(&root).ok()?;
     (ups(&s.main) == Some(0) && root.join(&s.main).is_file()).then_some(root)
 }
 
 /// Writes a text so that the old one stays whole until the new one is.
 fn write_text(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // A link stays one, and what it leads to is changed.
-    let path = path.canonicalize().unwrap_or(path.into());
+    let path = system::real(path).unwrap_or(path.into());
     let old = std::fs::metadata(&path).map(|m| m.permissions()).ok();
     if old.as_ref().is_some_and(|p| p.readonly()) {
         return Err(std::io::Error::other("it is locked"));
@@ -404,11 +405,13 @@ fn write_text(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// A folder as it is kept, without the name of the user.
 fn shorten(path: &Path) -> String {
-    let home = std::env::home_dir().and_then(|h| h.canonicalize().ok());
-    match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+    let home = std::env::home_dir().and_then(|h| system::real(&h).ok());
+    let short = match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
-    }
+    };
+    // Windows understands both, and a design can come to a Mac.
+    if cfg!(windows) { short.replace('\\', "/") } else { short }
 }
 
 /// All SCAD files in a folder, those at the top first.
@@ -822,7 +825,7 @@ impl Engine {
             }
             E::Starter => {
                 self.scripting.is_none().then(|| self.open_scad(None));
-                let bytes = FileBytes(Arc::new(STARTER.into()));
+                let bytes = FileBytes(Arc::new(if cfg!(windows) { STARTER.replace("Cmd+S", "Ctrl+S").into() } else { STARTER.into() }));
                 let script = Script { name: "Cup".into(), main: "main.scad".into(), ..Default::default() };
                 let made = self.new_script(script, vec![("main.scad".into(), bytes)]);
                 let step = self.design.step(made).cloned();
@@ -854,7 +857,7 @@ impl Engine {
             }
             E::Extract { path } => self.extract_scad(&path),
             E::Find => self.find_openscad(true),
-            E::Get => _ = std::process::Command::new("open").arg("https://openscad.org/downloads.html#snapshots").status(),
+            E::Get => _ = system::show_page("https://openscad.org/downloads.html#snapshots"),
         }
     }
 
@@ -898,7 +901,7 @@ impl Engine {
         if self.scripting.is_none() || new {
             self.open_scad(None);
         }
-        let Ok(path) = path.canonicalize() else {
+        let Ok(path) = system::real(&path) else {
             self.state.warning = Some(format!("{} cannot be opened.", path.display()));
             return;
         };
@@ -1034,9 +1037,11 @@ impl Engine {
 
     fn extract_scad(&mut self, to: &Path) {
         let Some((step, script)) = self.script() else { return };
-        let name: String = script.name.chars().map(|c| if "/:\\".contains(c) { '-' } else { c }).collect();
+        let name: String = script.name.chars().map(|c| if c == '\\' || system::NOT_IN_NAMES.contains(&c) { '-' } else { c }).collect();
         let name = name.trim_start_matches('.').trim();
-        let root = to.join(if name.is_empty() { "SCAD" } else { name });
+        // Windows leaves these out at the end.
+        let name = if cfg!(windows) { name.trim_end_matches(['.', ' ']) } else { name };
+        let root = to.join(if name.is_empty() || (cfg!(windows) && !system::can_be_file(name)) { "SCAD" } else { name });
         let files: Vec<_> = step.kept_files().filter(|f| !f.0.starts_with(LIBRARY)).collect();
         let result = if root.exists() {
             Err(format!("There already is {} in this folder. Choose another one.", file_name(&root)))
@@ -1050,7 +1055,7 @@ impl Engine {
             })
             .map_err(|e: std::io::Error| format!("The files could not be saved: {e}"))
         };
-        let whole: Result<PathBuf, String> = result.and_then(|()| root.canonicalize().map_err(|e| e.to_string()));
+        let whole: Result<PathBuf, String> = result.and_then(|()| system::real(&root).map_err(|e| e.to_string()));
         match whole {
             Ok(root) => {
                 let was_allowed = self.scripts.may_run(step);

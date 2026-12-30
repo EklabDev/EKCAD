@@ -1,4 +1,4 @@
-//! Drawing with Metal. Mesh changes arrive as small writes into one big buffer.
+//! Drawing with Metal, or with Direct3D 12 on Windows. Mesh changes arrive as small writes into one big buffer.
 
 use bytemuck::{Pod, Zeroable};
 use ekcad_core::mesh::GpuVertex;
@@ -76,6 +76,16 @@ pub struct Area {
     pub size: UVec2,
 }
 
+/// The size of the window as the system tells it. With a scale of 150% the page
+/// can only say it to about a pixel, and the picture would be stretched. Zero if nobody told.
+pub static WINDOW: std::sync::Mutex<UVec2> = std::sync::Mutex::new(UVec2::ZERO);
+
+/// The told size, if it is the one that the page means.
+pub fn exact(from_page: UVec2) -> UVec2 {
+    let told = *WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    if told.min_element() > 0 && told.as_ivec2().distance_squared(from_page.as_ivec2()) <= 8 { told } else { from_page }
+}
+
 pub struct Gpu {
     device: Device,
     queue: Queue,
@@ -97,7 +107,7 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn instance() -> Instance {
-        Instance::new(InstanceDescriptor { backends: Backends::METAL, ..InstanceDescriptor::new_without_display_handle() })
+        Instance::new(InstanceDescriptor { backends: if cfg!(windows) { Backends::DX12 } else { Backends::METAL }, ..InstanceDescriptor::new_without_display_handle() })
     }
 
     pub fn new(instance: &Instance, surface: Option<Surface<'static>>, area: Area) -> Result<Self, String> {

@@ -24,7 +24,7 @@ use ekcad_core::design::FileBytes;
 use ekcad_core::object::{Kind as Sort, Object, MAKERS, Maker, Setting, Value as Given};
 use ekcad_core::outline::{BARS, CELLS, Outline};
 use ekcad_core::voronoi::{Cells, Source as Pattern};
-use ekcad_core::planar;
+use ekcad_core::{planar, system};
 use ekcad_core::sketch::{Form as Curve, Id, Link as Rule, ORIGIN, Sketch, X_AXIS, Y_AXIS, is_built_in};
 use glam::{DMat3, DQuat, DVec2};
 use serde_json::{Map, Value, json};
@@ -2634,7 +2634,12 @@ fn whole_path(text: &str) -> Made<PathBuf> {
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(text),
     };
-    if path.is_absolute() { Ok(path) } else { Err(format!("{text} is not a full path. Start with / or ~/.")) }
+    // Asking another computer for a file would tell it who is asking.
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))) {
+        return Err(format!("{text} is not on a drive of this PC. Start with a drive such as C:/ or ~/."));
+    }
+    if path.is_absolute() { Ok(path) } else { Err(format!("{text} is not a full path. Start with {} or ~/.", if cfg!(windows) { "a drive such as C:/" } else { "/" })) }
 }
 
 /// Where a file really ends up, and whether something is there already.
@@ -2651,9 +2656,9 @@ fn new_file(text: &str, kinds: &[&str]) -> Made<(PathBuf, bool)> {
         return Err("There is a folder with this name.".into());
     }
     let there = path.symlink_metadata().is_ok();
-    let folder = path.parent().and_then(|p| p.canonicalize().ok()).ok_or("There is no such folder.")?;
+    let folder = path.parent().and_then(|p| system::real(p).ok()).ok_or("There is no such folder.")?;
     let name = path.file_name().ok_or("The name of the file is missing.")?;
-    let real = if there { path.canonicalize().map_err(|_| "This is a link that leads nowhere.")? } else { folder.join(name) };
+    let real = if there { system::real(&path).map_err(|_| "This is a link that leads nowhere.")? } else { folder.join(name) };
     Ok((real, there))
 }
 

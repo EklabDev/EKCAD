@@ -1,4 +1,4 @@
-//! Puts a Metal-backed view behind the transparent web page.
+//! Puts a Metal-backed view behind the transparent web page of the Mac app.
 
 use ekcad_view::engine::{Command, State, start};
 use ekcad_view::gpu::Gpu;

@@ -1,9 +1,11 @@
 #!/bin/bash
 # Builds EKCAD on this Mac, signs it, has Apple notarize it, and publishes it on GitHub.
+# GitHub builds the installer for Windows at the same time. That one is not signed.
 #
 #   scripts/release.sh               release the version set in the project
 #   scripts/release.sh --try         only build and sign, to test; publishes nothing
 #   scripts/release.sh --skip-tests  leave out the tests
+#   scripts/release.sh --mac-only    leave out Windows
 #   scripts/release.sh --check       show whether signing is set up
 #
 # Before a release: set the new version, commit, and push. The script makes the tag.
@@ -20,6 +22,7 @@ target=target
 archs=(aarch64)
 tauri=(npx tauri)
 macos='14' # oldest macOS it runs on, for the release notes
+windows=release.yml # the workflow that builds for Windows, or empty
 install() { npm ci && npm --prefix ui ci; }
 run_tests() { cargo test --release --locked --workspace --no-fail-fast && python3 scripts/licenses.py --check; }
 
@@ -36,6 +39,7 @@ for arg in "$@"; do
     --try) try=1 ;;
     --skip-tests) tests=0 ;;
     --check) check=1 ;;
+    --mac-only) windows='' ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option $arg" ;;
   esac
@@ -91,6 +95,10 @@ if [[ $try -eq 0 ]]; then
   git fetch --quiet --tags origin
   [[ -n $(git branch --remotes --contains HEAD) ]] || die "push your commits first"
   commit=$(git rev-parse HEAD)
+  if [[ -n $windows ]]; then
+    branch=$(git symbolic-ref --quiet --short HEAD) || die "switch to a branch first, so that GitHub can build it for Windows"
+    [[ $(git rev-parse -q --verify "refs/remotes/origin/$branch") == "$commit" ]] || die "push the branch $branch first"
+  fi
   # Earlier tags leave out a last ".0", such as v1.2 for 1.2.0
   for t in "$tag" "${tag%.0}"; do
     ! gh release view "$t" > /dev/null 2>&1 || die "version $version is already released as $t. Set a new version first"
@@ -104,7 +112,12 @@ out=$PWD/$target/release-files/$version
 rm -rf "$out"
 mkdir -p "$out"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+run='' # the build for Windows, while it is not finished
+leave() {
+  rm -rf "$work"
+  [[ -z $run ]] || gh run cancel "$run" > /dev/null 2>&1 || true
+}
+trap leave EXIT
 
 notarize() { # $1: zip or disk image
   local answer id
@@ -136,6 +149,30 @@ check_signatures() { # $1: app
   [[ $bad -eq 0 ]] || die "signature check failed"
 }
 
+start_windows() {
+  local id="$RANDOM$RANDOM" tries
+  gh workflow run "$windows" --ref "$branch" -f system=windows -f commit="$commit" -f id="$id" > /dev/null
+  for ((tries = 0; tries < 30; tries++)); do
+    sleep 2
+    run=$(gh run list --workflow "$windows" --event workflow_dispatch --limit 20 --json databaseId,displayTitle \
+      --jq "[.[] | select(.displayTitle | endswith(\" $id\"))][0].databaseId // empty") || run=''
+    [[ -z $run ]] || return 0
+  done
+  die "the build for Windows was not found. If it still runs, stop it with: gh run cancel"
+}
+
+finish_windows() {
+  local state
+  # An answer can fail to come now and then. That says nothing about the build.
+  until state=$(gh run view "$run" --json status,conclusion --jq 'select(.status == "completed").conclusion') && [[ -n $state ]]; do sleep 30; done
+  [[ $state == success ]] || die "the build for Windows failed, so nothing was published. See: gh run view $run --log-failed"
+  gh run download "$run" --name windows --dir "$work/windows"
+  run=''
+  (cd "$work/windows" && shasum -a 256 --check --quiet ./*.sha256) || die "the installer for Windows arrived damaged"
+  mv "$work/windows"/* "$out/"
+}
+
+if [[ $try -eq 0 && -n $windows ]]; then step "Starting the build for Windows on GitHub"; start_windows; fi
 if [[ $try -eq 0 ]]; then step "Installing packages"; install; fi
 if [[ $tests -eq 1 ]]; then step "Testing"; run_tests; fi
 
@@ -182,6 +219,8 @@ if [[ $try -eq 1 ]]; then
   exit 0
 fi
 
+if [[ -n $windows ]]; then step "Waiting for the build for Windows"; finish_windows; fi
+
 step "Publishing $tag"
 [[ -z $(git status --porcelain) && $(git rev-parse HEAD) == "$commit" ]] ||
   die "the project changed during the build, so nothing was published. The files are in $out"
@@ -190,6 +229,10 @@ step "Publishing $tag"
   else echo "For Macs with Apple Silicon${macos:+ and macOS $macos or later}."; fi
   echo
   echo "Open the disk image and drag $app to Applications. The app is signed and notarized by Apple."
+  if [[ -n $windows ]]; then
+    echo
+    echo "For Windows 10 or 11 on a 64-bit Intel or AMD PC, run the \`windows-x64-setup.exe\` file. It is not signed, so Windows warns first: choose \"More info\", then \"Run anyway\"."
+  fi
 } > "$work/notes.md"
 git rev-parse -q --verify "refs/tags/$tag" > /dev/null || git tag "$tag" "$commit"
 git push origin "refs/tags/$tag"

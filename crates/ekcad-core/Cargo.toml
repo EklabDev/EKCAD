@@ -1,6 +1,6 @@
 [package]
 name = "ekcad-core"
-version = "1.3.0"
+version = "1.3.1"
 edition = "2024"
 license-file = "../../LICENSE.md"
 publish = false
@@ -20,6 +20,10 @@ bytemuck.workspace = true
 rayon.workspace = true
 cadrum = { version = "0.9", default-features = false }
 zip = { version = "7", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+# The real places of the Documents, Desktop and Downloads folders.
+dirs = "6"
 
 [dev-dependencies]
 tempfile = "3"

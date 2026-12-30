@@ -1,18 +1,22 @@
 //! The way from an AI app into the running EKCAD: a socket in EKCAD's own
 //! folder that only this user can open, and a key that changes with every start.
-//! Nothing listens on a network.
+//! Nothing listens on a network. On Windows, only the user can open that folder.
 
 use crate::engine::{Answer, Call, Command};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::Duration;
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 /// Arguments are small. This only keeps mistakes from filling the memory.
 const LONGEST: u64 = 4_000_000;
@@ -41,8 +45,14 @@ impl Note {
         let (path, new) = (note_path(folder), folder.join("AI connection.new"));
         let failed = |e: std::io::Error| format!("The AI connection could not be set up: {e}");
         let _ = std::fs::remove_file(&new);
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(failed)?;
+        let mut how = std::fs::OpenOptions::new();
+        how.write(true).create_new(true);
+        #[cfg(unix)]
+        how.mode(0o600);
+        let mut file = how.open(&new).map_err(failed)?;
         file.write_all(&serde_json::to_vec_pretty(self).unwrap_or_default()).map_err(failed)?;
+        // Windows does not replace a file that is still open.
+        drop(file);
         std::fs::rename(&new, &path).map_err(failed)
     }
 }
@@ -117,6 +127,7 @@ impl Link {
         let _ = std::fs::remove_file(&socket);
         let failed = |e: std::io::Error| format!("The AI connection could not be opened: {e}");
         let listener = UnixListener::bind(&socket).map_err(failed)?;
+        #[cfg(unix)]
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).map_err(failed)?;
         let key = secret()?;
         let link = Self { socket: socket.clone(), stop: Arc::default() };
@@ -167,7 +178,10 @@ impl Drop for Link {
 
 fn secret() -> Result<String, String> {
     let mut bytes = [0u8; 32];
+    #[cfg(unix)]
     let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
+    #[cfg(windows)]
+    let read = getrandom::fill(&mut bytes);
     read.map_err(|e| format!("No secret key could be made: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -199,8 +213,12 @@ fn serve(stream: UnixStream, key: &str, to: &Sender<Command>, closed: Arc<Atomic
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             // Nothing more comes after the line, except the end.
             Err(RecvTimeoutError::Timeout) => {
-                if let Ok(0) = stream.read(&mut [0; 64]) {
-                    gone.store(true, Relaxed);
+                match stream.read(&mut [0; 64]) {
+                    Ok(0) => gone.store(true, Relaxed),
+                    Ok(_) => {}
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+                    // On Windows, a program that was stopped ends its connections this way.
+                    Err(_) => gone.store(true, Relaxed),
                 }
             }
         }

@@ -1,9 +1,10 @@
+import { ALT } from "./system";
 import { blocks as edit, type BlockState, type Catalog, gestureFor, type Hand, type State } from "./engine";
 import { Check, NumberField, Swatches, TextField } from "./fields";
 
 const HANDS: [Hand, string, string, string][] = [
   ["place", "Place", "B", "Click to place a block. Drag for a line, with Shift for an area."],
-  ["remove", "Remove", "X", "Click or drag over blocks. Holding Option does the same for one moment."],
+  ["remove", "Remove", "X", `Click or drag over blocks. Holding ${ALT} does the same for one moment.`],
   ["paint", "Paint", "P", "Gives blocks the chosen color"],
   ["swap", "Swap", "S", "Puts the chosen shape in the place of another block"],
   ["pick", "Pick up", "I", "Takes shape, turn and color from a block"],

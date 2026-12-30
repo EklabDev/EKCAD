@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 /// Told to an AI app once, when it connects.
 pub const ABOUT: &str = "\
-EKCAD is a CAD app for 3D-printable toys and models that runs on this Mac. These tools work on the design that is open in its window, and the person sees every change happen.
+EKCAD is a CAD app for 3D-printable toys and models that runs on this computer. These tools work on the design that is open in its window, and the person sees every change happen.
 
 How to work:
 1. Call start_request once for each thing the person asks for, with a few words that say what it is. Everything after it belongs to that request, and the person can take all of it back with one click. Taking back an older request also takes back everything that came after it.

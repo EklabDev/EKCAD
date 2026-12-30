@@ -1,4 +1,10 @@
-# Spare way to build EKCAD for an existing tag. Only runs when started by hand:
+# Only runs when started. It has two uses:
+#
+# windows: builds the installer for Windows, which is not signed, and keeps it with the run.
+#   scripts/release.sh starts this and puts the result on the release page. To only try it:
+#   gh workflow run release.yml --ref main -f system=windows
+#
+# mac: the spare way to build the Mac app for an existing tag:
 #   gh workflow run release.yml --ref 1.2.0
 # or "Run workflow" in the Actions tab, with the tag chosen instead of a branch.
 # Releases are normally built, signed and notarized on a Mac. This one is not notarized,
@@ -6,15 +12,100 @@
 # A tag with a dash, such as 1.2.0-rc-1, becomes a pre-release.
 name: Release
 
-on: workflow_dispatch
+run-name: Release ${{ inputs.system }} ${{ github.ref_name }} ${{ inputs.id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: What to build for
+        type: choice
+        options: [mac, windows]
+        default: mac
+      commit:
+        description: Stop if the branch is at another commit (optional)
+        type: string
+        default: ""
+      id:
+        description: Lets the release script find its run (optional)
+        type: string
+        default: ""
 
 permissions:
-  contents: write
+  contents: read
 
-concurrency: release-${{ github.ref_name }}
+concurrency: release-${{ inputs.system }}-${{ github.ref_name }}
 
 jobs:
+  windows:
+    if: inputs.system == 'windows'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc # not the one for Macs in rust-toolchain.toml
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line ends as they are
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Check the commit
+        env:
+          WANTED: ${{ inputs.commit }}
+        run: |
+          if [[ -n $WANTED && $(git rev-parse HEAD) != "$WANTED" ]]; then
+            echo "::error::The branch is not at $WANTED any more"
+            exit 1
+          fi
+          version=$(jq -r .version src-tauri/tauri.conf.json | tr -d '\r')
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "SETUP=EKCAD-$version-windows-x64-setup.exe" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Install packages
+        run: |
+          npm ci
+          npm --prefix ui ci
+
+      # A fresh PC may not have the C++ runtime, so the app brings its own copy.
+      - name: Find the C++ runtime
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+          if (-not $crt) { throw "There is no C++ runtime" }
+          $files = @{}
+          Get-ChildItem "$($crt.FullName)\*.dll" | ForEach-Object { $files[$_.FullName.Replace('\', '/')] = $_.Name }
+          if (-not ($files.Values -contains 'msvcp140.dll')) { throw "msvcp140.dll is missing" }
+          @{ bundle = @{ resources = $files } } | ConvertTo-Json -Depth 5 | Set-Content runtime.json
+          Get-Content runtime.json
+
+      - name: Build the installer
+        run: npx tauri build --bundles nsis --config runtime.json -- --locked
+
+      - name: Name the files
+        run: |
+          mkdir out
+          mv target/release/bundle/nsis/*-setup.exe "out/$SETUP"
+          cd out
+          sha256sum --text "$SETUP" | tee "$SETUP.sha256"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: out/
+          if-no-files-found: error
+
   release:
+    if: inputs.system == 'mac'
+    permissions:
+      contents: write
     runs-on: macos-26 # Apple Silicon
     timeout-minutes: 60
     env:

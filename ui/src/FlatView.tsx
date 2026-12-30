@@ -1,3 +1,4 @@
+import { asRight } from "./system";
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type Color, type Art, type Mount, newGesture, type Outlines, outlines, type Point, type Pose, sign as edit, type SignState, type Spot } from "./engine";
 import { wholeArt } from "./Sign";
@@ -79,7 +80,7 @@ export function FlatView({ sign, colors, grid, onMenu }: { sign: SignState; colo
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     svg.current!.setPointerCapture(e.pointerId);
     const from = at(e);
-    if (e.button !== 0 || e.ctrlKey) return setDrag({ kind: "pan", from: [e.clientX, e.clientY], view, spot: what?.spot, right: e.button !== 1, moved: false });
+    if (e.button !== 0 || asRight(e)) return setDrag({ kind: "pan", from: [e.clientX, e.clientY], view, spot: what?.spot, right: e.button !== 1, moved: false });
     const gesture = newGesture();
     if (what?.mount) return setDrag({ kind: "mount", mount: what.mount, from, gesture });
     if (what?.grip && art) return setDrag({ kind: what.grip, art, from, gesture });

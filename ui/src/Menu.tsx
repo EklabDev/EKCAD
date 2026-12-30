@@ -1,3 +1,4 @@
+import { signs } from "./system";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /** A line of a menu. Null is a gap between groups. */
@@ -48,7 +49,7 @@ export function Menu({ x, y, title, items, onClose }: OpenMenu & { onClose: () =
           it ? (
             <button key={i} role="menuitem" disabled={it.off} onClick={() => (onClose(), it.run())}>
               <span>{it.label}</span>
-              {it.keys && <kbd aria-hidden="true">{it.keys}</kbd>}
+              {it.keys && <kbd aria-hidden="true">{signs(it.keys)}</kbd>}
             </button>
           ) : (
             <hr key={i} />

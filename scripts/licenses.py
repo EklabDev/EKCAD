@@ -44,7 +44,7 @@ def files(folder, license):
 
 
 def crates():
-    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "aarch64-apple-darwin"], cwd=ROOT, check=True, capture_output=True)
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "aarch64-apple-darwin", "--filter-platform", "x86_64-pc-windows-msvc"], cwd=ROOT, check=True, capture_output=True)
     meta = json.loads(out.stdout)
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}

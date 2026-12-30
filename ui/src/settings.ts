@@ -1,4 +1,5 @@
 // What stays the same from one design to the next, kept on this computer.
+import { command, signs } from "./system";
 import { useSyncExternalStore } from "react";
 import { type Filament, type Output, send } from "./engine";
 
@@ -80,16 +81,16 @@ export const ownKeys = kept<Record<string, string>>("ekcad.keys", {}, (v) => typ
 export const keyOf = (id: string) => ownKeys.get()[id] ?? KEYS[id] ?? "";
 
 /** What was pressed, as it is written above. Empty for a modifier alone. */
-export function pressed(e: { key: string; metaKey: boolean; shiftKey: boolean }) {
+export function pressed(e: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) {
   const key = e.key.toLowerCase();
   if (["shift", "meta", "control", "alt", "capslock", "dead"].includes(key)) return "";
-  return (e.metaKey ? "cmd+" : "") + (e.shiftKey ? "shift+" : "") + (key === " " ? "space" : key);
+  return (command(e) ? "cmd+" : "") + (e.shiftKey ? "shift+" : "") + (key === " " ? "space" : key);
 }
 export const pretty = (key: string) => {
   if (key === "") return "";
-  const signs = (key.includes("shift+") ? "⇧" : "") + (key.startsWith("cmd+") ? "⌘" : "");
+  const held = (key.includes("shift+") ? "⇧" : "") + (key.startsWith("cmd+") ? "⌘" : "");
   const last = key.replace(/^cmd\+/, "").replace(/^shift\+/, "");
-  return signs + (last.length === 1 ? last.toUpperCase() : last[0].toUpperCase() + last.slice(1));
+  return signs(held + (last.length === 1 ? last.toUpperCase() : last[0].toUpperCase() + last.slice(1)));
 };
 /** For the end of a tooltip. */
 export const hintKey = (id: string) => (keyOf(id) ? ` (${pretty(keyOf(id))})` : "");

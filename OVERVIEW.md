@@ -8,9 +8,9 @@ For the product plan and what each stage delivered, see [REQUIREMENTS.md](REQUIR
 
 ## 1. What this app is
 
-EKCAD is a macOS desktop CAD app for designing 3D-printable toys and models. You work in one design. Modes are tools and views on that same design: Build, Sketch, Sculpt, and plugins such as Mechanism, Track, Sign, Keyboard, Lithophane, Heads, Maps, Blocks, Molecule and SCAD.
+EKCAD is a desktop CAD app for macOS and Windows for designing 3D-printable toys and models. You work in one design. Modes are tools and views on that same design: Build, Sketch, Sculpt, and plugins such as Mechanism, Track, Sign, Keyboard, Lithophane, Heads, Maps, Blocks, Molecule and SCAD.
 
-The app is personal, offline, and macOS-only. The 3D picture is drawn by native Rust (Metal through `wgpu`). The panels, menus and toolbars are a React page in a Tauri window.
+The app is personal, and offline. The 3D picture is drawn by native Rust (Metal on a Mac and Direct3D 12 on Windows, through `wgpu`). What else differs is in `ekcad-core/src/system.rs`, `src-tauri/src/native_view_windows.rs` and `ui/src/system.ts`. The panels, menus and toolbars are a React page in a Tauri window.
 
 Three ideas explain almost every file:
 
@@ -69,7 +69,7 @@ flowchart TB
 
 | Folder | Role |
 |---|---|
-| `src-tauri` | The Mac app. Starts Tauri, attaches the native view, forwards commands. |
+| `src-tauri` | The app. Starts Tauri, attaches the native view, forwards commands. |
 | `ui` | React panels. No geometry. |
 | `crates/ekcad-view` | Camera, GPU, engine thread, plugins while they are open, AI tools. |
 | `crates/ekcad-core` | Geometry, timeline, evaluation, file format, import and export. Knows nothing about windows. |
@@ -369,7 +369,7 @@ Before export the worker can check watertightness, thin walls and bed fit (`repa
 
 ## 12. The AI connection
 
-EKCAD has no model inside it. An AI app on the same Mac can work on the **open** design after you switch AI on.
+EKCAD has no model inside it. An AI app on the same computer can work on the **open** design after you switch AI on.
 
 ```mermaid
 sequenceDiagram
@@ -473,7 +473,7 @@ Bump `VERSION` in `file.rs` and keep old files readable if you can. Saved result
 - Shortcuts, units, printer and export choices belong to the app, not to the design. Filaments, parameters and the timeline belong to the design.
 - Library parts, track systems, presets and recovery live in `~/Library/Application Support/com.eklab.ekcad`.
 - Do not add fake data to the running app. Tests may use fixtures.
-- SCAD needs a current OpenSCAD on the Mac. EKCAD runs it; it does not vendor it.
+- SCAD needs a current OpenSCAD on the computer. EKCAD runs it; it does not vendor it.
 - The license is PolyForm Noncommercial. Bundled parts keep their own licenses under `licenses/`.
 
 ---

@@ -1,3 +1,4 @@
+import { HERE, PC, signs } from "./system";
 import { open } from "@tauri-apps/plugin-dialog";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { draftOf, draftsOf, dropDraft, expectNewScript, knownText, putDraft, saveDrafts, strayDrafts, useDrafts } from "./drafts";
@@ -50,7 +51,7 @@ export function ScadTools({ state, s }: { state: State; s: ScadState }) {
         <section>
           <h2>OpenSCAD is needed</h2>
           <p className="warning">{s.openscad}</p>
-          <p className="hint">It is free. On its page, take the newest one for the Mac under Development Snapshots, and put it into your Applications folder.</p>
+          <p className="hint">It is free. {PC ? "On its page, take the newest installer for Windows under Development Snapshots, and install it." : "On its page, take the newest one for the Mac under Development Snapshots, and put it into your Applications folder."}</p>
           <div className="numbers">
             <button className="primary" onClick={() => edit({ do: "get" })}>Go to its page</button>
             <button onClick={() => edit({ do: "find" })}>Look again</button>
@@ -62,8 +63,8 @@ export function ScadTools({ state, s }: { state: State; s: ScadState }) {
         {s.folder && <p className="hint first path" title={s.folder}>{s.folder}</p>}
         {s.step !== null && !s.folder && (
           <>
-            <p className="hint first path">{s.lost ? (s.other ? `These files were kept with the design. ${s.lost} on this Mac may be something else.` : `${s.lost} is not on this Mac. These are the files that were kept with the design.`) : "These files are only in the design."}</p>
-            {s.other && <button className="wide" title="From then on, the files in it are used" onClick={() => edit({ do: "link" })}>Use the folder on this Mac</button>}
+            <p className="hint first path">{s.lost ? (s.other ? `These files were kept with the design. ${s.lost} on ${HERE} may be something else.` : `${s.lost} is not on ${HERE}. These are the files that were kept with the design.`) : "These files are only in the design."}</p>
+            {s.other && <button className="wide" title="From then on, the files in it are used" onClick={() => edit({ do: "link" })}>Use the folder on {HERE}</button>}
             <button className="wide" title="Puts them into a new folder, so that you can use them in other programs too" onClick={async () => { const path = await open({ directory: true }); if (path) edit({ do: "extract", path }); }}>Save them in a folder</button>
           </>
         )}
@@ -242,7 +243,7 @@ export function ScadCode({ state, s }: { state: State; s: ScadState }) {
           {s.ask && (
             <div className="notice" role="alert">
               <p>
-                <b>{s.brings ? "Run the libraries that came with this design? They are not on this Mac." : s.folder ? (s.alone ? `Run ${s.main} in ${s.folder.split("/").pop()}?` : `Run the SCAD files in ${s.folder.split("/").pop()}?`) : "Run the SCAD files of this design?"}</b>
+                <b>{s.brings ? `Run the libraries that came with this design? They are not on ${HERE}.` : s.folder ? (s.alone ? `Run ${s.main} in ${s.folder.split("/").pop()}?` : `Run the SCAD files in ${s.folder.split("/").pop()}?`) : "Run the SCAD files of this design?"}</b>
                 {" "}They cannot start other programs, but they can read any file that you can read. Say yes if you trust where they are from.
               </p>
               <button className="primary" onClick={() => edit({ do: "allow" })}>Run them</button>
@@ -300,7 +301,7 @@ function Text({ state, s, file, line }: { state: State; s: ScadState; file: Scad
         ) : (
           <>
             {draft && <button title="Takes back everything since it was saved" onClick={() => dropDraft(state, file.name)}>Discard</button>}
-            <button className={draft ? "primary" : ""} disabled={!draft && (s.ask || !!s.openscad)} title="⌘S" onClick={save}>{draftsOf(state).length > 0 ? "Save and run" : "Run"}</button>
+            <button className={draft ? "primary" : ""} disabled={!draft && (s.ask || !!s.openscad)} title={signs("⌘S")} onClick={save}>{draftsOf(state).length > 0 ? "Save and run" : "Run"}</button>
           </>
         )}
       </div>

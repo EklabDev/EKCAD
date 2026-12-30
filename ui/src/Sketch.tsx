@@ -1,3 +1,4 @@
+import { ALT, signs } from "./system";
 import { type CSSProperties, type PointerEvent, useEffect, useRef, useState } from "react";
 import { useAddons } from "./addons";
 import { type Catalog, type Draw, draw, type Label, make, send, type Rough, type SketchState, type State, type Tool } from "./engine";
@@ -169,11 +170,11 @@ export function SketchTools({ state, sketch, catalog, onImport }: { state: State
       <section>
         <h2>Copy</h2>
         <div className="toolgrid">
-          <button className="tool" disabled={sketch.picked === 0} title="Copy what is selected (Command-C)" onClick={() => draw({ do: "copy" })}>
+          <button className="tool" disabled={sketch.picked === 0} title={`Copy what is selected (${signs("⌘C")})`} onClick={() => draw({ do: "copy" })}>
             <Icon name="copy" />
             <span>Copy</span>
           </button>
-          <button className="tool" disabled={!sketch.canPaste} aria-pressed={tool === "paste"} title="Paste, then click where it goes (Command-V)" onClick={() => draw({ do: "paste" })}>
+          <button className="tool" disabled={!sketch.canPaste} aria-pressed={tool === "paste"} title={`Paste, then click where it goes (${signs("⌘V")})`} onClick={() => draw({ do: "paste" })}>
             <Icon name="paste" />
             <span>Paste</span>
           </button>
@@ -557,7 +558,7 @@ function Tag({ label }: { label: Label }) {
       className={`tag ${label.kind}`}
       data-picked={label.picked}
       data-driven={label.driven}
-      title={size ? "Click to change. Drag to move. Option-click to select." : "Click to select, then press Delete to remove"}
+      title={size ? `Click to change. Drag to move. ${ALT}-click to select.` : "Click to select, then press Delete to remove"}
       style={{ left: label.x, top: label.y }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;

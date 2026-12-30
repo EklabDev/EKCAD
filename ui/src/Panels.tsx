@@ -1,3 +1,4 @@
+import { PC, asRight, command } from "./system";
 import { type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { type BodyId, type Catalog, type Cut, type Row, same, send, showParts, type State, type StepRow, type What } from "./engine";
 import { clamp, Icon, NumberField, Swatches, TextField } from "./fields";
@@ -75,7 +76,7 @@ export function Library({ state, catalog, color }: Props & { color: number }) {
                 <Tile key={name} what={{ part: name }} icon="part" name={name} color={color} />
               ))}
             </div>
-            <button className="wide" onClick={showParts}>Show in Finder</button>
+            <button className="wide" onClick={showParts}>{PC ? "Show in Explorer" : "Show in Finder"}</button>
           </>
         )}
       </section>
@@ -238,7 +239,7 @@ function Body({ row, state, catalog, onMenu }: { row: Row; onMenu: OnMenu } & Pr
             className="name"
             aria-pressed={selected}
             title="Double-click to rename"
-            onClick={(e) => send({ type: "select", ids: [row.id], extend: e.shiftKey || e.metaKey })}
+            onClick={(e) => send({ type: "select", ids: [row.id], extend: e.shiftKey || command(e) })}
             onDoubleClick={() => setNaming(true)}
           >
             {row.name}
@@ -614,7 +615,7 @@ export function Timeline({ state, busy, onMenu }: { state: State; busy: boolean;
               data-off={s.suppressed || !s.active}
               onContextMenu={(e) => (e.preventDefault(), onMenu(e.clientX, e.clientY, s.id))}
               onPointerDown={(e) => {
-                if (e.button !== 0 || e.ctrlKey) return;
+                if (e.button !== 0 || asRight(e)) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
                 moved.current = false;
                 setDrag({ id: s.id, x: e.clientX, to: null });

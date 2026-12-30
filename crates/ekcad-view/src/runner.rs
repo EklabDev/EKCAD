@@ -1,9 +1,10 @@
-//! Runs SCAD files with the OpenSCAD app of this Mac, on a thread of its own,
+//! Runs SCAD files with the OpenSCAD app of this computer, on a thread of its own,
 //! and watches files that a design uses. OpenSCAD is a separate program: it gets
 //! a file, and what it writes is read afterwards.
 
 use ekcad_core::design::{FileBytes, StepId, stamp};
 use ekcad_core::scad::{Field, LIBRARY, Message, Tone, read_deps, read_fields, read_log, read_missing, seen_from, tidy, ups};
+use ekcad_core::system::{quiet, real};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -126,12 +127,12 @@ impl Runner {
 /// Where OpenSCAD looks for libraries.
 pub fn libraries(program: Option<&Path>) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = std::env::var_os("OPENSCADPATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    all.extend(std::env::home_dir().map(|h| h.join("Documents/OpenSCAD/libraries")));
-    all.extend(program.and_then(|p| Some(p.parent()?.parent()?.join("Resources/libraries"))));
+    all.extend(ekcad_core::system::documents().map(|d| d.join("OpenSCAD/libraries")));
+    all.extend(program.and_then(|p| Some(if cfg!(windows) { p.parent()?.join("libraries") } else { p.parent()?.parent()?.join("Resources/libraries") })));
     all.retain(|p| p.is_absolute());
     // A link can be told as itself or as what it leads to.
-    let real: Vec<PathBuf> = all.iter().filter_map(|p| p.canonicalize().ok()).filter(|r| !all.contains(r)).collect();
-    all.extend(real);
+    let led: Vec<PathBuf> = all.iter().filter_map(|p| real(p).ok()).filter(|r| !all.contains(r)).collect();
+    all.extend(led);
     all
 }
 
@@ -162,7 +163,7 @@ fn links_in(root: &Path) -> Vec<(PathBuf, PathBuf)> {
             left -= 1;
             let Ok(kind) = e.file_type() else { continue };
             if kind.is_symlink() {
-                out.extend(e.path().canonicalize().ok().map(|real| (e.path(), real)));
+                out.extend(real(&e.path()).ok().map(|real| (e.path(), real)));
             } else if kind.is_dir() && depth < 8 && !e.file_name().to_string_lossy().starts_with('.') && e.file_name() != "node_modules" {
                 open.push((e.path(), depth + 1));
             }
@@ -373,7 +374,7 @@ impl Serving {
         };
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let temp = std::env::temp_dir().join(format!("ekcad-scad-{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed)));
-        let result = std::fs::create_dir_all(&temp).map_err(|e| e.to_string()).and_then(|()| self.run_in(&temp.canonicalize().map_err(|e| e.to_string())?, &run, &mut ran));
+        let result = std::fs::create_dir_all(&temp).map_err(|e| e.to_string()).and_then(|()| self.run_in(&real(&temp).map_err(|e| e.to_string())?, &run, &mut ran));
         let _ = std::fs::remove_dir_all(&temp);
         ran.seconds = start.elapsed().as_secs_f32();
         match result {
@@ -409,7 +410,7 @@ impl Serving {
             libs.insert(0, lib.clone());
         }
         let root = match &run.root {
-            Some(r) => r.canonicalize().map_err(|e| format!("{} cannot be opened: {e}", r.display()))?,
+            Some(r) => real(r).map_err(|e| format!("{} cannot be opened: {e}", r.display()))?,
             None => {
                 let files: Vec<_> = run.files.iter().filter(|f| !f.0.starts_with(LIBRARY)).collect();
                 let up = files.iter().map(|f| ups(&f.0)).collect::<Option<Vec<_>>>().ok_or("This design has a file with a name that cannot be used.")?;
@@ -429,7 +430,7 @@ impl Serving {
         let file = format!("./{}", main.file_name().unwrap_or_default().to_string_lossy());
         let started = SystemTime::now();
         let command = || {
-            let mut c = Command::new(&program);
+            let mut c = quiet(&program);
             c.current_dir(&from);
             if !own.is_empty() {
                 let old = std::env::var_os("OPENSCADPATH").unwrap_or_default();
@@ -469,7 +470,14 @@ impl Serving {
             // From the folder of the main file to the folder of all files.
             m.file = m.file.take().map(|f| names_of(&tidy(&from.join(f)), &root, &libs).swap_remove(0));
             // Where the files of a design were for a moment says nothing.
-            m.text = m.text.replace(&format!("{}/", root.display()), "").replace(&format!("{}/", lib.display()), "").replace("'./", "'");
+            for place in [&root, &lib] {
+                m.text = m.text.replace(&format!("{}/", place.display()), "");
+                if cfg!(windows) {
+                    let place = place.display().to_string();
+                    m.text = m.text.replace(&format!("{place}\\"), "").replace(&format!("{}/", place.replace('\\', "/")), "");
+                }
+            }
+            m.text = m.text.replace("'./", "'");
         }
         let used = read_deps(&std::fs::read_to_string(&deps).unwrap_or_default());
         let mut total = 0;
@@ -559,7 +567,7 @@ fn put(path: &Path, bytes: &FileBytes) -> Result<(), String> {
 
 /// Runs something short, and does not wait for it for ever.
 fn ask_program(program: &Path, args: &[&str]) -> Option<(bool, String)> {
-    let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let mut child = quiet(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
     let start = Instant::now();
     while child.try_wait().ok()?.is_none() {
         if start.elapsed() > Duration::from_secs(20) {
@@ -579,6 +587,9 @@ fn version_in(text: &str) -> Option<(String, Vec<u32>)> {
     Some((version.into(), version.split(['.', '-']).map_while(|n| n.parse().ok()).collect()))
 }
 
+/// Where the program is in the folder of the app.
+const PROGRAM: &str = if cfg!(windows) { "openscad.exe" } else { "Contents/MacOS/OpenSCAD" };
+
 /// Signed by those who make OpenSCAD. Anybody can give an app the same name.
 const SIGNED: &str = r#"-R=anchor apple generic and certificate leaf[subject.OU] = "28U8KJ6T2P""#;
 
@@ -588,20 +599,24 @@ fn find(app: Option<&Path>, far: bool, others: &mut Vec<PathBuf>) -> Result<Foun
     let places: Vec<PathBuf> = match app {
         Some(a) => vec![a.into()],
         None => {
-            let homes = [Some(PathBuf::from("/Applications")), std::env::home_dir().map(|h| h.join("Applications"))];
-            homes.into_iter().flatten().flat_map(|a| ["OpenSCAD.app", "OpenSCAD-Nightly.app"].map(|n| a.join(n))).collect()
+            #[cfg(windows)]
+            let (homes, names) = (ekcad_core::system::programs(), ["OpenSCAD", "OpenSCAD (Nightly)", "OpenSCAD Nightly"]);
+            #[cfg(not(windows))]
+            let (homes, names) = ([Some(PathBuf::from("/Applications")), std::env::home_dir().map(|h| h.join("Applications"))].into_iter().flatten(), ["OpenSCAD.app", "OpenSCAD-Nightly.app"]);
+            homes.into_iter().flat_map(|a| names.map(|n| a.join(n))).collect()
         }
     };
     let is_new = |v: &[u32]| v.first().is_some_and(|y| *y >= OLDEST);
     // The version as numbers and as a text, and the program.
     let mut all: Vec<(Vec<u32>, String, PathBuf)> = vec![];
     for place in places {
-        let program = if place.is_dir() { place.join("Contents/MacOS/OpenSCAD") } else { place };
+        let program = if place.is_dir() { place.join(PROGRAM) } else { place };
         if program.is_file() && let Some((_, said)) = ask_program(&program, &["--version"]) {
             all.extend(version_in(&said).map(|(v, n)| (n, v, program)));
         }
     }
-    if app.is_none() && !all.iter().any(|a| is_new(&a.0)) {
+    // Windows has no quick way to tell who made a program, so nothing else is run there.
+    if cfg!(not(windows)) && app.is_none() && !all.iter().any(|a| is_new(&a.0)) {
         if far {
             let list = ask_program(Path::new("/usr/bin/mdfind"), &["kMDItemCFBundleIdentifier == 'org.openscad.OpenSCAD'"]).unwrap_or_default().1;
             *others = list.lines().filter(|l| !l.contains("/.Trash/")).map(PathBuf::from).collect();
@@ -619,7 +634,7 @@ fn find(app: Option<&Path>, far: bool, others: &mut Vec<PathBuf>) -> Result<Foun
     match all.into_iter().max() {
         Some((n, version, program)) if is_new(&n) => Ok(Found { program, version }),
         Some((_, v, _)) => Err(format!("Your OpenSCAD is version {v}, which is too old. EKCAD needs one from {OLDEST} or later.")),
-        None => Err(format!("SCAD files need the free app OpenSCAD, from {OLDEST} or later. It is not on this Mac.")),
+        None => Err(format!("SCAD files need the free app OpenSCAD, from {OLDEST} or later. It is not on {}.", ekcad_core::system::HERE)),
     }
 }
 

@@ -369,7 +369,7 @@ fn letters(text: &str, font: &str, size: f64, notes: &mut Vec<String>) -> Option
         return None;
     }
     // Arrows and signs are not in every font.
-    let found = [font, "Arial Unicode MS", "Apple Symbols"].iter().map(|f| font::lines(text, f, size, 0.0)).collect::<Vec<_>>();
+    let found = [font, "Arial Unicode MS", if cfg!(windows) { "Segoe UI Symbol" } else { "Apple Symbols" }].iter().map(|f| font::lines(text, f, size, 0.0)).collect::<Vec<_>>();
     let lines = match found.into_iter().reduce(|a, b| a.or_else(|e| b.map_err(|_| e))).unwrap() {
         Ok(l) => l,
         Err(e) => {

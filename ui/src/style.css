@@ -6,7 +6,7 @@
   --text: #e6e7ea;
   --quiet: #a3a8b3;
   --accent: #ff963c;
-  font: 13px/1.4 -apple-system, sans-serif;
+  font: 13px/1.4 -apple-system, "Segoe UI", sans-serif;
   color: var(--text);
 }
 * { box-sizing: border-box; }
@@ -574,7 +574,7 @@ header .icon { flex: none; }
 .letters .is-special { color: #f08fb0; }
 .editor textarea { position: absolute; top: 0; height: 100%; padding: 8px 0; border: 0; border-radius: 0; background: transparent; color: transparent; caret-color: #fff; font: inherit; tab-size: inherit; white-space: pre; resize: none; overflow: hidden; outline: 0; }
 .editor textarea::selection { background: rgb(110 160 230 / 0.35); color: transparent; }
-.finder { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 14px; background: var(--raised); border-bottom: 1px solid var(--line); font: 13px/1.4 -apple-system, sans-serif; }
+.finder { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 14px; background: var(--raised); border-bottom: 1px solid var(--line); font: 13px/1.4 -apple-system, "Segoe UI", sans-serif; }
 .finder input { flex: 1; min-width: 60px; }
 .finder span { color: var(--quiet); white-space: nowrap; }
 .finder button { padding: 2px 8px; }

@@ -306,6 +306,10 @@ pub fn ups(name: &str) -> Option<usize> {
     if name.is_empty() || name.len() > 1000 || name.starts_with('/') || name.contains('\0') {
         return None;
     }
+    // On Windows these lead to other folders and drives too.
+    if cfg!(windows) && name.contains(['\\', ':']) {
+        return None;
+    }
     let up = name.split('/').take_while(|p| *p == "..").count();
     let mut rest = name.split('/').skip(up).peekable();
     rest.peek()?;
