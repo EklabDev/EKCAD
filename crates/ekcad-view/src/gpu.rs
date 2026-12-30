@@ -1,4 +1,4 @@
-//! Drawing with Metal. Mesh changes arrive as small writes into one big buffer.
+//! Drawing with Metal, or with Direct3D 12 on Windows. Mesh changes arrive as small writes into one big buffer.
 
 use bytemuck::{Pod, Zeroable};
 use ekcad_core::mesh::GpuVertex;
@@ -97,7 +97,7 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn instance() -> Instance {
-        Instance::new(InstanceDescriptor { backends: Backends::METAL, ..InstanceDescriptor::new_without_display_handle() })
+        Instance::new(InstanceDescriptor { backends: if cfg!(windows) { Backends::DX12 } else { Backends::METAL }, ..InstanceDescriptor::new_without_display_handle() })
     }
 
     pub fn new(instance: &Instance, surface: Option<Surface<'static>>, area: Area) -> Result<Self, String> {

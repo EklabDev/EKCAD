@@ -1,6 +1,6 @@
 //! Asks the servers for maps, heights and places. Nothing is sent before the
 //! person has agreed to it once. Each question is asked by the `curl` of the
-//! Mac, one at a time where the servers want that, and answers are kept for a
+//! system, one at a time where the servers want that, and answers are kept for a
 //! while, so that the same is not asked twice.
 
 use ekcad_core::design::stamp;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -150,9 +150,16 @@ pub(crate) fn curl(agent: &str, url: &str, form: Option<&str>, follow: bool, mos
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let failed = |e: std::io::Error| Silence::Network(e.to_string());
     let out = std::env::temp_dir().join(format!("ekcad-map-{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed)));
-    let mut c = Command::new("/usr/bin/curl");
+    #[cfg(windows)]
+    let mut c = ekcad_core::system::quiet(ekcad_core::system::own_program(r"System32\curl.exe"));
+    #[cfg(not(windows))]
+    let mut c = ekcad_core::system::quiet("/usr/bin/curl");
     // First of all: no settings of the person's own.
-    c.args(["--disable", "--silent", "--show-error", "--compressed", "--proto", "=https,http", "--connect-timeout", "15"]);
+    c.args(["--disable", "--silent", "--show-error", "--proto", "=https,http", "--connect-timeout", "15"]);
+    // The one of Windows cannot unpack answers, so it must not ask for packed ones.
+    if cfg!(not(windows)) {
+        c.arg("--compressed");
+    }
     if follow {
         c.args(["--location", "--max-redirs", "3", "--proto-redir", "=https,http"]);
     }
@@ -493,9 +500,16 @@ fn said(t: Trouble, busy: &str) -> String {
 }
 
 /// A day as it is written, where the computer is.
+#[cfg(windows)]
+fn day(when: SystemTime) -> String {
+    let here = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+    let day = time::OffsetDateTime::from(when).to_offset(here).date();
+    format!("{:04}-{:02}-{:02}", day.year(), u8::from(day.month()), day.day())
+}
+#[cfg(not(windows))]
 fn day(when: SystemTime) -> String {
     let seconds = when.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
-    let out = Command::new("/bin/date").args(["-r", &seconds.to_string(), "+%Y-%m-%d"]).output();
+    let out = std::process::Command::new("/bin/date").args(["-r", &seconds.to_string(), "+%Y-%m-%d"]).output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
@@ -525,7 +539,24 @@ fn places(bytes: &[u8]) -> Result<Vec<Place>, String> {
     }).collect())
 }
 
+/// Windows has no program for this kind of picture.
+#[cfg(windows)]
+fn as_png(bytes: Vec<u8>) -> Got<Vec<u8>> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return Ok(bytes);
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::WebP);
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(8192), Some(8192));
+    reader.limits(limits);
+    let mut out = std::io::Cursor::new(vec![]);
+    let made = reader.decode().and_then(|p| p.to_rgb8().write_to(&mut out, image::ImageFormat::Png));
+    made.map_err(|_| Trouble::Other("The server for heights sent something else.".into()))?;
+    Ok(out.into_inner())
+}
+
 /// The Mac itself reads the kind of picture that EKCAD cannot.
+#[cfg(not(windows))]
 fn as_png(bytes: Vec<u8>) -> Got<Vec<u8>> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         return Ok(bytes);
@@ -538,7 +569,7 @@ fn as_png(bytes: Vec<u8>) -> Got<Vec<u8>> {
     let base = std::env::temp_dir().join(format!("ekcad-tile-{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed)));
     let (from, to) = (base.with_extension("webp"), base.with_extension("png"));
     let made = std::fs::write(&from, &bytes).map_err(|_| ()).and_then(|()| {
-        let done = Command::new("/usr/bin/sips").args(["-s", "format", "png"]).arg(&from).arg("--out").arg(&to).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let done = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "png"]).arg(&from).arg("--out").arg(&to).stdout(Stdio::null()).stderr(Stdio::null()).status();
         done.ok().filter(|s| s.success()).and_then(|_| std::fs::read(&to).ok()).ok_or(())
     });
     let _ = std::fs::remove_file(from);

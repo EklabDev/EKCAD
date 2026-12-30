@@ -1,6 +1,6 @@
 [package]
 name = "ekcad-view"
-version = "1.3.0"
+version = "1.3.1"
 edition = "2024"
 license-file = "../../LICENSE.md"
 publish = false
@@ -11,11 +11,22 @@ sha2 = "0.11"
 ekcad-core = { path = "../ekcad-core" }
 glam.workspace = true
 bytemuck.workspace = true
-wgpu = { version = "31", default-features = false, features = ["metal", "wgsl", "std"] }
+wgpu = { version = "31", default-features = false, features = ["wgsl", "std"] }
 serde = { version = "1", features = ["derive"] }
 pollster = "0.4"
 png = "0.18"
 schemars = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["metal"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["dx12"] }
+# What a Mac brings itself: sockets with a file, random numbers, WebP pictures, and the local time.
+uds_windows = "1.2"
+getrandom = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+time = { version = "0.3", features = ["local-offset"] }
 
 [dev-dependencies]
 tempfile = "3"

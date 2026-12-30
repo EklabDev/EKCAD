@@ -63,7 +63,8 @@ pub struct Shape {
     pub font: String,
 }
 
-/// Fonts listed first for text, because they print well. All ship with macOS.
+/// Fonts listed first for text, because they print well. All ship with macOS, and all
+/// but the second with Windows.
 pub const FONTS: [&str; 5] = ["Arial Bold", "Arial Rounded Bold", "Verdana Bold", "Georgia Bold", "Impact"];
 
 impl Shape {

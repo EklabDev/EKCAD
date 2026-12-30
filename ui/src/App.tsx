@@ -1,3 +1,4 @@
+import { HERE, PC, command, otherKey } from "./system";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +17,7 @@ import { openPlugin, pin, PLACES, PLUGINS, shift, switchPlugin, useModes, usePic
 import { type Action, Search, Shortcuts, type Where } from "./Search";
 import { BRUSHES, type BrushState, COLORING, MASKING, MASKS, SculptPanel, SculptTools, type Symmetry } from "./Sculpt";
 import { ruler, RulerCard, switchRuler } from "./Ruler";
-import { hintKey, keyOf, length, output, ownKeys, pressed, pretty, spools, unit } from "./settings";
+import { KEYS, hintKey, keyOf, length, output, ownKeys, pressed, pretty, spools, unit } from "./settings";
 import { ChoosePlane, canEdit, DRAWING, FeaturePanel, FEATURES, MeshFace, Overlay, Parameters, SketchPanel, SketchTools } from "./Sketch";
 import { ViewCube } from "./ViewCube";
 import { Viewport } from "./Viewport";
@@ -25,7 +26,7 @@ const GRIDS = [0, 0.1, 0.5, 1, 2, 5, 10];
 /** Parts of an inch. */
 const INCHES = [0, 32, 16, 8, 4, 2];
 const FILTERS = [{ name: "EKCAD design", extensions: ["ekcad"] }];
-const title = (path: string | null) => path?.split("/").pop()?.replace(/\.ekcad$/, "") ?? "Untitled";
+const title = (path: string | null) => path?.split(/[\\/]/).pop()?.replace(/\.ekcad$/, "") ?? "Untitled";
 
 export function App() {
   const [state, failure] = useEngine();
@@ -389,8 +390,9 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
     const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
-    if (ask || menu || document.querySelector("dialog[open]") || e.ctrlKey || e.altKey) return;
-    const combo = pressed(e);
+    if (ask || menu || document.querySelector("dialog[open]") || otherKey(e) || e.altKey) return;
+    // The usual way to redo on a PC.
+    const combo = PC && pressed(e) === "cmd+y" ? KEYS.redo : pressed(e);
     const action = combo && actions.find((a) => a.in.includes(where) && keyOf(a.id) === combo && (!typing || a.typing));
     if (action) {
       e.preventDefault();
@@ -398,8 +400,8 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
       return;
     }
     if (typing) return;
-    if (plugin) return plugin.keys((e.metaKey ? "cmd+" : "") + e.key.toLowerCase(), e, state);
-    if (e.metaKey) return;
+    if (plugin) return plugin.keys((command(e) ? "cmd+" : "") + e.key.toLowerCase(), e, state);
+    if (command(e)) return;
     // These always do the same.
     const key = e.key.toLowerCase();
     const remove = key === "backspace" || key === "delete";
@@ -543,7 +545,7 @@ function Main({ state, catalog: fixed }: { state: State; catalog: NonNullable<Re
         <button className="spare" title={`Fit${hintKey("fit")}`} onClick={() => send({ type: "fit" })}>Fit</button>
         <button className="spare" onClick={() => send({ type: "resetView" })}>Reset view</button>
         <span className="space" />
-        <button title={state.ai.on ? "AI apps on this Mac can use EKCAD" : "Let an AI app such as Claude work here"} onClick={() => setAsk({ kind: "ai" })}>{state.ai.on && <i className="beacon" data-busy={!!state.ai.working} />}AI</button>
+        <button title={state.ai.on ? `AI apps on ${HERE} can use EKCAD` : "Let an AI app such as Claude work here"} onClick={() => setAsk({ kind: "ai" })}>{state.ai.on && <i className="beacon" data-busy={!!state.ai.working} />}AI</button>
         <button title={`STL, 3MF, GLB or STEP, with a check for printing${hintKey("export")}`} onClick={() => setAsk({ kind: "export" })}>Export</button>
         <button className="primary" onClick={() => void toBambu()}>Open in Bambu Studio</button>
       </header>

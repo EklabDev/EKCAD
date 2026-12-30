@@ -1,6 +1,6 @@
 # EKCAD
 
-A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan, results and known limits. It has every Must and Should item of 1.0, and what came with 1.1 and 1.2:
+An app for Mac and Windows for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQUIREMENTS.md) for the plan, results and known limits. It has every Must and Should item of 1.0, and what came with 1.1 and 1.2:
 
 - **Build:** drag and drop shapes, holes, threads, bevel and worm gears, patterns, measuring, section view, and splitting a file with several objects into single ones
 - **Sketch:** constraints, sizes and formulas, tracing a picture, and the features that make solids
@@ -8,8 +8,8 @@ A Mac app for designing 3D-printable toys and models. See [REQUIREMENTS.md](REQU
 - **Made to size:** objects made from a list of settings, with presets (new in 1.1)
 - **Keyboard:** keycaps in eight profiles, for one key or a whole ISO or ANSI set, from a KiCad board or a Keyboard Layout Editor file, with a clicker and a fit strip. A tilted case with a plate around your own board, from a KiCad file or from Gerber and drill files (new in 1.1)
 - **Lithophane:** pictures that show when light comes through them, in white or in color, flat, curved, double curved or wavy, with a frame, a foot or a stand, a preview lit from behind and of each layer of color, and a card to measure your filaments (new in 1.1)
-- **SCAD:** shapes from OpenSCAD files, with a settings panel, the code beside the view, and a new result when a file changes. Needs a current [OpenSCAD](https://openscad.org/downloads.html#snapshots) on the Mac (new in 1.1)
-- **AI:** AI apps on this Mac, such as Claude, can work in the open design over MCP. Off until you switch it on (new in 1.1)
+- **SCAD:** shapes from OpenSCAD files, with a settings panel, the code beside the view, and a new result when a file changes. Needs a current [OpenSCAD](https://openscad.org/downloads.html#snapshots) on the computer (new in 1.1)
+- **AI:** AI apps on the same computer, such as Claude, can work in the open design over MCP. Off until you switch it on (new in 1.1)
 - **Heads:** heads to wear in anime, doll or furry style, made to your measurements, each part of the face tuned with sliders, with separate eye pieces, a hinge or a lift-off back, openings for air, marks on your own reference pictures, and sculpting that leaves the inside alone (new in 1.2)
 - **Maps:** a model of a real place from OpenStreetMap, with ground, buildings, roads, water and green areas as layers (new in 1.2)
 - **Blocks:** building with whole, part, slanted and round blocks that turn to the side they are put on, with mirrors (new in 1.2)
@@ -32,9 +32,9 @@ cargo run --release -p ekcad-core --example export -- design.ekcad out.3mf
 ## Release
 
 1. Set the new version in `src-tauri/tauri.conf.json` and the four `Cargo.toml` files of the crates, commit and push. A version with a dash, such as `1.2.0-rc-1`, becomes a pre-release.
-2. Run `scripts/release.sh` on a Mac that has the Developer ID certificate. It tests, builds, signs and notarizes the app, makes the tag, and puts a DMG on its release page.
+2. Run `scripts/release.sh` on a Mac that has the Developer ID certificate. It tests, builds, signs and notarizes the app, makes the tag, and puts a DMG on its release page. At the same time it has GitHub build the installer for Windows, which goes on the same page. That one is not signed. `--mac-only` leaves Windows out.
 
-Pushing a tag builds nothing. As a spare way, [GitHub Actions](.github/workflows/release.yml) can build a tag when started by hand: `gh workflow run release.yml --ref 1.2.0`. That app is not notarized, so macOS blocks its first start until you click "Open Anyway".
+Pushing a tag builds nothing. To only try the build for Windows, run `gh workflow run release.yml --ref BRANCH -f system=windows` and take the installer from the finished run. As a spare way, [GitHub Actions](.github/workflows/release.yml) can build a tag when started by hand: `gh workflow run release.yml --ref 1.2.0`. That app is not notarized, so macOS blocks its first start until you click "Open Anyway".
 
 If an included part changed, run `python3 scripts/licenses.py` after a release build and commit `licenses/`. The release stops if that list is out of date.
 
@@ -45,7 +45,7 @@ If an included part changed, run `python3 scripts/licenses.py` after a release b
 | `crates/ekcad-core` | Geometry: solids, signs, mechanisms and their motion, track, sculpting, remeshing, import and export. No graphics |
 | `crates/ekcad-view` | The native 3D view and the engine thread that owns the design |
 | `crates/ekcad-ai` | The small helper that an AI app starts. It speaks MCP and passes calls to the open EKCAD |
-| `src-tauri` | The Mac app shell |
+| `src-tauri` | The app shell for Mac and Windows |
 | `vendor/cadrum` | cadrum 0.9.3, with uneven stretching added (`transform_stretch`) |
 | `ui` | Panels and toolbars (React) |
 | `licenses` | Licenses of the included parts, shown in the app and kept in the DMG |
@@ -59,7 +59,7 @@ The app keeps your library parts, track systems, track pieces, presets and the r
 
 Click AI at the top, switch it on, and give the shown command to your AI app. EKCAD has no AI inside and sends your design nowhere itself. What the AI app sees of your design goes to the company that makes it.
 
-The AI app starts `EKCAD.app/Contents/MacOS/ekcad --mcp`, which reaches the open EKCAD through a socket file that only you can open, with a key that changes at every start. Nothing listens on a network.
+The AI app starts `EKCAD.app/Contents/MacOS/ekcad --mcp` (on Windows `ekcad.exe --mcp`), which reaches the open EKCAD through a socket file that only you can open, with a key that changes at every start. Nothing listens on a network.
 
 The tools, with everything an AI reads about them, are in `crates/ekcad-view/src/tools.rs`. What they do is in `engine/doing.rs`, and how a call is run, undone and asked about is in `engine/helping.rs`. To try them without a window or an AI, run `cargo run --release -p ekcad-ai --example headless -- FOLDER` and talk MCP to `--example helper -- FOLDER`.
 

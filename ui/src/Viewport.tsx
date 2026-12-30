@@ -1,3 +1,4 @@
+import { asRight } from "./system";
 import { type PointerEvent, useEffect, useRef } from "react";
 import { type Command, send } from "./engine";
 
@@ -42,7 +43,7 @@ export function Viewport() {
     if (phase === "down") {
       pressed.current = true;
       // Control-click is the right button of a Mac with only one.
-      button.current = e.button === 0 && e.ctrlKey ? 2 : e.button;
+      button.current = e.button === 0 && asRight(e) ? 2 : e.button;
       right.current = button.current === 2 && !e.shiftKey ? [e.clientX, e.clientY] : null;
       // Finish editing a size before touching the model.
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();

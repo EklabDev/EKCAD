@@ -356,8 +356,7 @@ fn export(path: &Path, design: &Design, e: &Evaluated, only: &[BodyId], open: bo
         }
     }
     if open {
-        let ok = std::process::Command::new("open").args(["-a", "BambuStudio"]).arg(path).status();
-        if !ok.is_ok_and(|s| s.success()) {
+        if !ekcad_core::system::open_in_bambu(path) {
             return Err(format!("Saved to {}, but Bambu Studio could not be opened.", path.display()));
         }
     }

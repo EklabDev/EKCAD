@@ -15,7 +15,7 @@ Priorities: **Must** = needed for version 1.0. **Should** = wanted in 1.0, can s
 | # | Topic | Decision |
 |---|---|---|
 | D1 | App shell | Tauri |
-| D2 | Operating system | macOS only |
+| D2 | Operating system | macOS, and Windows since 1.3.1 |
 | D3 | Purpose | Toy models and game models |
 | D4 | Motion preview | Gears and linkages only, and it comes first in Mechanism mode. No moving vehicle on track |
 | D5 | "Handy tools" | Modes optimized for a type of design: Mechanism (2D and 3D), Track, Sculpt, and Sign (2D artwork with a different height per segment) |

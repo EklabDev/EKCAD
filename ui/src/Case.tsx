@@ -1,3 +1,4 @@
+import { asRight } from "./system";
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type BoardPart, type BoardSwitch, casing as edit, type CaseState, type Catalog, gestureFor, keys, newGesture, type Opening, type Point, send, type State, type SwitchKind, type Thing } from "./engine";
 import { Check, NumberField, TextField } from "./fields";
@@ -331,7 +332,7 @@ export function BoardView({ c, onMenu }: { c: CaseState; onMenu: (x: number, y: 
     e.stopPropagation();
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     svg.current!.setPointerCapture(e.pointerId);
-    if (e.button !== 0 || e.ctrlKey) return setDrag({ kind: "pan", from: [e.clientX, e.clientY], view, what, right: e.button !== 1, moved: false });
+    if (e.button !== 0 || asRight(e)) return setDrag({ kind: "pan", from: [e.clientX, e.clientY], view, what, right: e.button !== 1, moved: false });
     const p = at(e);
     const spot: Point = [p[0], -p[1]];
     if (using !== "pick") {

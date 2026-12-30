@@ -1,3 +1,4 @@
+import { command, otherKey } from "./system";
 import { type KeyboardEvent, type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 /** The height of a line. The same as in the style sheet. */
@@ -180,13 +181,13 @@ export function Editor(p: { label: string; value: string; locked: boolean; marks
     const el = area.current!;
     const key = e.key.toLowerCase();
     const own = (run: () => void) => (e.preventDefault(), e.stopPropagation(), run());
-    const command = e.metaKey && !e.ctrlKey && !e.altKey;
-    if (command && !e.shiftKey && key === "s") return own(() => e.repeat || p.onSave());
-    if (command && !e.shiftKey && key === "f") return own(openFind);
-    if (command && key === "g") return own(() => setAt(now + (e.shiftKey ? -1 : 1)));
+    const held = command(e) && !otherKey(e) && !e.altKey;
+    if (held && !e.shiftKey && key === "s") return own(() => e.repeat || p.onSave());
+    if (held && !e.shiftKey && key === "f") return own(openFind);
+    if (held && key === "g") return own(() => setAt(now + (e.shiftKey ? -1 : 1)));
     if (e.key === "Escape") return own(() => (find !== null ? closeFind() : el.blur()));
     if (p.locked || e.target !== el) return;
-    if (command && key === "/")
+    if (held && key === "/")
       return own(() =>
         eachLine((l) => {
           const off = l.every((x) => x.trim() === "" || x.trimStart().startsWith("//"));

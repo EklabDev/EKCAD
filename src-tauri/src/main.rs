@@ -1,6 +1,10 @@
-//! The Mac app: one window holding a native 3D view with web panels on top.
+//! The app: one window holding a native 3D view with web panels on top.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod native_view;
+#[cfg(windows)]
+#[path = "native_view_windows.rs"]
 mod native_view;
 
 use ekcad_view::engine::{Catalog, Command, Now, Outlines, Pictures, State, Track};
@@ -8,6 +12,7 @@ use ekcad_core::mechanism::Ratio;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(target_os = "macos")]
 use tauri::menu::{Menu, MenuItem};
 use tauri::{Emitter, Manager};
 
@@ -76,7 +81,7 @@ fn show_page(page: &str) -> Result<(), String> {
         "compounds" => "https://pubchem.ncbi.nlm.nih.gov/docs/about",
         _ => return Err("There is no such page.".into()),
     };
-    std::process::Command::new("open").arg(url).status().map(|_| ()).map_err(|e| e.to_string())
+    ekcad_core::system::show_page(url).map_err(|e| e.to_string())
 }
 
 /// Where the open mechanism is at this moment.
@@ -137,11 +142,11 @@ fn ai_setup() -> Result<AiSetup, String> {
     Ok(AiSetup { program, moves })
 }
 
-/// Shows the folder with saved parts in the Finder.
+/// Shows the folder with saved parts in the Finder or the Explorer.
 #[tauri::command]
 fn show_parts(app: tauri::AppHandle) -> Result<(), String> {
     let folder = app.path().app_data_dir().map_err(|e| e.to_string())?.join("Parts");
-    std::process::Command::new("open").arg(folder).status().map(|_| ()).map_err(|e| e.to_string())
+    ekcad_core::system::show_folder(&folder).map_err(|e| e.to_string())
 }
 
 /// Gives the engine time to keep unsaved work before the app goes away.
@@ -155,6 +160,8 @@ fn keep_work(engine: &Engine) {
 }
 
 /// The usual menus of a Mac app, but Undo and Redo go to the design.
+/// Windows has no menu bar here: the page takes the keys itself.
+#[cfg(target_os = "macos")]
 fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     for item in menu.items()? {
@@ -171,8 +178,11 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 /// An AI app started this program to talk to the EKCAD that is open.
 fn help_ai() -> Result<(), String> {
     // The same folder that the window uses.
-    let home = std::env::home_dir().ok_or("There is no home folder.")?;
-    ekcad_ai::run(home.join("Library/Application Support").join(IDENTIFIER))
+    #[cfg(windows)]
+    let all = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
+    #[cfg(not(windows))]
+    let all = std::env::home_dir().map(|h| h.join("Library/Application Support"));
+    ekcad_ai::run(all.ok_or("There is no home folder.")?.join(IDENTIFIER))
 }
 
 /// The same as in tauri.conf.json.
@@ -186,8 +196,10 @@ fn main() {
         }
         return;
     }
-    tauri::Builder::default()
-        .menu(menu)
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu);
+    builder
         .on_menu_event(|app, event| {
             if ["undo", "redo"].contains(&event.id().as_ref()) {
                 let _ = app.emit("edit", event.id().as_ref());
@@ -201,14 +213,17 @@ fn main() {
             let engine = app.state::<Engine>().inner().clone();
             let handle = app.handle().clone();
             let folder = app.path().app_data_dir()?;
+            let latest = engine.latest.clone();
+            let publish = move |s: &State| {
+                *latest.lock().unwrap() = s.clone();
+                let _ = handle.emit("state", s);
+            };
+            #[cfg(target_os = "macos")]
             window.with_webview(move |webview| {
-                let latest = engine.latest.clone();
-                let started = native_view::attach(webview.inner(), folder, move |s| {
-                    *latest.lock().unwrap() = s.clone();
-                    let _ = handle.emit("state", s);
-                });
-                let _ = engine.inbox.set(started);
+                let _ = engine.inbox.set(native_view::attach(webview.inner(), folder, publish));
             })?;
+            #[cfg(windows)]
+            let _ = engine.inbox.set(native_view::attach(&window, folder, publish));
             Ok(())
         })
         .build(tauri::generate_context!())

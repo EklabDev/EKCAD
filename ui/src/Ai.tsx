@@ -1,3 +1,4 @@
+import { HERE, PC } from "./system";
 import { useEffect, useRef, useState } from "react";
 import { type AiQuestion, type AiRequest, type AiState, aiSetup, send } from "./engine";
 import { Dialog, toClipboard } from "./fields";
@@ -119,7 +120,7 @@ function Copy({ label, text }: { label: string; text: string }) {
   );
 }
 
-const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+const quoted = (s: string) => PC ? `"${s}"` : `'${s.replaceAll("'", "'\\''")}'`;
 
 /** The switch, how to connect an AI app, and what such apps did. */
 export function AiDialog({ ai, onClose }: { ai: AiState; onClose: () => void }) {
@@ -134,7 +135,7 @@ export function AiDialog({ ai, onClose }: { ai: AiState; onClose: () => void }) 
       <label className="switch">
         <input type="checkbox" checked={ai.on} onChange={(e) => send({ type: "ai", action: { do: "switch", on: e.target.checked } })} />
         <span>
-          Let AI apps on this Mac use EKCAD
+          Let AI apps on {HERE} use EKCAD
           <small>What the AI app sees of your design, pictures included, goes to the company that makes it. EKCAD itself has no AI inside and sends nothing.</small>
         </span>
       </label>

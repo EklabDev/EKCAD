@@ -1,3 +1,4 @@
+import { asRight } from "./system";
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type Color, type End, type Gear, type Joint, type Link, mech, type MechState, newGesture, type Now, type PartRef, type Point, pose, type Track, tracks } from "./engine";
 import { Icon } from "./fields";
@@ -160,7 +161,7 @@ export function BenchView({ m, tool, setTool, teeth, colors, grid, onMenu }: { g
     const from = at(e);
     // What is drawn by hand stays where the pointer put it.
     if (e.button === 0 && (part || tool !== "edit")) follow.current = false;
-    const other = e.button !== 0 || e.ctrlKey;
+    const other = e.button !== 0 || asRight(e);
     const pan: Drag = { kind: "pan", from: [e.clientX, e.clientY], view, part: !!part || other, moved: false, right: other && e.button !== 1 ? { part } : undefined };
     if (other) return setDrag(pan);
     if (tool === "bar") {

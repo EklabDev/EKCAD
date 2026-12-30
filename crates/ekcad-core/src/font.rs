@@ -1,4 +1,4 @@
-//! The fonts on this Mac, and laying out letters with them.
+//! The fonts on this computer, and laying out letters with them.
 
 use crate::planar::{Loops, tidy};
 use glam::DVec2;
@@ -66,7 +66,7 @@ pub fn load(name: &str) -> Result<Data, String> {
     if let Some(d) = open.get(name) {
         return Ok(d.clone());
     }
-    let missing = || format!("The font {name} is not on this Mac.");
+    let missing = || format!("The font {name} is not on {}.", crate::system::HERE);
     // The most common fonts are found without looking through all of them.
     let usual = PathBuf::from(format!("/System/Library/Fonts/Supplemental/{name}.ttf"));
     let found = if usual.exists() { Some((usual, 0)) } else { fonts().iter().find(|f| f.name == name).map(|f| (f.path.clone(), f.index)) };

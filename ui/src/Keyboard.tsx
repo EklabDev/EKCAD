@@ -1,3 +1,4 @@
+import { asRight } from "./system";
 import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { caseForBoard } from "./Case";
 import { casing, type Catalog, type Color, gestureFor, type KeyCap, type KeyChange, type KeyOutline, type KeyRow, type KeyState, keys as edit, newGesture, type ObjectEdit, type Point, send, type State } from "./engine";
@@ -305,7 +306,7 @@ export function KeysView({ k, colors, onMenu }: { k: KeyState; colors: Color[]; 
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     svg.current!.setPointerCapture(e.pointerId);
     const from = at(e);
-    if (e.button !== 0 || e.ctrlKey) return setDrag({ kind: "pan", from: [e.clientX, e.clientY], view, key, right: e.button !== 1, moved: false });
+    if (e.button !== 0 || asRight(e)) return setDrag({ kind: "pan", from: [e.clientX, e.clientY], view, key, right: e.button !== 1, moved: false });
     if (key !== null) {
       if (e.shiftKey) return pick([key], true);
       const had = picked.has(key);
